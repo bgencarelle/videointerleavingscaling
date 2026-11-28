@@ -107,6 +107,8 @@
     <button data-tab="log">Log</button>
   </nav>
   <span class="dev" id="dev"></span>
+  <span class="muted" id="updNote" style="font-size:12px;max-width:40ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></span>
+  <button class="small" id="updBtn" title="get the latest code from GitHub on the Mac running faceloop, then restart it; a running pass stops at a resume point and continues afterwards">Update + restart</button>
 </header>
 
 <main>
@@ -1264,6 +1266,41 @@ function bindLog() {
   $("#logClear").onclick = async () => { if (!confirm("Clear the log?")) return; await api("/api/log/clear", {}); logSize = 0; loadLog(); };
 }
 
+// ------------------------------------------------------------------ update + restart
+let BOOT = null, updTimer = null;
+async function updStatus() {
+  try { const r = await fetch("/api/update/status"); return r.ok ? await r.json() : null; } catch (e) { return null; }
+}
+function watchUpdate() {
+  clearInterval(updTimer);
+  updTimer = setInterval(async () => {
+    const st = await updStatus();
+    if (!st) { $("#updNote").textContent = "restarting…"; return; }
+    if (BOOT && st.boot !== BOOT) {   // the new server is up
+      clearInterval(updTimer);
+      try { sessionStorage.setItem("faceloop.build", JSON.stringify(recipe())); } catch (e) {}
+      location.reload(); return;
+    }
+    const last = (st.message || "").split("\n")[0];
+    $("#updNote").textContent = last; $("#updNote").title = st.message || "";
+    if (st.state === "failed") {
+      clearInterval(updTimer); $("#updBtn").disabled = false;
+      $("#updNote").textContent = "update failed (hover, or see the Log)";
+      alert(st.message);
+    }
+  }, 1000);
+}
+function bindUpdate() {
+  $("#updBtn").onclick = async () => {
+    if (!confirm("Get the latest faceloop from GitHub on the Mac running it, then restart it?\n\n" +
+                 "A running pass stops at the next resume point and continues after the restart. " +
+                 "Quick tries are stopped. This page reloads by itself, keeping what's in Build.")) return;
+    $("#updBtn").disabled = true;
+    try { const st = await api("/api/update", {}); $("#updNote").textContent = st.message; watchUpdate(); }
+    catch (e) { $("#updBtn").disabled = false; alert(e.message); }
+  };
+}
+
 // ------------------------------------------------------------------ tabs + start
 function showTab(t) {
   document.querySelectorAll(".tab").forEach(x => x.classList.toggle("on", x.id === "tab-" + t));
@@ -1276,11 +1313,17 @@ function showTab(t) {
 }
 
 (async function start() {
-  bind(); bindLog(); bindViewer(); bindTry(); bindModels(); bindRecipeTools(); bindResultsTools();
+  bind(); bindLog(); bindViewer(); bindTry(); bindModels(); bindRecipeTools(); bindResultsTools(); bindUpdate();
+  updStatus().then(st => { if (!st) return; BOOT = st.boot;
+    if (["updating", "stopping", "restarting"].includes(st.state)) { $("#updBtn").disabled = true; watchUpdate(); } });
   const m = await api("/api/models"); MODELS = m.models; $("#dev").textContent = "device: " + m.device;
   const s = await api("/api/settings");
   $("#src").value = s.source || ""; $("#out").value = s.out || ""; $("#resOut").value = s.out || "";
   render(); loadPresets(); loadRecent();
+  try {   // kept across an update + restart
+    const kept = sessionStorage.getItem("faceloop.build");
+    if (kept) { sessionStorage.removeItem("faceloop.build"); loadRecipe(JSON.parse(kept)); }
+  } catch (e) {}
   const h = location.hash.slice(1);
   if (["build", "queue", "results", "models", "log"].includes(h)) showTab(h);
   if (s.source) loadSource();

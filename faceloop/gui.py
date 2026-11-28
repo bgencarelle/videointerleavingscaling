@@ -41,6 +41,26 @@ REPO = Path(__file__).resolve().parents[1]
 WEB = Path(__file__).with_name("web")
 
 
+BOOT_ID = uuid.uuid4().hex[:8]   # changes at every start; the page reloads when it does
+
+
+def _exec_self() -> None:
+    """Replace this process with a fresh faceloop GUI started the same way
+    (same port, --lan, device), without opening a browser tab or making a
+    new access key. The listening socket isn't inherited, so the port is
+    free for the new process."""
+    import sys
+    args = [a for a in getattr(sys, "orig_argv", [sys.executable, *sys.argv]) if a != "--new-key"]
+    if "gui" in args and "--no-browser" not in args:
+        args.append("--no-browser")
+    for f in (sys.stdout, sys.stderr):
+        try:
+            f.flush()
+        except Exception:  # noqa: BLE001
+            pass
+    os.execv(sys.executable, args)
+
+
 def _now() -> str:
     return _dt.datetime.now().isoformat(timespec="seconds")
 
@@ -232,6 +252,7 @@ class Queue:
                 j["status"] = "queued"
                 j["message"] = "will resume where it stopped"
         self.current: dict | None = None
+        self.hold = False   # set while restarting: no new pass starts
         self.controls: Controls | None = None
         self.progress: Progress | None = None
         self.wake = threading.Event()
@@ -319,6 +340,8 @@ class Queue:
 
     def _next(self):
         with self.lock:
+            if self.hold:
+                return None
             for j in self.jobs:
                 if j["status"] == "queued":
                     return j
@@ -397,6 +420,9 @@ class App:
         self.tries: dict = {}
         self._try_lock = threading.Lock()
         self.downloads: dict = {}
+        self.restart = {"state": "idle", "message": "", "boot": BOOT_ID}
+        self._restart_lock = threading.Lock()
+        self.exec_new = _exec_self   # replaced in tests
 
     # ---------------------------------------------------------- helpers
     def remember_out(self, out: str):
@@ -449,6 +475,89 @@ class App:
         if any(e["status"] in ("waiting", "running") for e in self.estimates.values()):
             return "an estimate is running"
         return None
+
+    # ------------------------------------------------------------- update + restart
+    def api_update_status(self, _q):
+        return dict(self.restart)
+
+    def api_update(self, body):
+        """Fetch the latest code from GitHub (git pull --ff-only), check that it
+        starts, stop a running pass at a resume point, then restart the server
+        in place. The stopped pass is queued again and continues after the
+        restart. Nothing is restarted if any step before that fails."""
+        with self._restart_lock:
+            if self.restart["state"] not in ("idle", "failed"):
+                raise ValueError("already updating")
+            if any(d.get("status") == "running" for d in self.downloads.values()):
+                raise ValueError("a model is downloading; try again when it's done")
+            self.restart.update(state="updating", message="fetching the latest code...")
+        pull = body.get("pull", True)
+        threading.Thread(target=self._update_work, args=(pull,), daemon=True).start()
+        return dict(self.restart)
+
+    def _restart_step(self, state: str, message: str):
+        self.restart.update(state=state, message=message)
+        self.logbook.add(message, "update")
+
+    def _update_work(self, pull: bool):
+        try:
+            git = (REPO / ".git").exists() and pull
+            changed: list[str] = []
+            if git:
+                def run(*cmd):
+                    return subprocess.run(["git", "-C", str(REPO), *cmd], capture_output=True, text=True, timeout=120)
+                old = run("rev-parse", "HEAD").stdout.strip()
+                r = run("pull", "--ff-only")
+                if r.returncode:
+                    raise RuntimeError("git pull didn't work, so nothing was restarted:\n" + (r.stderr or r.stdout).strip())
+                new = run("rev-parse", "HEAD").stdout.strip()
+                if new == old:
+                    self._restart_step("updating", "already up to date")
+                else:
+                    changed = run("diff", "--name-only", old, new).stdout.split()
+                    log = run("log", "--format=%h %s", f"{old}..{new}").stdout.strip()
+                    self._restart_step("updating", f"updated {old[:7]} -> {new[:7]}:\n{log}")
+            else:
+                self._restart_step("updating", "restarting without updating" if not pull else
+                                   "this folder isn't a git checkout; restarting without updating")
+            if "requirements.txt" in changed:
+                self._restart_step("updating", "requirements changed; installing...")
+                r = subprocess.run([__import__("sys").executable, "-m", "pip", "install", "-q", "-r",
+                                    str(REPO / "requirements.txt")], capture_output=True, text=True, timeout=1800)
+                if r.returncode:
+                    raise RuntimeError("installing the requirements failed, so nothing was restarted:\n"
+                                       + (r.stderr or r.stdout).strip()[-3000:])
+            r = subprocess.run([__import__("sys").executable, "-c", "import faceloop.gui, faceloop.engine, faceloop.recipe"],
+                               cwd=str(REPO), capture_output=True, text=True, timeout=300)
+            if r.returncode:
+                raise RuntimeError("the new code doesn't start, so this one keeps running "
+                                   "(the new files are on disk):\n" + (r.stderr or r.stdout).strip()[-3000:])
+            q = self.queue
+            with q.lock:
+                q.hold = True
+                job, ctl = q.current, q.controls
+                if job is not None and ctl is not None:
+                    ctl.stop()
+                    job["message"] = "stopping after the current step, to restart..."
+            if job is not None:
+                self._restart_step("stopping", "waiting for the running pass to reach a resume point...")
+                while q.current is job:
+                    time.sleep(0.5)
+                with q.lock:
+                    if job["status"] == "stopped":
+                        job["status"], job["message"] = "queued", "continues after the restart"
+                    q._save()
+            for t in list(self.tries.values()):
+                if t.get("controls") is not None:
+                    t["controls"].stop()
+            self._restart_step("restarting", "restarting...")
+            time.sleep(0.3)  # let the status reach the page
+            self.exec_new()
+        except Exception as e:  # noqa: BLE001
+            with self.queue.lock:
+                self.queue.hold = False
+            self.queue.wake.set()
+            self._restart_step("failed", str(e))
 
     def api_model_download(self, body):
         mid = body["id"]
@@ -1089,7 +1198,8 @@ GET_ROUTES = {"/api/models": "api_models", "/api/settings": "api_settings", "/ap
               "/api/presets": "api_presets", "/api/results": "api_results",
               "/api/estimate/status": "api_estimate_status", "/api/recent": "api_recent",
               "/api/log": "api_log", "/api/frames": "api_frames", "/api/try/status": "api_try_status",
-              "/api/models/engines": "api_model_engines", "/api/results/size": "api_results_size"}
+              "/api/models/engines": "api_model_engines", "/api/results/size": "api_results_size",
+              "/api/update/status": "api_update_status"}
 POST_ROUTES = {"/api/pick_folder": "api_pick_folder", "/api/source": "api_source",
                "/api/preview": "api_preview", "/api/estimate/start": "api_estimate_start",
                "/api/estimate/cancel": "api_estimate_cancel", "/api/recent/load": "api_recent_load",
@@ -1101,7 +1211,7 @@ POST_ROUTES = {"/api/pick_folder": "api_pick_folder", "/api/source": "api_source
                "/api/models/download": "api_model_download", "/api/models/delete": "api_model_delete",
                "/api/models/engines/reset": "api_model_engines_reset",
                "/api/results/note": "api_results_note", "/api/results/delete": "api_results_delete",
-               "/api/reveal": "api_reveal"}
+               "/api/reveal": "api_reveal", "/api/update": "api_update"}
 
 
 LOCAL_ONLY = {"/api/pick_folder", "/api/reveal"}   # they open windows on this Mac

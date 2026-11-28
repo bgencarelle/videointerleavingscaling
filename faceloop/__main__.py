@@ -320,6 +320,54 @@ def cmd_gui(args):
     return 0
 
 
+def cmd_update(args):
+    """Ask the GUI running on this Mac to update from GitHub and restart (same
+    as its Update + restart button); handy over ssh. Prints its progress."""
+    import json
+    import time
+    import urllib.error
+    import urllib.request
+    base = f"http://127.0.0.1:{args.port}"
+
+    def call(path, body=None):
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(base + path, data=data, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read())
+    try:
+        boot = call("/api/update/status")["boot"]
+        st = call("/api/update", {"pull": not args.no_pull})
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            print("the faceloop running there is too old for this; restart it once by hand", file=sys.stderr)
+        else:
+            print(json.loads(e.read() or b"{}").get("error", e), file=sys.stderr)
+        return 1
+    except OSError:
+        print(f"no faceloop GUI is answering on port {args.port}", file=sys.stderr)
+        return 1
+    seen, down, t0 = "", False, time.time()
+    while time.time() - t0 < args.timeout:
+        if st.get("message") and st["message"] != seen:
+            print(st["message"])
+            seen = st["message"]
+        if st.get("state") == "failed":
+            return 1
+        if st.get("boot") and st["boot"] != boot:
+            print("faceloop is back up")
+            return 0
+        time.sleep(1)
+        try:
+            st = call("/api/update/status")
+        except OSError:
+            if not down:
+                print("restarting...")
+                down = True
+            st = {}
+    print("still waiting after the timeout; check the Log tab", file=sys.stderr)
+    return 1
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="faceloop")
     p.add_argument("--device", default=None, help="mps / cpu (default: best available)")
@@ -347,8 +395,13 @@ def main(argv=None):
     g.add_argument("--no-browser", action="store_true")
     g.add_argument("--lan", action="store_true", help="also serve other devices on the local network (with an access key)")
     g.add_argument("--new-key", action="store_true", help="with --lan: make a new access key (old links stop working)")
+    u = sub.add_parser("update", help="tell the running GUI to update from GitHub and restart (e.g. over ssh)")
+    u.add_argument("--port", type=int, default=8765)
+    u.add_argument("--no-pull", action="store_true", help="just restart")
+    u.add_argument("--timeout", type=float, default=3600, help="seconds to wait (a running pass finishes its step first)")
     args = p.parse_args(argv)
-    return {"models": cmd_models, "selftest": cmd_selftest, "bench": cmd_bench, "run": cmd_run, "gui": cmd_gui}[args.cmd](args)
+    return {"models": cmd_models, "selftest": cmd_selftest, "bench": cmd_bench, "run": cmd_run, "gui": cmd_gui,
+            "update": cmd_update}[args.cmd](args)
 
 
 if __name__ == "__main__":

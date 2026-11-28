@@ -335,6 +335,17 @@ release or a fixed commit) and SHA-256 (`faceloop/models/catalog.json`).
    environment block (git commit, macOS, chip, memory, package versions,
    WebP, "Leave for the Mac"). Copy latest / Copy all / errors-only filter.
    A failed pass and a failed estimate link to it.
+6. **Update + restart** (header button, also over the network): on the Mac
+   running faceloop, `git pull --ff-only`; if `requirements.txt` changed,
+   `pip install -r requirements.txt`; then a check that the new code imports
+   (`faceloop.gui`, `.engine`, `.recipe`) in a fresh Python. Any failure stops
+   there and this server keeps running, with the error on the page and in the
+   Log. Otherwise no new pass starts, a running pass is stopped at its next
+   step (resume point) and queued again ("continues after the restart"),
+   quick tries are stopped, and the process replaces itself (`os.execv`) with
+   the same command, adding `--no-browser` and dropping `--new-key`, so the
+   port and access key stay the same. The page polls a per-start id and
+   reloads when it changes, keeping its tab and what's in Build.
 
 ## Chaining passes
 
