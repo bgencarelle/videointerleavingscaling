@@ -109,7 +109,7 @@ def test_short_names_and_gan_flag():
                                            {"op": "model", "model": "realesr-animevideov3", "width": 160}]},
                           "pattern": ["A"], "iterations": 3, "save_every": 1})
     assert r.slug({"realesr-animevideov3"}).endswith("_GAN")
-    assert "avv3@160" in r.slug()
+    assert "avv3-area160" in r.slug()
 
 
 def test_dropin_labels(tmp_path):
@@ -287,7 +287,7 @@ def test_irn_in_recipes():
             "pattern": ["A"], "iterations": 1, "save_every": 1}
     r = Recipe.from_dict({**base, "cycles": {"A": [{"op": "irn", "direction": "down", "scale": 2},
                                                    {"op": "irn", "direction": "up", "scale": 2, "width": "loop"}]}})
-    assert r.model_ids() == {"irn-x2"} and "irnD2-irnU2@L" in r.slug()
+    assert r.model_ids() == {"irn-x2"} and "irnD2-irnU2-areaL" in r.slug()
     for bad in ({"op": "irn", "direction": "down", "scale": 3}, {"op": "irn", "direction": "sideways", "scale": 2}):
         with pytest.raises(RecipeError):
             Recipe.from_dict({**base, "cycles": {"A": [bad]}})

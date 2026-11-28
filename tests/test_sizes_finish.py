@@ -17,7 +17,10 @@ def test_width_choices_divide_exactly():
     ch = width_choices({"from": [160, 120], "raw": None}, src)
     divs = [c for c in ch if c["op"] == "/"]
     assert [c["k"] for c in divs][:4] == [2, 4, 5, 8]
-    assert all(160 % c["k"] == 0 and c["width"] == 160 // c["k"] for c in divs)
+    exact = [c for c in divs if not c.get("rounded")]
+    assert all(160 % c["k"] == 0 and c["width"] == 160 // c["k"] for c in exact)
+    # 160/64 = 2.5 px is too small to offer; the other powers of two divide
+    assert not any(c.get("rounded") for c in divs)
     assert {c["k"] for c in ch if c["op"] == "x"} == {2, 3, 4}
     # 160/3 isn't whole, so it isn't offered
     assert not any(c["k"] == 3 and c["op"] == "/" for c in ch)
@@ -90,3 +93,18 @@ def test_steps_run_in_pieces_with_the_same_result(monkeypatch):
         pass
     else:
         raise AssertionError("other errors pass through")
+
+
+def test_powers_of_two_always_offered():
+    """810 and 405 don't halve evenly all the way down, but ÷2 ÷4 ÷8 ...
+    are still in the menu, rounded to the nearest pixel."""
+    src = Size(810, 1080)
+    ch = width_choices({"from": [810, 1080], "raw": None}, src)
+    divs = {c["k"]: c for c in ch if c["op"] == "/"}
+    assert [divs[k]["width"] for k in (2, 4, 8, 16, 32, 64)] == [405, 203, 101, 51, 25, 13]
+    assert not divs[2].get("rounded") and divs[4]["rounded"] and divs[4]["height"] == 271
+    widths = [c["width"] for c in ch if c["op"] == "/"]
+    assert widths == sorted(widths, reverse=True) and len(widths) == len(set(widths))
+    ch = width_choices({"from": [405, 540], "raw": None}, src)
+    divs = {c["k"]: c for c in ch if c["op"] == "/" and c.get("rounded")}
+    assert divs[2]["width"] == 203 and divs[4]["width"] == 101

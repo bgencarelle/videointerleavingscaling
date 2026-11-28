@@ -164,12 +164,15 @@ A recipe is a JSON file with three parts:
   "cycles": {
     "A": [
       {"op": "resize", "method": "nearest", "width": 54},
-      {"op": "model",  "model": "w2x-cunet-n1",         "width": 108},
-      {"op": "model",  "model": "realesr-animevideov3", "width": "loop"}
+      {"op": "model",  "model": "w2x-cunet-n1"},
+      {"op": "resize", "method": "area", "width": 108},
+      {"op": "model",  "model": "realesr-animevideov3"},
+      {"op": "resize", "method": "area", "width": "loop"}
     ],
     "B": [
       {"op": "resize", "method": "bicubic", "width": 81, "antialias": false},
-      {"op": "model",  "model": "rcugan-x2", "width": "loop"}
+      {"op": "model",  "model": "rcugan-x2"},
+      {"op": "resize", "method": "area", "width": "loop"}
     ]
   },
   "pattern": ["A", "B"],
@@ -189,13 +192,12 @@ A recipe is a JSON file with three parts:
   `dct`, `fft` (edges wrap around), `wavelet53`, `wavelet97` (JPEG 2000)
   - `"antialias": false`: shrink without prefiltering
   - `"fixed_point": true`: low-precision maths like old hardware scalers
-- `{"op": "xbr", "scale": 2, "width": 160}`: xBR pixel-art upscale (2, 3 or
-  4), then area to `width` (optional).
+- `{"op": "xbr", "scale": 2}`: xBR pixel-art upscale (2, 3 or 4).
 - `{"op": "edi", "method": "hqx", "scale": 3}`: edge-directed and pixel-art
   upscalers: `dcci`, `nedi`, `icbi`, `eedi3`, `eedi2`, `nnedi3`, `mmpx`,
   `scale2x`, `scale3x` (×3/×9), `2xsai`, `super2xsai`, `supereagle`, `hqx`
   (×2/×3/×4), `superxbr`, `scalefx` (×3/×9); ×2/×4/×8 unless noted.
-- `{"op": "vsr", "model": "basicvsr-reds4", "memory": 1, "width": "loop"}`:
+- `{"op": "vsr", "model": "basicvsr-reds4", "memory": 1}`:
   BasicVSR ×4. `memory` 1 (default) treats every frame alone; more lets it
   learn from that many neighbouring frames, in frame-number order, inside the
   batch in memory only; with it `direction` (both / forward / backward),
@@ -208,9 +210,8 @@ A recipe is a JSON file with three parts:
 - `{"op": "resize", "method": "dpid", "width": 54, "lambda": 1.0}`: DPID,
   detail-preserving downscaling (keeps small highlights that stand out).
   `lambda` 0 = plain box filter; higher = more emphasis on standout pixels.
-- `{"op": "irn", "direction": "down", "scale": 4, "width": 54}`: IRN, an AI
-  model trained as a matched shrink (`down`) and enlarge (`up`) pair, then
-  area to `width` (optional). `"variant"`: `"standard"` (×2/×4/×8, the
+- `{"op": "irn", "direction": "down", "scale": 4}`: IRN, an AI
+  model trained as a matched shrink (`down`) and enlarge (`up`) pair. `"variant"`: `"standard"` (×2/×4/×8, the
   default), `"plus"` (IRN+ ×4, GAN-trained) or `"finetune"` (×2,
   JPEG-robust).
 - `{"op": "chroma", "mode": "420"}`: colour resolution reduced like a video
@@ -218,7 +219,10 @@ A recipe is a JSON file with three parts:
   The size doesn't change, so there's no width.
 - `width`: pixels, `"source"`, or `"loop"`. Height follows the source aspect;
   for 810x1080 frames, multiples of 3 keep it exact.
-- A model step runs the model, then area-resizes to `width`.
+- Model, `xbr`, `edi`, `vsr` and `irn` steps make their own size (the input
+  times their factor) and take no `width`. To change the size after one, add
+  a `resize` step with the method you want. Older recipes that gave these
+  steps a `width` are converted on load into the step plus an `area` resize.
 - There's no automatic resize between cycles. If no cycle has a step with a
   fixed size, so the frames would keep growing, the first cycle
   automatically starts with the lead-in; Build shows it as a dashed row.
@@ -282,7 +286,7 @@ run code.
 runs/
   catalog.csv
   <source folder>/
-    demo_area162_near54-w2xcunetn1@108-avv3@L+..._bicS_GAN_xxxx/
+    demo_area162_near54-w2xcunetn1-area108-avv3-areaL+..._bicS_GAN_xxxx/
       c0025/ c0050/ ...     frames, named like the sources, .webp
       recipe.json           every setting + versions + model checksums
       log.txt

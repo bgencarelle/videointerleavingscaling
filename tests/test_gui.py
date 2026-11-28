@@ -84,7 +84,7 @@ def test_page_and_preview(server):
     p = call("/api/preview", {"recipe": RECIPE, "source": str(src)})
     assert p["ok"] and p["sizes"]["loop"] == [24, 32]
     a = p["sizes"]["cycles"]["A"]
-    assert [(r["width"], r["height"]) for r in a] == [(12, 16), (24, 32)]
+    assert [(r["width"], r["height"]) for r in a] == [(12, 16), (24, 32), (24, 32)]   # xbr x2, then its area resize
     b = p["sizes"]["cycles"]["B"]
     assert [(r["width"], r["height"]) for r in b] == [(24, 32), (8, 11)]  # no landing between cycles
     assert p["sizes"]["cycle_starts"] == {"A": [8, 11], "B": [24, 32]}  # A starts where B ended
@@ -142,7 +142,9 @@ def test_estimate_queue_results_and_files(server):
     rec = call("/api/recent")["recent"]
     assert rec and rec[0]["code"] == p["code"]
     back = call("/api/recent/load", {"folder": rec[0]["folder"]})
-    assert back["cycles"] == RECIPE["cycles"] and back["iterations"] == RECIPE["iterations"]
+    from faceloop.recipe import split_landing                 # stored in today's form
+    assert back["cycles"] == {k: split_landing(v) for k, v in RECIPE["cycles"].items()}
+    assert back["iterations"] == RECIPE["iterations"]
     with pytest.raises(urllib.error.HTTPError):
         call("/api/recent/load", {"folder": str(src)})
     # run again: everything is skipped

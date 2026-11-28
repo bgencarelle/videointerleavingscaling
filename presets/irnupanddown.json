@@ -12,14 +12,12 @@
       {
         "op": "irn",
         "direction": "down",
-        "scale": 2,
-        "width": null
+        "scale": 2
       },
       {
         "op": "irn",
         "direction": "up",
-        "scale": 2,
-        "width": null
+        "scale": 2
       }
     ]
   },

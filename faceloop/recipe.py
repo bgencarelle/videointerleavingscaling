@@ -88,6 +88,12 @@ class Recipe:
     # ------------------------------------------------------------------ io
     @classmethod
     def from_dict(cls, d: dict) -> "Recipe":
+        """Recipes from before steps lost their built-in landing size (a model
+        etc. step with a "width") are converted: that step, then an area
+        resize to that width (what the landing was)."""
+        d = {**d, **{k: split_landing(d[k]) for k in ("lead_in", "finish") if k in d}}
+        if "cycles" in d:
+            d["cycles"] = {k: split_landing(v) for k, v in d["cycles"].items()}
         known = {"lead_in", "cycles", "pattern", "iterations", "save_every", "finish",
                  "rounding", "light", "precision", "output", "name", "land_on_source"}
         extra = set(d) - known - {"version", "code", "slug", "engine", "source"}
@@ -167,6 +173,10 @@ class Recipe:
                 raise RecipeError(f"cycle {name!r} has no steps")
         if self.iterations < 1:
             raise RecipeError("iterations must be >= 1")
+        for where, st in self.all_steps():
+            if st.get("op") in OWN_SIZE_OPS and st.get("width") is not None:
+                raise RecipeError(f"{where}: a {st['op']} step makes its own size; "
+                                  "add a resize step after it to change the size")
         if self.save_every < 1:
             raise RecipeError("save_every must be >= 1")
         if self.rounding not in ("srgb", "linear"):
@@ -435,6 +445,24 @@ _SHORT = [("realesrgan-x4plus-anime", "esrAnime4"), ("realesrgan-x4plus", "esrga
 
 
 VSR_DEFAULT = "basicvsr-reds4"
+
+# Steps that make their own size (a model's x4, xBR's x2...). Changing the
+# size is always a resize step of its own, with its method named.
+OWN_SIZE_OPS = ("model", "xbr", "edi", "irn", "vsr")
+
+
+def split_landing(steps) -> list[dict]:
+    out = []
+    for st in steps or []:
+        st = dict(st)
+        if st.get("op") in OWN_SIZE_OPS and "width" in st:
+            w = st.pop("width")
+            out.append(st)
+            if w is not None:
+                out.append({"op": "resize", "method": "area", "width": w})
+        else:
+            out.append(st)
+    return out
 
 
 def irn_id(step: dict) -> str:
