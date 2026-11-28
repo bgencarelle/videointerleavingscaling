@@ -5,7 +5,9 @@
   selftest                    check the GPU, the WebP writer and every downloaded model
   bench RECIPE --source DIR   time a few frames and estimate the full pass
   run RECIPE --source DIR --out DIR
-  gui [--port 8765] [--no-browser]   the local GUI (this Mac only)
+  gui [--port 8765] [--no-browser] [--lan [--new-key]]
+                              the GUI; --lan also serves it to other devices
+                              on the network, with an access key
 """
 from __future__ import annotations
 
@@ -313,7 +315,8 @@ def cmd_run(args):
 def cmd_gui(args):
     from .gui import App, serve
     from .engine import pick_device
-    serve(port=args.port, open_browser=not args.no_browser, app=App(device=pick_device(args.device)))
+    serve(port=args.port, open_browser=not args.no_browser, app=App(device=pick_device(args.device)),
+          lan=args.lan, new_key=args.new_key)
     return 0
 
 
@@ -342,6 +345,8 @@ def main(argv=None):
     g = sub.add_parser("gui")
     g.add_argument("--port", type=int, default=8765)
     g.add_argument("--no-browser", action="store_true")
+    g.add_argument("--lan", action="store_true", help="also serve other devices on the local network (with an access key)")
+    g.add_argument("--new-key", action="store_true", help="with --lan: make a new access key (old links stop working)")
     args = p.parse_args(argv)
     return {"models": cmd_models, "selftest": cmd_selftest, "bench": cmd_bench, "run": cmd_run, "gui": cmd_gui}[args.cmd](args)
 

@@ -104,9 +104,12 @@ def _kernel(x: torch.Tensor, target: Size, method: str, ctx: StepContext, **kw) 
             return ctx.transfer.encode(y.clamp(0, 1))
         return dpid(x, target.width, target.height, lam).clamp(0, 1)
     if ctx.light == "linear":
-        y = ctx.resizer.resize(ctx.transfer.decode(x), target.width, target.height, method, **kw)
-        return ctx.transfer.encode(y.clamp(0, 1))
-    return ctx.resizer.resize(x, target.width, target.height, method, **kw).clamp(0, 1)
+        whole8 = kw.pop("_whole8", False)
+        lin = ctx.transfer.decode8(x) if whole8 else ctx.transfer.decode(x)
+        y = ctx.resizer.resize(lin, target.width, target.height, method, **kw)
+        return ctx.transfer.encode(y.clamp_(0, 1))
+    kw.pop("_whole8", None)
+    return ctx.resizer.resize(x, target.width, target.height, method, **kw).clamp_(0, 1)
 
 
 # A batch is sized for the frames themselves (a few float copies at the
@@ -116,7 +119,8 @@ def _kernel(x: torch.Tensor, target: Size, method: str, ctx: StepContext, **kw) 
 # GPU still runs out of memory. Results are the same either way: every frame
 # is processed on its own.
 PIECE_BUDGET = 2 * 1024 ** 3                    # bytes of working memory per piece
-WORK_COPIES = {"xbr": 24, "dpid": 32, "chroma": 8, "resize": 6, "perceptual": 10, "kopf": 120,
+WORK_RAM_SHARE = 0.20     # stages between cycles stay in RAM when two fit in this share of it
+WORK_COPIES = {"xbr": 14, "dpid": 32, "chroma": 8, "resize": 6, "perceptual": 10, "kopf": 120,
                "edi_mmpx": 40, "edi_dcci": 40, "edi_nedi": 90, "edi_icbi": 60, "edi_eedi3": 220, "edi_eedi2": 8, "edi_nnedi3": 8,
                "edi_scale2x": 12, "edi_scale3x": 12, "edi_2xsai": 30, "edi_super2xsai": 30, "edi_supereagle": 30,
                "edi_hqx": 6, "edi_superxbr": 60, "edi_scalefx": 120}
@@ -166,6 +170,8 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
             kw = {k: step[k] for k in ("patch", "iterations") if k in step}
         else:
             kw = {k: step[k] for k in ("antialias", "fixed_point", "phase_bits", "coef_bits", "sigma") if k in step}
+            # a step's input is always whole 8-bit values when rounding in sRGB
+            kw["_whole8"] = ctx.rounding == "srgb"
         t = _target(step, ctx.src, cur, ctx.loop)
         big = max(cur.width * cur.height, t.width * t.height if t is not None else 0)
         kind = step["method"] if step["method"] in WORK_COPIES else "resize"
@@ -365,6 +371,8 @@ class Progress:
     images_saved: int = 0   # saved frames written in this run
     stage_frames: int = 0   # frames done in the current stage (cycle; 0 = lead-in)
     base: float = 0.0       # fraction already done when this run started (resume)
+    folder: str = ""        # the pass folder, once known
+    split: str = ""         # where the last stage's time went (as in the log)
 
     def fraction(self) -> float:
         """Done so far: the lead-in counts as one more cycle's worth."""
@@ -384,20 +392,36 @@ class Progress:
 
 
 class Work:
-    """The frames between cycles, on disk: .work/stage_NNNN.npy holds every
-    frame after stage NNNN (0 = the lead-in, N = cycle N) as 8-bit codes, and
-    .work/stage_NNNN.json how many frames of it are written. In "linear"
-    rounding the codes are linear-light values (what that rounding keeps),
-    otherwise the encoded values; either way reading them back gives the
-    frames that were written (exactly in sRGB rounding; in linear rounding
-    the same 8-bit values, re-encoded to within float rounding)."""
+    """The frames between cycles. Stage k holds every frame after stage k
+    (0 = the lead-in, k = cycle k) as 8-bit codes. In "linear" rounding the
+    codes are linear-light values (what that rounding keeps), otherwise the
+    encoded values; either way reading them back gives the frames that were
+    written (exactly in sRGB rounding; in linear rounding the same 8-bit
+    values, re-encoded to within float rounding).
 
-    def __init__(self, path: Path, recipe: Recipe, names: list[str], transfer: Transfer):
+    In memory: when two stages fit in `ram_budget` bytes, stages live in
+    RAM and only some are written to .work/ as resume points (persist()):
+    the lead-in, every save point, at least every `persist_every` seconds,
+    and on Stop. Resuming then starts from the last one written.
+    On disk otherwise: .work/stage_NNNN.npy (memory-mapped) with
+    .work/stage_NNNN.json saying how many frames are written, so a pass can
+    resume mid-cycle; the copying and flushing run on a writer thread."""
+
+    def __init__(self, path: Path, recipe: Recipe, names: list[str], transfer: Transfer,
+                 ram_budget: int = 0, persist_every: float = 120.0):
         self.path = Path(path)
         self.linear = recipe.rounding == "linear"
         self.transfer = transfer
         self.n = len(names)
-        self._open: dict[int, np.ndarray] = {}
+        self.ram_budget = int(ram_budget)
+        self.persist_every = float(persist_every)
+        self._open: dict = {}
+        self._ram: dict[int, np.ndarray] = {}
+        self._last_persist = time.time()
+        self._writer = ThreadPoolExecutor(max_workers=1)
+        self._wfuts: list = []
+        self._wstages: set = set()
+        self._wlock = threading.Lock()
         ident = {"code": recipe.code(), "frames": names}
         info = self.path / "pass.json"
         try:
@@ -434,16 +458,41 @@ class Work:
         done = self._read_state(k).get("done", 0) if self._npy(k).exists() else 0
         return k, done
 
+    # ---------------------------------------------------------- writer thread
+    def _submit(self, k, fn, *a):
+        with self._wlock:
+            self._wfuts = [f for f in self._wfuts if not f.done()]
+            self._wfuts.append(self._writer.submit(fn, *a))
+            self._wstages.add(k)
+
+    def _drain(self) -> None:
+        with self._wlock:
+            futs, self._wfuts = self._wfuts, []
+            self._wstages.clear()
+        for f in futs:
+            f.result()
+
+    def in_memory(self, k: int) -> bool:
+        return k in self._ram
+
     def _mm(self, k, shape=None, mode="r"):
         key = (k, mode)
         if key not in self._open:
             if shape is not None and not self._npy(k).exists():
                 self._open[key] = np.lib.format.open_memmap(self._npy(k), mode="w+", dtype=np.uint8, shape=shape)
+                try:   # a fresh stage file: forget any old count for it
+                    self._state(k).unlink()
+                except FileNotFoundError:
+                    pass
             else:
                 self._open[key] = np.load(self._npy(k), mmap_mode="r+" if mode != "r" else "r")
         return self._open[key]
 
     def read(self, k: int, i: int, j: int) -> np.ndarray:
+        if k in self._ram:
+            return self._ram[k][i:j]
+        if k in self._wstages:
+            self._drain()
         return np.array(self._mm(k)[i:j])
 
     def to_tensor(self, u8: np.ndarray, device) -> torch.Tensor:
@@ -453,24 +502,43 @@ class Work:
     def write(self, k: int, i: int, x: torch.Tensor, n: int) -> None:
         y = self.transfer.decode(x) if self.linear else x
         u8 = to_uint8(y)
-        mm = self._mm(k, (n,) + u8.shape[1:], mode="w")
+        shape = (n,) + u8.shape[1:]
+        if k not in self._ram and (k, "w") not in self._open:
+            if i == 0 and self.ram_budget and 2 * int(np.prod(shape)) <= self.ram_budget:
+                self._ram[k] = np.empty(shape, np.uint8)
+        if k in self._ram:
+            arr = self._ram[k]
+            if arr.shape[1:] != u8.shape[1:]:
+                raise RecipeError(f"frames changed size inside cycle {k}: {arr.shape[1:]} vs {u8.shape[1:]}")
+            arr[i:i + u8.shape[0]] = u8
+            return
+        mm = self._mm(k, shape, mode="w")
         if mm.shape[1:] != u8.shape[1:]:
             raise RecipeError(f"frames changed size inside cycle {k}: {mm.shape[1:]} vs {u8.shape[1:]}")
-        mm[i:i + u8.shape[0]] = u8
+
+        def put(mm=mm, i=i, u8=u8):
+            mm[i:i + u8.shape[0]] = u8
+        self._submit(k, put)
 
     def mark(self, k: int, done: int) -> None:
-        mm = self._open.get((k, "w"))
-        if mm is not None:
-            mm.flush()
-        st = self._read_state(k)
-        if done > st.get("done", 0):
-            self._state(k).write_text(json.dumps({"done": done}))
+        if k in self._ram:
+            return            # in memory: resume points are whole stages (persist)
 
-    def complete(self, k: int) -> None:
-        self.mark(k, self.n)
-        self._state(k).write_text(json.dumps({"done": self.n, "complete": True}))
-        self._open.pop((k, "w"), None)
-        # the stage before is no longer needed
+        def flush_and_count(k=k, done=done):
+            mm = self._open.get((k, "w"))
+            if mm is not None:
+                mm.flush()
+            st = self._read_state(k)
+            if done > st.get("done", 0):
+                self._state(k).write_text(json.dumps({"done": done}))
+        self._submit(k, flush_and_count)
+
+    def release_before(self, k: int) -> None:
+        """Stages before k are no longer read: drop them from memory."""
+        for old in [s for s in self._ram if s < k]:
+            del self._ram[old]
+
+    def _delete_before(self, k: int) -> None:
         for key in [key for key in self._open if key[0] < k]:
             self._open.pop(key)
         for old in range(0, k):
@@ -479,8 +547,36 @@ class Work:
                     f.unlink()
                 except FileNotFoundError:
                     pass
+
+    def persist(self, k: int) -> None:
+        """Write in-memory stage k to .work/ as a resume point, then drop the
+        older ones there."""
+        arr = self._ram.get(k)
+        if arr is None:
+            return
+        tmp = self.path / f".stage_{k:04d}.npy.tmp"
+        with open(tmp, "wb") as f:
+            np.lib.format.write_array(f, arr, allow_pickle=False)
+        os.replace(tmp, self._npy(k))
+        self._state(k).write_text(json.dumps({"done": self.n, "complete": True}))
+        self._last_persist = time.time()
+        self._delete_before(k)
+
+    def complete(self, k: int, persist: bool = False) -> None:
+        """Stage k is written and its saves are on disk."""
+        if k in self._ram:
+            if persist or k == 0 or time.time() - self._last_persist >= self.persist_every:
+                self.persist(k)
+            return
+        self._drain()
+        self.mark(k, self.n)
+        self._drain()
+        self._state(k).write_text(json.dumps({"done": self.n, "complete": True}))
+        self._open.pop((k, "w"), None)
+        self._delete_before(k)
         # keep a record that the earlier stages were complete
         self._state(k).write_text(json.dumps({"done": self.n, "complete": True}))
+        self._last_persist = time.time()
 
     def set_loop(self, loop: Size) -> None:
         (self.path / "loop.json").write_text(json.dumps([loop.width, loop.height]))
@@ -492,8 +588,22 @@ class Work:
         except (OSError, json.JSONDecodeError, ValueError, TypeError):
             return None
 
+    def close(self) -> None:
+        """Wait for the writer thread (counts and flushes on disk)."""
+        try:
+            self._drain()
+        finally:
+            for mm in self._open.values():
+                if getattr(mm, "flush", None) and getattr(mm, "mode", "r") != "r":
+                    mm.flush()
+
     def remove(self) -> None:
+        try:
+            self._drain()
+        except Exception:  # noqa: BLE001  (removing anyway)
+            pass
         self._open.clear()
+        self._ram.clear()
         import shutil
         shutil.rmtree(self.path, ignore_errors=True)
 
@@ -524,6 +634,17 @@ class Controls:
         self._run.wait()
         if self.stop_requested:
             raise StopRequested()
+
+
+def _fmt_split(tm: dict, total: float) -> str:
+    """Where a stage's time went, e.g. 'steps 71% read 4% write 20% ...'."""
+    if total <= 0:
+        return ""
+    parts = [f"{k} {v / total * 100:.0f}%" for k, v in tm.items() if v / total >= 0.005]
+    other = total - sum(tm.values())
+    if other / total >= 0.005:
+        parts.append(f"other {other / total * 100:.0f}%")
+    return "time: " + " ".join(parts)
 
 
 def _fmt_eta(s: float) -> str:
@@ -761,7 +882,9 @@ def batch_sizes(src: Size, recipe: Recipe, ram: int | None = None, models=None) 
     f32 = 3 * 4 * 4  # float32 RGB, a few temporaries
     chunk = int(max(1, min(64, ram * 0.15 // (max(lead_big, fin_big) * f32))))
     by_gpu = ram * 0.20 // (cyc_big * f32)
-    by_prefetch = ram * 0.10 // (src.width * src.height * 3 * 2)  # uint8 frames: current + next batch
+    # uint8 frames read ahead: current + next batch, at the size cycles read them
+    # (saves are handed over a chunk at a time, so full-size frames don't scale with it)
+    by_prefetch = ram * 0.10 // (loop.width * loop.height * 3 * 2)
     batch = int(max(1, min(MAX_BATCH, by_gpu, by_prefetch)))
     return batch, chunk
 
@@ -825,6 +948,8 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
 
     ident = source_identity(source)
     folder = out_root / ident["label"] / recipe.folder_name(gan)
+    if progress is not None:
+        progress.folder = str(folder)
     recorder = None
     if write and contact and on_contact is None:
         from .contact import ContactRecorder
@@ -890,7 +1015,7 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
     # step, so storing them loses nothing.
     import tempfile
     work = Work(folder / ".work" if write else Path(tempfile.mkdtemp(prefix="faceloop-")) / ".work",
-                recipe, [p.name for p in frames], transfer)
+                recipe, [p.name for p in frames], transfer, ram_budget=WORK_RAM_SHARE * total_ram_bytes())
     if write and (folder / ".done.json").exists():
         try:
             if json.loads((folder / ".done.json").read_text()).get("code") == recipe.code():
@@ -931,7 +1056,7 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
     progress.base = (resume_stage * n + resume_done) / (n * (recipe.iterations + 1))
     progress.stage_frames = resume_done
     t0 = time.time()
-    pool = ThreadPoolExecutor(max_workers=max(2, (os.cpu_count() or 4) // 2))
+    pool = ThreadPoolExecutor(max_workers=max(2, (os.cpu_count() or 4) - 1))  # encoding is all CPU
     loader = ThreadPoolExecutor(max_workers=4)  # reads the next chunk while the GPU works
     saved_size = None
     noted: set[str] = set()
@@ -967,18 +1092,24 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
         nxt = read(first)
         for i in range(first, n, step):
             controls.checkpoint()
+            t1 = time.time()
             arrs = [f.result()[0] for f in nxt]
             nxt = read(i + step)
+            tm["read"] += time.time() - t1
             for p, a in zip(frames[i:i + step], arrs):
                 if a.shape[:2] != (src.height, src.width):
                     raise RecipeError(f"{p.name} is {a.shape[1]}x{a.shape[0]}, expected {src}")
+            t1 = time.time()
             x = lead_in_chunked(arrs, recipe, ctx, chunk, device, lock)
+            _sync(x.device)
+            tm["steps"] += time.time() - t1
             yield i, x
 
     def stage_cycle(ci, first):
         """Stage ci: the frames after cycle ci-1 through cycle ci."""
         cname = recipe.cycle_at(ci)
         ctx.cycle = ci
+        work.release_before(ci - 1)
         want_all = ci == last_of_cycle.get(cname) and on_contact is not None
 
         def read(i):
@@ -986,17 +1117,54 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
         nxt = read(first)
         for i in range(first, n, bs):
             controls.checkpoint()
+            t1 = time.time()
             x = work.to_tensor(nxt.result(), device)
             if i + bs < n:
                 nxt = read(i + bs)
+            tm["read"] += time.time() - t1
             names = frames[i:i + bs]
             want = [k for k, p in enumerate(names) if p.name in contact_names] if want_all else []
             capture = None
             if want:
                 def capture(step_i, t, _c=cname, _w=want, _b=names):
                     on_contact(_c, step_i, [_b[k].name for k in _w], to_uint8(t[_w]))
+            t1 = time.time()
             x = _cycle_throttled(x, cycles[cname], ctx, lock, capture, want, cname, names, on_contact, i)
+            _sync(x.device)          # so the GPU's time counts as steps, not as the write after it
+            tm["steps"] += time.time() - t1
             yield i, x
+
+    tm = {"read": 0.0, "steps": 0.0, "write": 0.0, "finish": 0.0, "save wait": 0.0}
+    save_cap = max(256 * 1024 ** 2, min(2 * 1024 ** 3, total_ram_bytes() // 10))   # bytes of frames waiting to encode
+    inflight: list = []          # (bytes, futures) of frames not yet encoded
+    lagging = None               # a finished stage whose saves are still encoding: (ci, pending)
+    completed = -1
+
+    def cap_saves():
+        nonlocal inflight
+        inflight = [(b, fs) for b, fs in inflight if not all(f.done() for f in fs)]
+        while inflight and sum(b for b, _ in inflight) > save_cap:
+            b, fs = inflight.pop(0)
+            t1 = time.time()
+            for f in fs:
+                f.result()
+            tm["save wait"] += time.time() - t1
+
+    def finalize(ci, pending):
+        """Stage ci's saves are on disk: mark it and let it be a resume point."""
+        nonlocal completed
+        t1 = time.time()
+        for end, fs in pending:
+            for f in fs:
+                f.result()
+            work.mark(ci, end)
+        tm["save wait"] += time.time() - t1
+        if ci == 0 and ctx.loop is not None:
+            work.set_loop(ctx.loop)
+        work.complete(ci, persist=ci in save_pts)
+        completed = ci
+        if recorder is not None and ci > 0 and ci == last_of_cycle.get(recipe.cycle_at(ci)):
+            recorder.build()
 
     try:
         for ci in range(resume_stage, recipe.iterations + 1):
@@ -1006,21 +1174,33 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
             tb = time.time()
             saved_before = progress.images_saved
             pending: list = []   # (end index, save futures) not yet confirmed on disk
+            for k in tm:
+                tm[k] = 0.0
             gen = stage_lead_in(first) if ci == 0 else stage_cycle(ci, first)
             for bi, (i, x) in enumerate(gen):
                 progress.batch = i // bs + 1
                 j = i + x.shape[0]
+                t1 = time.time()
                 work.write(ci, i, x, n)
+                tm["write"] += time.time() - t1
                 futs = []
                 if ci in save_pts and write:
                     cdir = folder / f"c{ci:04d}"
                     cdir.mkdir(exist_ok=True)
-                    u8 = finish_chunked(x, recipe, ctx, chunk, lock)
-                    saved_size = Size(u8.shape[2], u8.shape[1])
-                    for p, img in zip(frames[i:j], u8):
-                        futs.append(pool.submit(save_frame, cdir / (p.stem + "." + recipe.output.get("format", "webp")),
-                                                img, icc, recipe.output))
-                        progress.images_saved += 1
+                    for c in range(0, x.shape[0], chunk):   # a chunk at a time: full-size frames stay few
+                        t1 = time.time()
+                        u8 = finish_chunked(x[c:c + chunk], recipe, ctx, chunk, lock)
+                        tm["finish"] += time.time() - t1
+                        saved_size = Size(u8.shape[2], u8.shape[1])
+                        cf = []
+                        for p, img in zip(frames[i + c:i + c + u8.shape[0]], u8):
+                            cf.append(pool.submit(save_frame, cdir / (p.stem + "." + recipe.output.get("format", "webp")),
+                                                  img, icc, recipe.output))
+                            progress.images_saved += 1
+                        futs.extend(cf)
+                        inflight.append((u8.nbytes, cf))
+                        del u8
+                        cap_saves()
                 pending.append((j, futs))
                 while pending and all(f.done() for f in pending[0][1]):  # saved: safe to resume after it
                     end, fs = pending.pop(0)
@@ -1034,36 +1214,51 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
                     for note in models.take_notes(noted, recipe.model_ids()):  # engines chosen in cycle 1
                         _log(note)
                 del x
-            for end, fs in pending:
-                for f in fs:
-                    f.result()
-                work.mark(ci, end)
-            if ci == 0 and ctx.loop is not None:
-                work.set_loop(ctx.loop)
-            work.complete(ci)
-            if recorder is not None and ci > 0 and ci == last_of_cycle.get(recipe.cycle_at(ci)):
-                recorder.build()
+            # the stage before this one has had a whole stage to finish saving
+            if lagging is not None:
+                finalize(*lagging)
+                lagging = None
+            if any(not f.done() for _, fs in pending for f in fs):
+                lagging = (ci, pending)       # keep going; it's marked once its saves are written
+            else:
+                finalize(ci, pending)
             if models is not None and hasattr(models, "take_notes"):
                 for note in models.take_notes(noted, recipe.model_ids()):
                     _log(note)
+            # hand PyTorch's cached GPU memory back between cycles, so long
+            # passes don't creep towards "out of memory" through fragmentation
+            _free_gpu(device)
             dt = time.time() - tb
             done_now = n - first
             eta = progress.eta_seconds()
             what = "lead-in" if ci == 0 else f"cycle {ci}/{recipe.iterations} ({recipe.cycle_at(ci)})"
             _log(f"{what} done for {n} frames in {dt:.1f}s ({dt / max(1, done_now) * 1000:.2f} ms per frame)"
                  + (f" · saved c{ci:04d} ({progress.images_saved - saved_before} images)" if ci in save_pts else "")
-                 + f" · {_fmt_eta(time.time() - t0)} elapsed" + (f" · ~{_fmt_eta(eta)} left" if eta else ""))
+                 + f" · {_fmt_eta(time.time() - t0)} elapsed" + (f" · ~{_fmt_eta(eta)} left" if eta else "")
+                 + " · " + _fmt_split(tm, dt))
+            progress.split = _fmt_split(tm, dt)
+        if lagging is not None:
+            finalize(*lagging)
+            lagging = None
         progress.frames_done = n
         if write:
             (folder / ".done.json").write_text(json.dumps({"code": recipe.code(), "iterations": recipe.iterations}))
         work.remove()
     except StopRequested:
         stopped = True
+        try:   # keep the newest finished stage as the resume point
+            if lagging is not None:
+                finalize(*lagging)
+            if completed >= 0 and work.in_memory(completed):
+                work.persist(completed)
+        except Exception as e:  # noqa: BLE001
+            _log(f"couldn't keep a resume point: {e}")
         _log(f"stopped in {'the lead-in' if progress.cycle == 0 else f'cycle {progress.cycle}'}; "
              "it continues from the last frames written")
     finally:
         pool.shutdown(wait=True)
         loader.shutdown(wait=False, cancel_futures=True)
+        work.close()
         if not write:
             work.remove()
 

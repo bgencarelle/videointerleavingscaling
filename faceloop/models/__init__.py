@@ -80,6 +80,8 @@ class ModelRunner:
         self.precision_label = "float32"
         self.micro = 16
         self.tile: int | None = None
+        self.picker = None            # engines.EnginePicker: may move frame sizes to the Neural Engine
+        self.notes: list[str] = []    # which engine each frame size got, for the pass log
 
     def _pad_req(self, x):
         h, w = x.shape[-2:]
@@ -116,6 +118,18 @@ class ModelRunner:
         return out
 
     def __call__(self, x: torch.Tensor) -> torch.Tensor:
+        if self.picker is not None and not self.tile:
+            fn = self.picker.pick(x, self._call_torch)
+            if fn is not None:
+                try:
+                    return fn(x).to(x.device, torch.float32)
+                except Exception as e:  # noqa: BLE001  (back to PyTorch for good at this size)
+                    self.picker.chosen[tuple(x.shape[-2:])] = None
+                    self.notes.append(f"{self.info.id}: the Neural Engine failed ({type(e).__name__}); "
+                                      "back on PyTorch")
+        return self._call_torch(x)
+
+    def _call_torch(self, x: torch.Tensor) -> torch.Tensor:
         outs = []
         i = 0
         while i < x.shape[0]:
@@ -192,6 +206,42 @@ class ModelManager:
             self.catalog[mid] = ModelInfo(mid, "dropin", label, None, meta.get("name", p.name),
                                           [{"path": f"dropin/{p.name}"}], {})
 
+    # ---------------------------------------------------------- managing files
+    def disk_bytes(self, mid: str) -> int:
+        total = 0
+        for f in self.catalog[mid].files:
+            p = self.weights_dir / f["path"]
+            try:
+                total += p.stat().st_size
+            except OSError:
+                pass
+        return total
+
+    def delete(self, mid: str) -> list[str]:
+        """Remove a model's weight files (not ones another model also uses);
+        returns what was removed. Drop-ins: the file and its .json label."""
+        info = self.catalog[mid]
+        shared = {f["path"] for k, v in self.catalog.items() if k != mid for f in v.files}
+        gone = []
+        for f in info.files:
+            if f["path"] in shared:
+                continue
+            p = self.weights_dir / f["path"]
+            for q in ([p, p.with_suffix(".json")] if info.family == "dropin" else [p]):
+                try:
+                    q.unlink()
+                    gone.append(str(q))
+                except FileNotFoundError:
+                    pass
+        self.forget(mid)
+        return gone
+
+    def forget(self, mid: str) -> None:
+        """Unload a model (and its engine choices made in this process)."""
+        with self._lock:
+            for key in [k for k in self._loaded if k[0] == mid]:
+                del self._loaded[key]
+
     def known_ids(self) -> set[str]:
         return set(self.catalog)
 
@@ -263,6 +313,10 @@ class ModelManager:
                 return self._loaded[key]
             runner = self._load(mid, device)
             if precision == "fp16":
+                from .engines import attach
+                info = self.catalog[mid]
+                if info.files and info.family not in ("irn", "vsr"):
+                    attach(runner, mid, self.weights_dir / info.files[0]["path"], self.weights_dir / "coreml")
                 self._make_half(runner)
             self._loaded[key] = runner
             while len(self._loaded) > self._keep:

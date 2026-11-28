@@ -75,42 +75,68 @@ def _swz(t, order):
 
 @torch.no_grad()
 def xbr(x: torch.Tensor, scale: int) -> torch.Tensor:
-    """x: (N, 3, H, W) in 0..1 -> (N, 3, H*scale, W*scale)."""
+    """x: (N, 3, H, W) in 0..1 -> (N, 3, H*scale, W*scale).
+
+    The shader compares 4-direction stacks of neighbours; every one of those
+    colour distances is between two pixels a fixed offset apart, and only 8
+    offsets occur. So each offset's distance map is computed once over the
+    whole frame and sliced (100 pixel-pair distances become 8 maps), and
+    the neighbour stacks are never built."""
     if scale not in SCALES:
         raise ValueError(f"xBR scale must be one of {SCALES}")
     n, c, h, w = x.shape
-    p = F.pad(x, (2, 2, 2, 2), mode="replicate")
+    R = 4                                           # padding: pixels reach +-2, offsets +-4
+    p = F.pad(x, (R, R, R, R), mode="replicate")
     Yw = torch.tensor(_Y, dtype=x.dtype, device=x.device).view(1, 3, 1, 1)
+    H8, W8 = h + 2 * R, w + 2 * R
 
     def at(dy, dx):
-        return p[..., 2 + dy:2 + dy + h, 2 + dx:2 + dx + w]
+        return p[..., R + dy:R + dy + h, R + dx:R + dx + w]
 
-    A1, B1, C1 = at(-2, -1), at(-2, 0), at(-2, 1)
-    A, B, C = at(-1, -1), at(-1, 0), at(-1, 1)
-    D, E, Fp = at(0, -1), at(0, 0), at(0, 1)
-    G, H, I = at(1, -1), at(1, 0), at(1, 1)
-    G5, H5, I5 = at(2, -1), at(2, 0), at(2, 1)
-    A0, D0, G0 = at(-1, -2), at(0, -2), at(1, -2)
-    C4, F4, I4 = at(-1, 2), at(0, 2), at(1, 2)
+    OFF = {"A1": (-2, -1), "B1": (-2, 0), "C1": (-2, 1), "A": (-1, -1), "B": (-1, 0), "C": (-1, 1),
+           "D": (0, -1), "E": (0, 0), "F": (0, 1), "G": (1, -1), "H": (1, 0), "I": (1, 1),
+           "G5": (2, -1), "H5": (2, 0), "I5": (2, 1), "A0": (-1, -2), "D0": (0, -2), "G0": (1, -2),
+           "C4": (-1, 2), "F4": (0, 2), "I4": (1, 2)}
+    # the shader's mat4x3 neighbours: one pixel per direction (x, y, z, w)
+    ST = {"b": "B D H F", "c": "C A G I", "d": "D H F B", "e": "E E E E", "f": "F B D H",
+          "g": "G I C A", "hh": "H F B D", "i": "I C A G", "i4": "I4 C1 A0 G5", "i5": "I5 C4 A1 G0",
+          "h5": "H5 F4 B1 D0", "f4": "F4 B1 D0 H5"}
+    ST = {k: [OFF[t] for t in v.split()] for k, v in ST.items()}
+    E, Fp, B, D, H = at(0, 0), at(0, 1), at(-1, 0), at(0, -1), at(1, 0)
 
-    def m(*cols):  # mat4x3 -> (N, 4, 3, H, W)
-        return torch.stack(cols, dim=1)
+    maps: dict = {}
 
-    b, c_, d = m(B, D, H, Fp), m(C, A, G, I), m(D, H, Fp, B)
-    e = m(E, E, E, E)
-    f, g, hh, i = m(Fp, B, D, H), m(G, I, C, A), m(H, Fp, B, D), m(I, C, A, G)
-    i4, i5, h5, f4 = m(I4, C1, A0, G5), m(I5, C4, A1, G0), m(H5, F4, B1, D0), m(F4, B1, D0, H5)
+    def dmap(dy, dx):
+        """Colour distance between each padded pixel and the one (dy, dx) away."""
+        key = (dy, dx)
+        if key not in maps:
+            y0, x0 = max(0, -dy), max(0, -dx)
+            y1, x1 = H8 - max(0, dy), W8 - max(0, dx)
+            a = p[..., y0:y1, x0:x1]
+            b = p[..., y0 + dy:y1 + dy, x0 + dx:x1 + dx]
+            maps[key] = (((a - b).abs() * Yw).sum(1), y0, x0)
+        return maps[key]
 
-    def code(t):  # exact colour identity (the shader's v2f encoding), on 8-bit values
-        q = torch.round(t.clamp(0, 1) * 255).to(torch.int32)
-        return q[:, :, 0] * 65536 + q[:, :, 1] * 256 + q[:, :, 2]
+    def pair(o1, o2):
+        dy, dx = o2[0] - o1[0], o2[1] - o1[1]
+        if (dy, dx) < (0, 0):                       # same distance, measured from the other end
+            o1, (dy, dx) = o2, (-dy, -dx)
+        m, y0, x0 = dmap(dy, dx)
+        ry, rx = R + o1[0] - y0, R + o1[1] - x0
+        return m[..., ry:ry + h, rx:rx + w]
 
-    b_, cc_, e_ = code(b), code(c_), code(e)
+    def dist4(a, bb):                               # (N,4,H,W)
+        return torch.stack([pair(o1, o2) for o1, o2 in zip(ST[a], ST[bb])], 1)
+
+    q = torch.round(p.clamp(0, 1) * 255).to(torch.int32)
+    qc = q[:, 0] * 65536 + q[:, 1] * 256 + q[:, 2]   # exact colour identity (the shader's v2f encoding)
+
+    def code(k):
+        return torch.stack([qc[..., R + oy:R + oy + h, R + ox:R + ox + w] for oy, ox in ST[k]], 1)
+
+    b_, cc_, e_ = code("b"), code("c"), code("e")
     d_, f_, h_ = _swz(b_, "yzwx"), _swz(b_, "wxyz"), _swz(b_, "zwxy")
     g_ = _swz(cc_, "zwxy")
-
-    def dist4(a, bb):
-        return ((a - bb).abs() * Yw.unsqueeze(1)).sum(2)
 
     def eq(a, bb):
         return (dist4(a, bb) <= EQ_THRESHOLD).to(x.dtype)
@@ -125,23 +151,25 @@ def xbr(x: torch.Tensor, scale: int) -> torch.Tensor:
         return dist4(a, bb) + dist4(a, cc) + dist4(dd, ee) + dist4(dd, ff) + 4.0 * dist4(gg, hh_)
 
     irlv0 = diff(e_, f_) * diff(e_, h_)
-    irlv1 = (irlv0 * (neq(f, b) * neq(f, c_) + neq(hh, d) * neq(hh, g)
-                      + eq(e, i) * (neq(f, f4) * neq(f, i4) + neq(hh, h5) * neq(hh, i5))
-                      + eq(e, g) + eq(e, c_))).clamp(0, 1)
+    irlv1 = (irlv0 * (neq("f", "b") * neq("f", "c") + neq("hh", "d") * neq("hh", "g")
+                      + eq("e", "i") * (neq("f", "f4") * neq("f", "i4") + neq("hh", "h5") * neq("hh", "i5"))
+                      + eq("e", "g") + eq("e", "c"))).clamp(0, 1)
     irlv2l = diff(e_, g_) * diff(d_, g_)
     irlv2u = diff(e_, cc_) * diff(b_, cc_)
 
-    wd1 = wdist(e, c_, g, i, h5, f4, hh, f)
-    wd2 = wdist(hh, d, i5, f, i4, b, e, i)
-    d_fg = dist4(f, g)
-    d_hc = dist4(hh, c_)
+    wd1 = wdist("e", "c", "g", "i", "h5", "f4", "hh", "f")
+    wd2 = wdist("hh", "d", "i5", "f", "i4", "b", "e", "i")
+    d_fg = dist4("f", "g")
+    d_hc = dist4("hh", "c")
 
     edri = (wd2 >= wd1).to(x.dtype) * irlv0
     edr = (wd1 < wd2).to(x.dtype) * irlv1 * (1.0 - _swz(edri, "yzwx") * _swz(edri, "wxyz"))
-    edr_l = (d_hc >= LV2_CF * d_fg).to(x.dtype) * irlv2l * edr * ((1.0 - _swz(edri, "yzwx")) * eq(e, c_))
-    edr_u = (d_fg >= LV2_CF * d_hc).to(x.dtype) * irlv2u * edr * ((1.0 - _swz(edri, "wxyz")) * eq(e, g))
+    edr_l = (d_hc >= LV2_CF * d_fg).to(x.dtype) * irlv2l * edr * ((1.0 - _swz(edri, "yzwx")) * eq("e", "c"))
+    edr_u = (d_fg >= LV2_CF * d_hc).to(x.dtype) * irlv2u * edr * ((1.0 - _swz(edri, "wxyz")) * eq("e", "g"))
 
-    px = (dist4(e, hh) >= dist4(e, f)).to(x.dtype)  # (N,4,H,W)
+    px = (dist4("e", "hh") >= dist4("e", "f")).to(x.dtype)  # (N,4,H,W)
+    maps.clear()
+    del q, qc
 
     aa = 2.0 / scale
     delta = aa

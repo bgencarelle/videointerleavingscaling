@@ -243,6 +243,7 @@ def _frames(folder):
 
 def test_stop_and_resume(tmp_path, monkeypatch):
     import faceloop.engine as eng
+    monkeypatch.setattr(eng, "WORK_RAM_SHARE", 0)      # stages on disk: resumes mid-cycle
     src, _ = _make_source(tmp_path)
     r = _recipe(iterations=4, save_every=4)
     # uninterrupted, everything on the GPU at once
@@ -272,6 +273,45 @@ def test_stop_and_resume(tmp_path, monkeypatch):
     lines.clear()
     run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), log=lines.append)
     assert any("already complete" in l for l in lines)
+
+
+def test_stop_and_resume_in_memory(tmp_path, monkeypatch):
+    """Stages in RAM: Stop keeps the last finished cycle as the resume point,
+    and the resumed pass gives the same frames."""
+    import faceloop.engine as eng
+    src, _ = _make_source(tmp_path)
+    r = _recipe(iterations=4, save_every=2)
+    whole = run_pass(r, src, tmp_path / "a", device=torch.device("cpu"), batch_size=4)
+    ctl = Controls()
+    real_write = eng.Work.write
+
+    def write(self, k, i, x, n):
+        real_write(self, k, i, x, n)
+        assert self.in_memory(k)                                   # every stage runs in memory
+        if k == 3 and i == 0:
+            ctl.stop()                                             # takes effect before cycle 3's 2nd batch
+    monkeypatch.setattr(eng.Work, "write", write)
+    lines = []
+    res = run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), batch_size=4, controls=ctl, log=lines.append)
+    assert res.stopped
+    assert sorted(p.name for p in (res.folder / ".work").glob("stage_*.npy")) == ["stage_0002.npy"]
+    monkeypatch.setattr(eng.Work, "write", real_write)
+    lines.clear()
+    res2 = run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), batch_size=4, log=lines.append)
+    assert any("resuming at cycle 3, frame 1 of 8" in l for l in lines), lines
+    a, b = _frames(whole.folder), _frames(res2.folder)
+    assert a.keys() == b.keys() and all((a[k] == b[k]).all() for k in a)
+
+
+def test_in_memory_and_on_disk_agree(tmp_path, monkeypatch):
+    import faceloop.engine as eng
+    src, _ = _make_source(tmp_path)
+    r = _recipe(iterations=4, save_every=1)
+    mem = run_pass(r, src, tmp_path / "a", device=torch.device("cpu"), batch_size=3)
+    monkeypatch.setattr(eng, "WORK_RAM_SHARE", 0)
+    disk = run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), batch_size=3)
+    a, b = _frames(mem.folder), _frames(disk.folder)
+    assert a.keys() == b.keys() and len(a) == 32 and all((a[k] == b[k]).all() for k in a)
 
 
 def test_temporary_frames_are_exact_in_linear_rounding(tmp_path):
