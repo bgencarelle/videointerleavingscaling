@@ -37,13 +37,16 @@ class Curve:
 class SRGBCurve(Curve):
     name = "sRGB"
 
+    # same arithmetic as the textbook formulas, with fewer temporary copies
     def decode(self, x):
         x = x.clamp(0.0, 1.0)
-        return torch.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4)
+        hi = x.add(0.055).div_(1.055).pow_(2.4)
+        return torch.where(x <= 0.04045, x / 12.92, hi)
 
     def encode(self, y):
         y = y.clamp(0.0, 1.0)
-        return torch.where(y <= 0.0031308, y * 12.92, 1.055 * y.pow(1 / 2.4) - 0.055)
+        hi = y.pow(1 / 2.4).mul_(1.055).sub_(0.055)
+        return torch.where(y <= 0.0031308, y * 12.92, hi)
 
 
 class GammaCurve(Curve):
@@ -238,6 +241,36 @@ class Transfer:
     def encode(self, y):
         return self._apply(y, "encode")
 
+    def encode8(self, codes: torch.Tensor) -> torch.Tensor:
+        """encode(codes / 255) for whole linear 8-bit codes (floats 0..255),
+        through a table made with encode() itself: the same values."""
+        key = ("enc", str(codes.device), codes.dtype)
+        cache = self.__dict__.setdefault("_lut8", {})
+        lut = cache.get(key)
+        if lut is None:
+            k = torch.arange(256, device=codes.device, dtype=codes.dtype) / 255.0
+            lut = self.encode(k.view(1, 1, 1, 256).expand(1, 3, 1, 256))[0, :, 0, :]
+            cache[key] = lut = lut.reshape(768, 1).contiguous()
+        idx = codes.to(torch.int32)
+        idx += torch.tensor([0, 256, 512], device=codes.device, dtype=torch.int32).view(1, 3, 1, 1)
+        return torch.nn.functional.embedding(idx, lut).squeeze(-1)
+
+    def decode8(self, x: torch.Tensor) -> torch.Tensor:
+        """decode() for frames that hold whole 8-bit values (k/255, as every
+        frame does between steps with sRGB rounding): a 256-entry table per
+        channel, built with decode() itself on the same device and dtype, so
+        the values are exactly the same, without the curve's arithmetic."""
+        key = (str(x.device), x.dtype)
+        cache = self.__dict__.setdefault("_lut8", {})
+        lut = cache.get(key)
+        if lut is None:
+            k = torch.arange(256, device=x.device, dtype=x.dtype) / 255.0
+            lut = self.decode(k.view(1, 1, 1, 256).expand(1, 3, 1, 256))[0, :, 0, :]   # (3, 256)
+            cache[key] = lut = lut.reshape(768, 1).contiguous()
+        idx = x.mul(255.0).round_().clamp_(0, 255).to(torch.int32)
+        idx += torch.tensor([0, 256, 512], device=x.device, dtype=torch.int32).view(1, 3, 1, 1)
+        return torch.nn.functional.embedding(idx, lut).squeeze(-1)
+
 
 def quantize(x: torch.Tensor, mode: str, transfer: Transfer) -> torch.Tensor:
     """Round encoded frames to 8 bits, as if saved after a step.
@@ -248,9 +281,8 @@ def quantize(x: torch.Tensor, mode: str, transfer: Transfer) -> torch.Tensor:
                    linear values.
     """
     if mode == "srgb":
-        return torch.round(x.clamp(0, 1) * 255.0) / 255.0
+        return x.clamp(0, 1).mul_(255.0).round_().div_(255.0)
     if mode == "linear":
-        lin = transfer.decode(x)
-        lin = torch.round(lin.clamp(0, 1) * 255.0) / 255.0
-        return transfer.encode(lin)
+        codes = transfer.decode(x).clamp_(0, 1).mul_(255.0).round_()
+        return transfer.encode8(codes)
     raise ValueError(f"unknown rounding mode {mode!r}")

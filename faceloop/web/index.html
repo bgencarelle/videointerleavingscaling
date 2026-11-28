@@ -77,6 +77,23 @@
   .kv span:nth-child(odd) { color: var(--dim); }
   .spin { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--dim); border-top-color: transparent; border-radius: 50%; animation: s 0.8s linear infinite; vertical-align: -2px; }
   @keyframes s { to { transform: rotate(360deg); } }
+  /* viewer */
+  dialog.viewer { width: 96vw; height: 94vh; max-width: none; max-height: none; padding: 10px 14px; display: none; flex-direction: column; }
+  dialog.viewer[open] { display: flex; }
+  .vbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .vbar input[type=range] { flex: 1; min-width: 160px; }
+  .vstage { flex: 1; min-height: 0; display: flex; gap: 8px; margin-top: 8px; position: relative; }
+  .vpane { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #000; border-radius: 6px; position: relative; overflow: hidden; }
+  .vpane img { max-width: 100%; max-height: 100%; object-fit: contain; image-rendering: pixelated; }
+  .vpane .cap { position: absolute; left: 6px; top: 4px; font: 11px var(--mono); color: #ddd; background: rgba(0,0,0,.55); padding: 1px 5px; border-radius: 4px; z-index: 2; }
+  .vwipe { flex: 1; position: relative; background: #000; border-radius: 6px; overflow: hidden; cursor: ew-resize; }
+  .vwipe img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; }
+  .vwipe .line { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent); pointer-events: none; }
+  .vwipe .cap { position: absolute; top: 4px; font: 11px var(--mono); color: #ddd; background: rgba(0,0,0,.55); padding: 1px 5px; border-radius: 4px; z-index: 2; }
+  .strip { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .strip img { height: 72px; border-radius: 4px; background: #000; cursor: zoom-in; }
+  .live { display: flex; gap: 10px; align-items: flex-start; margin-top: 6px; }
+  .live img { height: 90px; border-radius: 4px; background: #000; cursor: zoom-in; }
 </style>
 </head>
 <body>
@@ -86,6 +103,7 @@
     <button data-tab="build" class="on">Build</button>
     <button data-tab="queue">Queue <span id="qcount" class="badge"></span></button>
     <button data-tab="results">Results</button>
+    <button data-tab="models">Models</button>
     <button data-tab="log">Log</button>
   </nav>
   <span class="dev" id="dev"></span>
@@ -158,7 +176,18 @@
     <div class="fname" id="fname">–</div>
     <div id="errors" class="err" style="margin-top:8px"></div>
     <div class="row" style="margin-top:12px">
-      <button class="primary" id="estimate">Estimate & queue…</button></div>
+      <button class="primary" id="estimate">Estimate & queue…</button>
+      <span style="flex:1"></span>
+      <button class="small" id="undo" title="undo (⌘Z)">↶</button><button class="small" id="redo" title="redo (⇧⌘Z)">↷</button>
+      <button class="small" id="jsonBtn" title="the recipe as text: copy, or paste one in">JSON</button></div>
+   </section>
+   <section>
+    <h2>Quick try <small class="muted">a few frames, right here; nothing queued</small></h2>
+    <div class="row"><input id="tryFrames" class="num" type="number" min="1" max="32" value="6" style="width:56px"> <span class="muted">frames ×</span>
+      <input id="tryCycles" class="num" type="number" min="1" max="1000" placeholder="all" style="width:64px"> <span class="muted">cycles</span>
+      <button id="tryGo">Try</button><button id="tryStop" class="small" style="display:none">Stop</button></div>
+    <div id="tryNote" class="muted"></div>
+    <div id="tryStrip" class="strip"></div>
    </section>
    <section>
     <h2>Recent <small class="muted">finished passes, from catalog.csv</small></h2>
@@ -191,6 +220,19 @@
 </div>
 
 <!-- ============================================================ LOG -->
+<div class="tab" id="tab-models">
+  <section>
+   <h2>Models <small class="muted">weights in <span id="mWeights" style="font-family:var(--mono)"></span></small></h2>
+   <div class="row"><input id="mFilter" placeholder="filter" style="width:220px"><label class="muted"><input type="checkbox" id="mHave"> only downloaded</label>
+     <span id="mTotal" class="muted" style="margin-left:auto"></span></div>
+   <table><thead><tr><th>Model</th><th>Scale</th><th>Kind</th><th>Size</th><th></th></tr></thead><tbody id="mBody"></tbody></table>
+  </section>
+  <section>
+   <h2>Neural Engine <small class="muted">which way each model runs at each frame size, chosen by timing (half precision, on a Mac)</small></h2>
+   <div class="row"><span id="eNote" class="muted"></span><button class="small" id="eResetAll" style="margin-left:auto">Clear all and test again</button></div>
+   <table><thead><tr><th>Model</th><th>Frames</th><th>Runs on</th><th></th></tr></thead><tbody id="eBody"></tbody></table>
+  </section>
+</div>
 <div class="tab" id="tab-log">
   <section>
    <h2>Log <small class="muted">passes, estimates, full errors and terminal output; copy and paste it when asking for help</small></h2>
@@ -213,12 +255,37 @@
    <div class="row"><label class="f">Filter</label><input id="resFilter" placeholder="e.g. w2x, GAN, near54" style="width:280px">
      <label class="f" style="min-width:auto">Card size</label>
      <select id="resSize"><option value="380px">small</option><option value="520px" selected>medium</option><option value="900px">large</option></select>
+     <label class="f" style="min-width:auto">Sort</label>
+     <select id="resSort"><option value="new">newest first</option><option value="old">oldest first</option><option value="name">by name</option><option value="star">starred first</option></select>
+     <label class="muted"><input type="checkbox" id="resStarred"> starred only</label>
      <span class="muted" id="resCount"></span></div>
   </section>
   <div class="cards" id="cards"></div>
 </div>
 </main>
 
+<dialog id="viewer" class="viewer">
+  <div class="vbar">
+    <b id="vTitle" style="font-size:13px"></b>
+    <select id="vA" title="what to show (↑ ↓)"></select>
+    <span class="muted">vs</span><select id="vB" title="compare with"></select>
+    <span class="seg" id="vMode"><button class="small on" data-m="side">side by side</button><button class="small" data-m="wipe" title="W">wipe</button></span>
+    <button class="small" id="vPlay" title="space">▶</button>
+    <input id="vFps" class="num" type="number" min="1" max="60" value="12" style="width:52px" title="frames per second"><span class="muted">fps</span>
+    <span id="vName" class="muted" style="font-family:var(--mono)"></span>
+    <span style="flex:1"></span><a id="vOpen" class="muted" target="_blank">full size ↗</a>
+    <button class="small" id="vClose">Close</button>
+  </div>
+  <div class="vbar"><input type="range" id="vFrame" min="0" value="0" title="← →"><span id="vCount" class="muted"></span></div>
+  <div class="vstage" id="vStage"></div>
+</dialog>
+<dialog id="jsonDlg" style="width:min(820px,92vw)"><h3>Recipe as JSON</h3>
+  <textarea id="jsonText" spellcheck="false" style="width:100%;height:60vh;font:12px var(--mono);background:var(--panel2);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:8px"></textarea>
+  <div id="jsonErr" class="err"></div>
+  <div class="row" style="justify-content:flex-end;margin-top:10px"><button id="jsonCopy">Copy</button><span style="flex:1"></span>
+    <button id="jsonCancel">Cancel</button><button class="primary" id="jsonApply">Use this recipe</button></div></dialog>
+<div id="offline" style="display:none;position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:50;background:var(--bad);color:#111;padding:6px 14px;border-radius:8px;font-weight:600">
+  faceloop isn't answering; retrying… (is it still running in the terminal?)</div>
 <dialog id="dlg"><h3 id="dlgTitle"></h3><div id="dlgBody"></div>
   <div class="row" style="justify-content:flex-end;margin-top:14px"><button id="dlgCancel">Cancel</button><button class="primary" id="dlgOk">OK</button></div></dialog>
 
@@ -226,13 +293,19 @@
 "use strict";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let OFFLINE = false;
+function setOffline(v) { if (v !== OFFLINE) { OFFLINE = v; $("#offline").style.display = v ? "" : "none"; } }
 async function api(path, body) {
-  const r = await fetch(path, body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  let r;
+  try { r = await fetch(path, body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)}); }
+  catch (e) { setOffline(true); throw new Error("faceloop isn't answering"); }
+  setOffline(false);
   const j = await r.json().catch(() => ({error: r.statusText}));
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 }
 const fileUrl = p => "/api/file?path=" + encodeURIComponent(p);
+const thumbUrl = (p, w) => "/api/thumb?w=" + w + "&path=" + encodeURIComponent(p);
 
 // ------------------------------------------------------------------ state
 const KERNEL_GROUPS = [
@@ -410,6 +483,7 @@ function stepHTML(s, i, n) {
     <span class="size" data-size></span>
     <span class="btns"><button class="small" data-mv="-1" ${i === 0 ? "disabled" : ""}>↑</button>
     <button class="small" data-mv="1" ${i === n - 1 ? "disabled" : ""}>↓</button>
+    <button class="small" data-dup title="duplicate this step">⧉</button>
     <button class="small" data-del>✕</button></span></div>`;
 }
 
@@ -480,6 +554,7 @@ function renderSteps(el, list) {
       const j = i + +b.dataset.mv; [list[i], list[j]] = [list[j], list[i]]; render();
     }));
     row.querySelector("[data-del]").addEventListener("click", () => { list.splice(i, 1); render(); });
+    row.querySelector("[data-dup]").addEventListener("click", () => { list.splice(i + 1, 0, JSON.parse(JSON.stringify(list[i]))); render(); });
   });
 }
 
@@ -489,11 +564,17 @@ function renderCycles() {
     const d = document.createElement("div"); d.className = "cycle";
     d.innerHTML = `<div class="head"><b>${esc(name)}</b><span class="muted">cycle</span><span class="muted" data-start></span>
       <button class="small" data-addc>+ step</button><span style="flex:1"></span>
+      <button class="small" data-dupc title="a new cycle with the same steps, added to the pattern">duplicate</button>
       <button class="small" data-delc ${Object.keys(state.cycles).length < 2 ? "disabled" : ""}>remove cycle</button></div>
       <div class="steps"></div>`;
     box.appendChild(d);
     renderSteps($(".steps", d), state.cycles[name]);
     $("[data-addc]", d).onclick = () => { state.cycles[name].push(defaultStep("resize")); render(); };
+    $("[data-dupc]", d).onclick = () => {
+      const used = Object.keys(state.cycles); const nn = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").find(c => !used.includes(c));
+      if (!nn) return;
+      state.cycles[nn] = JSON.parse(JSON.stringify(state.cycles[name])); state.pattern.push(nn); render();
+    };
     $("[data-delc]", d).onclick = () => {
       delete state.cycles[name];
       state.pattern = state.pattern.filter(p => p !== name);
@@ -521,7 +602,25 @@ function render() {
 
 // ------------------------------------------------------------------ preview
 let pvTimer = null;
+// undo / redo: a snapshot of the recipe after every change
+const HIST = {list: [], at: -1, restoring: false};
+function remember() {
+  if (HIST.restoring) return;
+  const snap = JSON.stringify(state);
+  if (HIST.list[HIST.at] === snap) return;
+  HIST.list = HIST.list.slice(0, HIST.at + 1); HIST.list.push(snap);
+  if (HIST.list.length > 200) HIST.list.shift();
+  HIST.at = HIST.list.length - 1;
+}
+function undoRedo(step) {
+  const k = HIST.at + step;
+  if (k < 0 || k >= HIST.list.length) return;
+  HIST.at = k; HIST.restoring = true;
+  state = JSON.parse(HIST.list[k]); render();
+  HIST.restoring = false;
+}
 function changed() {
+  remember();
   const pv = state.pattern.length ? Array.from({length: Math.min(8, state.iterations)}, (_, i) => state.pattern[i % state.pattern.length]).join(" ") + (state.iterations > 8 ? " …" : "") : "";
   $("#patternView").textContent = pv;
   clearTimeout(pvTimer); pvTimer = setTimeout(doPreview, 250);
@@ -697,6 +796,7 @@ async function queueIt(estimate) {
   const src = $("#src").value.trim(), out = $("#out").value.trim();
   try {
     await api("/api/queue/add", {recipe: recipe(), source: src, out, estimate});
+    if (window.Notification && Notification.permission === "default") Notification.requestPermission().catch(() => {});
     showTab("queue");
   } catch (e) { alert(e.message); }
 }
@@ -758,6 +858,33 @@ async function estimateAndQueue() {
 
 // ------------------------------------------------------------------ queue tab
 let qTimer = null;
+function clockIn(sec) {
+  const d = new Date(Date.now() + sec * 1000), now = new Date();
+  const t = d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+  return d.toDateString() === now.toDateString() ? t : d.toLocaleDateString([], {weekday: "short"}) + " " + t;
+}
+// a notification when a pass finishes (asked for the first time something is queued)
+const SEEN = {};
+function watchJobs(jobs) {
+  for (const j of jobs) {
+    const was = SEEN[j.id]; SEEN[j.id] = j.status;
+    if (was && ["running", "paused"].includes(was) && ["done", "failed", "stopped"].includes(j.status)) {
+      const msg = `${j.name || j.slug}: ${j.status}${j.message ? " · " + j.message : ""}`;
+      if (window.Notification && Notification.permission === "granted") new Notification("faceloop", {body: msg});
+    }
+  }
+  const run = jobs.find(j => j.status === "running" && j.progress);
+  document.title = run ? `${(run.progress.fraction * 100).toFixed(0)}% · faceloop` : "faceloop";
+}
+function liveLook(j) {
+  const saved = (j.saves || []).filter(x => x.count && x.first);
+  if (!saved.length) return "";
+  const last = saved[saved.length - 1];
+  return `<div class="live"><img src="${thumbUrl(last.first, 360)}" data-live="${esc(j.id)}" title="latest save: c${last.cycle}">
+    <div class="muted">latest save c${String(last.cycle).padStart(4, "0")} (${last.count} frames)<br>
+    <button class="small" data-live="${esc(j.id)}">View saves</button></div></div>`;
+}
+let QJOBS = [];
 async function loadQueue() {
   let r; try { r = await api("/api/queue"); } catch (e) { return; }
   const th = r.throttle;
@@ -769,14 +896,17 @@ async function loadQueue() {
       (th.cpu_priority_lowered ? " · CPU priority lowered until restart" : "") + (th.memory ? " · " + th.memory : "");
     document.querySelectorAll("[data-res]").forEach(b => b.onclick = async () => { await api("/api/throttle", {level: b.dataset.res}); loadQueue(); });
   }
+  QJOBS = r.jobs; watchJobs(r.jobs);
   const active = r.jobs.filter(j => ["queued", "running", "paused"].includes(j.status)).length;
   $("#qcount").textContent = active || "";
   $("#qbody").innerHTML = r.jobs.map((j, i) => {
     const p = j.progress;
     const bar = p ? `<div class="bar"><i style="width:${(p.fraction * 100).toFixed(1)}%"></i></div>
-        <div class="muted">${(p.fraction * 100).toFixed(1)}% · ${esc(p.elapsed)} elapsed${p.eta ? " · " + esc(p.eta) + " left" : ""}</div>
+        <div class="muted">${(p.fraction * 100).toFixed(1)}% · ${esc(p.elapsed)} elapsed${p.eta ? " · " + esc(p.eta) + " left" : ""}${p.eta_seconds ? " · done around " + clockIn(p.eta_seconds) : ""}</div>
+        ${p.split ? `<div class="muted" title="where the last cycle's time went">${esc(p.split)}</div>` : ""}
         <div class="muted">${p.cycle ? `cycle ${p.cycle} of ${j.iterations}` : "lead-in"}: ${p.stage_frames.toLocaleString()} of ${p.frames.toLocaleString()} frames</div>
         <div class="muted">${p.frame_cycles.toLocaleString()} frame-cycles this run · ${p.images.toLocaleString()} images saved</div>`
+        + liveLook(j)
       : (j.took ? `<span class="muted">ran for ${esc(j.took)}${j.estimate ? " (estimate was " + esc(j.estimate.text) + ")" : ""}</span>`
          : (j.estimate ? `<span class="muted">estimate ${esc(j.estimate.text)}, ${esc(j.estimate.disk)}</span>` : ""));
     const btn = (a, t) => `<button class="small" data-q="${a}" data-id="${j.id}">${t}</button>`;
@@ -794,6 +924,10 @@ async function loadQueue() {
       <td>${bar}</td><td style="white-space:nowrap">${b}</td></tr>`;
   }).join("") || `<tr><td colspan="5" class="muted">Nothing queued. Build a pass and press “Estimate & queue…”.</td></tr>`;
   document.querySelectorAll("[data-showlog]").forEach(x => x.onclick = () => showTab("log"));
+  document.querySelectorAll("[data-live]").forEach(x => x.onclick = () => {
+    const j = QJOBS.find(q => q.id === x.dataset.live);
+    if (j) openViewer(j.name || j.slug, savesToSets(j.saves || []));
+  });
   document.querySelectorAll("[data-q]").forEach(x => x.onclick = async () => {
     if (x.dataset.q === "remove" && !confirm("Remove this job from the queue? (Its files stay.)")) return;
     try { await api("/api/queue/action", {id: x.dataset.id, action: x.dataset.q}); } catch (e) { alert(e.message); }
@@ -811,23 +945,251 @@ async function loadResults() {
 }
 function renderResults() {
   const f = $("#resFilter").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const list = RESULTS.filter(p => f.every(t => (p.slug + " " + p.name + " " + p.source + " " + p.description + (p.gan === "yes" ? " gan" : "")).toLowerCase().includes(t)));
+  let list = RESULTS.filter(p => f.every(t => (p.slug + " " + p.name + " " + p.source + " " + p.description + " " + (p.note || "") + (p.gan === "yes" ? " gan" : "")).toLowerCase().includes(t)));
+  if ($("#resStarred").checked) list = list.filter(p => p.star);
+  const how = $("#resSort").value;
+  list = list.slice().sort((a, b) => how === "old" ? a.mtime - b.mtime : how === "name" ? (a.name || a.slug).localeCompare(b.name || b.slug)
+    : how === "star" ? (b.star - a.star) || (b.mtime - a.mtime) : b.mtime - a.mtime);
   $("#resCount").textContent = `${list.length} of ${RESULTS.length} passes`;
   $("#cards").innerHTML = list.map((p, i) => `<div class="card">
       <div class="row" style="margin:0"><b>${esc(p.name || p.source)}</b>
         ${p.complete ? `<span class="badge ok">complete</span>` : `<span class="badge">in progress / stopped</span>`}
         ${p.gan === "yes" ? `<span class="badge gan">GAN</span>` : ""}
-        <span style="flex:1"></span><button class="small" data-use="${RESULTS.indexOf(p)}">Load into Build</button></div>
+        <button class="small" data-star="${RESULTS.indexOf(p)}" title="star" style="color:${p.star ? "var(--accent)" : "var(--dim)"}">${p.star ? "★" : "☆"}</button>
+        <span style="flex:1"></span>${p.save_dirs.length ? `<button class="small" data-view="${RESULTS.indexOf(p)}">View</button>` : ""}
+        <button class="small" data-use="${RESULTS.indexOf(p)}">Load into Build</button></div>
+      <div class="row" style="margin:4px 0 0"><span class="desc" style="margin:0;flex:1;cursor:text" data-note="${RESULTS.indexOf(p)}" title="click to edit">${p.note ? "✎ " + esc(p.note) : `<span style="opacity:.6">+ note</span>`}</span>
+        <button class="small" data-rsize="${RESULTS.indexOf(p)}" title="disk space">size?</button>
+        <button class="small" data-reveal="${RESULTS.indexOf(p)}">Finder</button>
+        <button class="small" data-rdel="${RESULTS.indexOf(p)}">Delete</button></div>
       <div class="slug">${esc(p.source)}/${esc(p.slug)}_${esc(p.code)}</div>
       <div class="desc">${esc(p.description)}</div>
       ${p.chained_from ? `<div class="desc">ran on the output of: ${esc(p.chained_from)}</div>` : ""}
       <div class="desc">saved loops (click to run a new pass on them):
         ${p.save_dirs.map((d, k) => `<button class="small" data-src="${esc(d)}" title="use ${esc(d)} as the source">c${p.saves[k]} ▸</button>`).join(" ") || "none yet"}</div>
-      ${p.contact.map(c => `<a href="${fileUrl(c)}" target="_blank"><img loading="lazy" src="${fileUrl(c)}" title="${esc(c.split("/").pop())}"></a>`).join("")}
-      ${p.sample ? `<div class="desc" style="margin-top:6px">last saved frame:</div><a href="${fileUrl(p.sample)}" target="_blank"><img class="sample" loading="lazy" src="${fileUrl(p.sample)}"></a>` : ""}
+      ${p.contact.map(c => `<a href="${fileUrl(c)}" target="_blank"><img loading="lazy" src="${thumbUrl(c, 1200)}" title="${esc(c.split("/").pop())} (click for full size)"></a>`).join("")}
+      ${p.sample ? `<div class="desc" style="margin-top:6px">last saved frame:</div><a href="${fileUrl(p.sample)}" target="_blank"><img class="sample" loading="lazy" src="${thumbUrl(p.sample, 640)}"></a>` : ""}
     </div>`).join("") || `<div class="muted">No passes here yet.</div>`;
   document.querySelectorAll("[data-use]").forEach(b => b.onclick = () => { loadRecipe(RESULTS[+b.dataset.use].recipe); showTab("build"); });
+  const P = el => RESULTS[+el.dataset[Object.keys(el.dataset)[0]]];
+  document.querySelectorAll("[data-star]").forEach(b => b.onclick = async () => {
+    const p = P(b); try { Object.assign(p, await api("/api/results/note", {folder: p.folder, star: !p.star})); } catch (e) { alert(e.message); } renderResults(); });
+  document.querySelectorAll("[data-note]").forEach(b => b.onclick = async () => {
+    const p = P(b); const t = prompt("Note for this pass", p.note || ""); if (t === null) return;
+    try { Object.assign(p, await api("/api/results/note", {folder: p.folder, note: t})); } catch (e) { alert(e.message); } renderResults(); });
+  document.querySelectorAll("[data-rsize]").forEach(b => b.onclick = async () => {
+    const p = P(b); b.textContent = "…";
+    try { const r = await api("/api/results/size?folder=" + encodeURIComponent(p.folder)); p.bytes = r.bytes; b.textContent = fmtBytes(r.bytes) + ` · ${r.files.toLocaleString()} files`; }
+    catch (e) { b.textContent = "size?"; alert(e.message); } });
+  document.querySelectorAll("[data-reveal]").forEach(b => b.onclick = () => api("/api/reveal", {path: P(b).folder}).catch(e => alert(e.message)));
+  document.querySelectorAll("[data-rdel]").forEach(b => b.onclick = async () => {
+    const p = P(b);
+    let size = ""; try { size = fmtBytes((await api("/api/results/size?folder=" + encodeURIComponent(p.folder))).bytes); } catch (e) {}
+    if (!confirm(`Delete this pass and everything it saved${size ? " (" + size + ")" : ""}?\n\n${p.folder}\n\nThis can't be undone.`)) return;
+    try { await api("/api/results/delete", {folder: p.folder}); } catch (e) { alert(e.message); return; }
+    loadResults();
+  });
+  document.querySelectorAll("[data-view]").forEach(b => b.onclick = () => {
+    const p = RESULTS[+b.dataset.view];
+    openViewer(p.name || p.source, p.save_dirs.map((d, k) => ({label: `c${String(p.saves[k]).padStart(4, "0")}`, dir: d})));
+  });
   document.querySelectorAll("[data-src]").forEach(b => b.onclick = () => { $("#src").value = b.dataset.src; showTab("build"); loadSource(); });
+}
+
+// ------------------------------------------------------------------ viewer
+// sets: [{label, dir}] (saved loops); compare with any of them or any pass's last loop
+const V = {sets: [], a: 0, b: -1, i: 0, mode: "side", timer: null, names: {}, wipe: 50};
+async function frameNames(dir) {
+  if (!V.names[dir]) V.names[dir] = (await api("/api/frames?dir=" + encodeURIComponent(dir))).frames;
+  return V.names[dir];
+}
+const joinPath = (d, n) => d.replace(/\/$/, "") + "/" + n;
+function vChoices() {
+  const extra = (RESULTS || []).filter(p => p.save_dirs.length).map(p => ({
+    label: `${p.name || p.source} · c${p.saves[p.saves.length - 1]}`, dir: p.save_dirs[p.save_dirs.length - 1]}));
+  return V.sets.concat(extra.filter(e => !V.sets.some(x => x.dir === e.dir)));
+}
+async function openViewer(title, sets, start = null, frame = 0) {
+  if (!sets.length) return;
+  V.sets = sets; V.a = start ?? sets.length - 1; V.b = -1; V.i = frame; V.names = {};
+  $("#vTitle").textContent = title;
+  $("#vA").innerHTML = sets.map((x, k) => `<option value="${k}">${esc(x.label)}</option>`).join("");
+  $("#vB").innerHTML = `<option value="-1">nothing</option>` + vChoices().map((x, k) => `<option value="${k}">${esc(x.label)}</option>`).join("");
+  $("#vA").value = V.a; $("#vB").value = -1;
+  const d = $("#viewer"); if (!d.open) d.showModal();
+  await vRender();
+}
+function vStop() { clearInterval(V.timer); V.timer = null; $("#vPlay").textContent = "▶"; }
+async function vRender(preload = true) {
+  const A = V.sets[V.a]; if (!A) return;
+  const names = await frameNames(A.dir);
+  if (!names.length) { $("#vStage").innerHTML = `<div class="muted">no frames saved here yet</div>`; return; }
+  V.i = ((V.i % names.length) + names.length) % names.length;
+  const name = names[V.i];
+  const fr = $("#vFrame"); fr.max = names.length - 1; fr.value = V.i;
+  $("#vCount").textContent = `${V.i + 1} / ${names.length}`; $("#vName").textContent = name;
+  const urlA = fileUrl(joinPath(A.dir, name));
+  $("#vOpen").href = urlA;
+  let urlB = null, labB = "";
+  if (V.b >= 0) {
+    const B = vChoices()[V.b];
+    const nb = await frameNames(B.dir);
+    const nameB = nb.includes(name) ? name : nb[Math.min(V.i, nb.length - 1)];
+    if (nameB) { urlB = fileUrl(joinPath(B.dir, nameB)); labB = B.label + (nameB !== name ? ` (${nameB})` : ""); }
+  }
+  const st = $("#vStage");
+  if (urlB && V.mode === "wipe") {
+    st.innerHTML = `<div class="vwipe" id="vW"><img src="${urlB}"><img id="vWa" src="${urlA}" style="clip-path: inset(0 ${100 - V.wipe}% 0 0)">
+      <div class="line" style="left:${V.wipe}%"></div><span class="cap" style="left:6px">${esc(A.label)}</span><span class="cap" style="right:6px">${esc(labB)}</span></div>`;
+    const w = $("#vW");
+    w.onmousemove = e => { const r = w.getBoundingClientRect(); V.wipe = Math.max(0, Math.min(100, (e.clientX - r.left) / r.width * 100));
+      $("#vWa").style.clipPath = `inset(0 ${100 - V.wipe}% 0 0)`; w.querySelector(".line").style.left = V.wipe + "%"; };
+  } else {
+    st.innerHTML = `<div class="vpane"><span class="cap">${esc(A.label)}</span><img src="${urlA}"></div>` +
+      (urlB ? `<div class="vpane"><span class="cap">${esc(labB)}</span><img src="${urlB}"></div>` : "");
+  }
+  if (preload) for (let k = 1; k <= 6; k++) { const im = new Image(); im.src = fileUrl(joinPath(A.dir, names[(V.i + k) % names.length])); }
+}
+function bindViewer() {
+  $("#vClose").onclick = () => { vStop(); $("#viewer").close(); };
+  $("#viewer").addEventListener("close", vStop);
+  $("#vA").onchange = e => { V.a = +e.target.value; vRender(); };
+  $("#vB").onchange = e => { V.b = +e.target.value; vRender(); };
+  $("#vFrame").oninput = e => { V.i = +e.target.value; vRender(false); };
+  document.querySelectorAll("#vMode button").forEach(b => b.onclick = () => {
+    V.mode = b.dataset.m; document.querySelectorAll("#vMode button").forEach(x => x.classList.toggle("on", x === b)); vRender(); });
+  $("#vPlay").onclick = () => {
+    if (V.timer) return vStop();
+    $("#vPlay").textContent = "❚❚";
+    V.timer = setInterval(() => { V.i++; vRender(); }, 1000 / Math.max(1, Math.min(60, +$("#vFps").value || 12)));
+  };
+  $("#vFps").onchange = () => { if (V.timer) { vStop(); $("#vPlay").click(); } };
+  document.addEventListener("keydown", e => {
+    if (!$("#viewer").open || e.target.tagName === "INPUT" && e.target.type !== "range") return;
+    if (e.key === "ArrowRight") { V.i++; vRender(); }
+    else if (e.key === "ArrowLeft") { V.i--; vRender(); }
+    else if (e.key === "ArrowUp") { V.a = Math.max(0, V.a - 1); $("#vA").value = V.a; vRender(); }
+    else if (e.key === "ArrowDown") { V.a = Math.min(V.sets.length - 1, V.a + 1); $("#vA").value = V.a; vRender(); }
+    else if (e.key === " ") $("#vPlay").click();
+    else if (e.key === "w" || e.key === "W") document.querySelector(`#vMode button[data-m="${V.mode === "wipe" ? "side" : "wipe"}"]`).click();
+    else return;
+    e.preventDefault();
+  });
+}
+const savesToSets = saves => saves.filter(x => x.count).map(x => ({label: `c${String(x.cycle).padStart(4, "0")}`, dir: x.dir}));
+
+// ------------------------------------------------------------------ quick try
+let TRY = null, tryTimer = null;
+function bindRecipeTools() {
+  $("#undo").onclick = () => undoRedo(-1);
+  $("#redo").onclick = () => undoRedo(1);
+  document.addEventListener("keydown", e => {
+    if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "z") return;
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName) || $("#viewer").open || $("#jsonDlg").open) return;
+    if (!$("#tab-build").classList.contains("on")) return;
+    e.preventDefault(); undoRedo(e.shiftKey ? 1 : -1);
+  });
+  $("#jsonBtn").onclick = () => { $("#jsonText").value = JSON.stringify(recipe(), null, 1); $("#jsonErr").textContent = ""; $("#jsonDlg").showModal(); };
+  $("#jsonCancel").onclick = () => $("#jsonDlg").close();
+  $("#jsonCopy").onclick = async () => {
+    const t = $("#jsonText").value;
+    try { await navigator.clipboard.writeText(t); }
+    catch (e) { const ta = $("#jsonText"); ta.focus(); ta.select(); document.execCommand("copy"); }   // plain http over the network
+    $("#jsonCopy").textContent = "Copied"; setTimeout(() => $("#jsonCopy").textContent = "Copy", 1500);
+  };
+  $("#jsonApply").onclick = () => {
+    let r;
+    try { r = JSON.parse($("#jsonText").value); } catch (e) { $("#jsonErr").textContent = "not valid JSON: " + e.message; return; }
+    if (!r || !r.lead_in || !r.cycles || !r.pattern) { $("#jsonErr").textContent = "needs at least lead_in, cycles and pattern"; return; }
+    r.iterations = r.iterations || 1; r.save_every = r.save_every || r.iterations;
+    loadRecipe(r); $("#jsonDlg").close();
+  };
+}
+function bindTry() {
+  $("#tryGo").onclick = async () => {
+    const src = $("#src").value.trim();
+    if (!src) { $("#tryNote").textContent = "choose a source folder first"; return; }
+    let r;
+    try {
+      r = await api("/api/try/start", {recipe: recipe(), source: src, frames: +$("#tryFrames").value || 6,
+                                       cycles: +$("#tryCycles").value || state.iterations});
+    } catch (e) { $("#tryNote").innerHTML = `<span class="err">${esc(e.message)}</span>`; return; }
+    TRY = r.id; $("#tryStrip").innerHTML = ""; $("#tryStop").style.display = "";
+    clearInterval(tryTimer); tryTimer = setInterval(pollTry, 800); pollTry();
+  };
+  $("#tryStop").onclick = () => TRY && api("/api/try/cancel", {id: TRY});
+}
+let tryShown = "";
+async function pollTry() {
+  let t; try { t = await api("/api/try/status?id=" + TRY); } catch (e) { clearInterval(tryTimer); return; }
+  const running = ["waiting", "running"].includes(t.status);
+  $("#tryNote").innerHTML = running
+    ? `<span class="spin"></span> ${t.status === "waiting" ? "waiting for the GPU" : (t.cycle ? `cycle ${t.cycle} of ${t.cycles}` : "lead-in")} · ${(t.fraction * 100).toFixed(0)}% · ${t.seconds}s`
+    : (t.status === "failed" ? `<span class="err">${esc(t.error || "failed")}</span>` : `${t.status} in ${t.seconds}s · click a frame for the viewer (↑ ↓ cycles)`);
+  const sets = savesToSets(t.saves);
+  const last = t.saves.filter(x => x.count).pop();
+  const key = last ? last.dir + ":" + last.count : "";
+  if (key && key !== tryShown) {
+    tryShown = key;
+    $("#tryStrip").innerHTML = t.frames.map((n, k) => `<img src="${thumbUrl(joinPath(last.dir, n.replace(/\.[^.]+$/, "") + "." + (state.output.format || "webp")), 320)}"
+      data-k="${k}" title="${esc(n)} at c${last.cycle}" onerror="this.style.visibility='hidden'">`).join("");
+    document.querySelectorAll("#tryStrip img").forEach(im => im.onclick = () => openViewer("quick try", sets, null, +im.dataset.k));
+  }
+  if (!running) { clearInterval(tryTimer); $("#tryStop").style.display = "none"; }
+}
+
+function bindResultsTools() {
+  $("#resSort").onchange = renderResults; $("#resStarred").onchange = renderResults;
+}
+
+// ------------------------------------------------------------------ models tab
+let mTimer = null;
+const fmtBytes = b => b >= 1024 ** 3 ? (b / 1024 ** 3).toFixed(1) + " GB" : b >= 1024 ** 2 ? (b / 1024 ** 2).toFixed(0) + " MB" : b ? (b / 1024).toFixed(0) + " KB" : "";
+async function loadModels() {
+  let m; try { m = await api("/api/models"); } catch (e) { return; }
+  MODELS = m.models; $("#mWeights").textContent = m.weights;
+  const f = $("#mFilter").value.trim().toLowerCase(), have = $("#mHave").checked;
+  const list = MODELS.filter(x => (!have || x.downloaded) && (!f || (x.id + " " + x.family + " " + x.description).toLowerCase().includes(f)));
+  $("#mTotal").textContent = `${MODELS.filter(x => x.downloaded).length} of ${MODELS.length} downloaded · ${fmtBytes(MODELS.reduce((a, x) => a + x.bytes, 0))} on disk`;
+  let fam = "", rows = "";
+  for (const x of list) {
+    if (x.family !== fam) { fam = x.family; rows += `<tr><td colspan="5" style="color:var(--accent);font-size:12px;padding-top:14px">${esc(fam)}</td></tr>`; }
+    const d = x.download;
+    let act;
+    if (d && d.status === "running") act = `<div class="bar"><i style="width:${d.total ? (d.got / d.total * 100).toFixed(0) : 2}%"></i></div><span class="muted">${fmtBytes(d.got)}${d.total ? " of " + fmtBytes(d.total) : ""}</span>`;
+    else if (x.downloaded) act = `<span class="badge ok">downloaded</span> <button class="small" data-mdel="${esc(x.id)}">Delete</button>`;
+    else if (x.manual) act = `<a class="muted" href="${esc(x.manual)}" target="_blank">get it by hand ↗</a>`;
+    else act = `<button class="small" data-mdl="${esc(x.id)}">Download</button>`;
+    if (d && d.status === "failed") act += ` <span class="err">${esc(d.error)}</span>`;
+    rows += `<tr><td><b style="font-family:var(--mono);font-size:12px">${esc(x.id)}</b><div class="muted">${esc(x.description)}</div></td>
+      <td>${x.scale ? "×" + x.scale : ""}</td><td>${x.label === "GAN" ? `<span class="badge gan">GAN</span>` : `<span class="muted">${esc(x.label)}</span>`}</td>
+      <td class="muted">${fmtBytes(x.bytes)}</td><td style="white-space:nowrap">${act}</td></tr>`;
+  }
+  $("#mBody").innerHTML = rows || `<tr><td class="muted" colspan="5">nothing matches</td></tr>`;
+  document.querySelectorAll("[data-mdl]").forEach(b => b.onclick = async () => {
+    try { await api("/api/models/download", {id: b.dataset.mdl}); } catch (e) { alert(e.message); } loadModels(); });
+  document.querySelectorAll("[data-mdel]").forEach(b => b.onclick = async () => {
+    if (!confirm(`Delete the weights of ${b.dataset.mdel}?`)) return;
+    try { await api("/api/models/delete", {id: b.dataset.mdel}); } catch (e) { alert(e.message); } loadModels(); });
+  const busy = MODELS.some(x => x.download && x.download.status === "running");
+  clearTimeout(mTimer); if (busy && $("#tab-models").classList.contains("on")) mTimer = setTimeout(loadModels, 1000);
+}
+async function loadEngines() {
+  let e; try { e = await api("/api/models/engines"); } catch (err) { return; }
+  $("#eNote").textContent = e.choices.length ? `converted networks: ${fmtBytes(e.converted_bytes) || "none"}` :
+    "nothing chosen yet: with half precision on, a model is timed on the Neural Engine the first time it meets a frame size";
+  $("#eBody").innerHTML = e.choices.map(c => `<tr><td style="font-family:var(--mono);font-size:12px">${esc(c.model)}${c.direction ? " · " + esc(c.direction) : ""}</td>
+    <td class="muted">${esc(c.size)}</td><td>${c.engine === "Neural Engine" ? `<span class="badge ok">Neural Engine</span>` : esc(c.engine)}</td>
+    <td><button class="small" data-ereset="${esc(c.model)}">Test again</button></td></tr>`).join("");
+  document.querySelectorAll("[data-ereset]").forEach(b => b.onclick = async () => {
+    try { await api("/api/models/engines/reset", {id: b.dataset.ereset}); } catch (err) { alert(err.message); } loadEngines(); });
+}
+function bindModels() {
+  $("#mFilter").oninput = loadModels; $("#mHave").onchange = loadModels;
+  $("#eResetAll").onclick = async () => {
+    if (!confirm("Forget every engine choice and delete the converted networks? They're converted and timed again when next used.")) return;
+    try { await api("/api/models/engines/reset", {all: true}); } catch (err) { alert(err.message); } loadEngines();
+  };
 }
 
 // ------------------------------------------------------------------ log tab
@@ -837,8 +1199,21 @@ function logLines() {
   const lines = LOG.text.split("\n");
   return $("#logErrors").checked ? lines.filter(l => ERRLINE.test(l)) : lines;
 }
+let logSize = 0;
 async function loadLog() {
-  try { LOG = await api("/api/log"); } catch (e) { $("#logNote").textContent = e.message; return; }
+  let r;
+  try { r = await api("/api/log?since=" + logSize); } catch (e) { $("#logNote").textContent = e.message; return; }
+  const before = LOG.text;
+  LOG.env = r.env;
+  if (r.reset) LOG.text = r.text.replace(/\n$/, "");
+  else if (r.text) LOG.text = (LOG.text ? LOG.text + "\n" : "") + r.text.replace(/\n$/, "");
+  logSize = r.size;
+  const lines = LOG.text.split("\n");
+  if (lines.length > 4000) LOG.text = lines.slice(-4000).join("\n");
+  if (!r.reset && LOG.text === before && $("#logText").textContent) return;   // nothing new
+  renderLog();
+}
+function renderLog() {
   const pre = $("#logText");
   const atEnd = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
   pre.textContent = LOG.env + "\n" + "-".repeat(60) + "\n" + logLines().join("\n");
@@ -863,8 +1238,8 @@ async function copyText(t) {
 function bindLog() {
   $("#logCopyAll").onclick = async () => { await loadLog(); copyText(LOG.env + "\n\n" + logLines().join("\n")); };
   $("#logCopyLast").onclick = async () => { await loadLog(); copyText(LOG.env + "\n\n" + latestLines().join("\n")); };
-  $("#logErrors").onchange = loadLog;
-  $("#logClear").onclick = async () => { if (!confirm("Clear the log?")) return; await api("/api/log/clear", {}); loadLog(); };
+  $("#logErrors").onchange = renderLog;
+  $("#logClear").onclick = async () => { if (!confirm("Clear the log?")) return; await api("/api/log/clear", {}); logSize = 0; loadLog(); };
 }
 
 // ------------------------------------------------------------------ tabs + start
@@ -875,18 +1250,19 @@ function showTab(t) {
   if (t === "queue") { loadQueue(); qTimer = setInterval(loadQueue, 1500); }
   if (t === "log") { loadLog().then(() => { const p = $("#logText"); p.scrollTop = p.scrollHeight; }); logTimer = setInterval(loadLog, 2000); }
   if (t === "results") { if (!$("#resOut").value) $("#resOut").value = $("#out").value; loadResults(); }
+  if (t === "models") { loadModels(); loadEngines(); }
 }
 
 (async function start() {
-  bind(); bindLog();
+  bind(); bindLog(); bindViewer(); bindTry(); bindModels(); bindRecipeTools(); bindResultsTools();
   const m = await api("/api/models"); MODELS = m.models; $("#dev").textContent = "device: " + m.device;
   const s = await api("/api/settings");
   $("#src").value = s.source || ""; $("#out").value = s.out || ""; $("#resOut").value = s.out || "";
   render(); loadPresets(); loadRecent();
   const h = location.hash.slice(1);
-  if (["build", "queue", "results", "log"].includes(h)) showTab(h);
+  if (["build", "queue", "results", "models", "log"].includes(h)) showTab(h);
   if (s.source) loadSource();
-  setInterval(async () => { try { const r = await api("/api/queue"); $("#qcount").textContent = r.jobs.filter(j => ["queued","running","paused"].includes(j.status)).length || ""; } catch (e) {} }, 5000);
+  setInterval(async () => { try { const r = await api("/api/queue"); watchJobs(r.jobs); $("#qcount").textContent = r.jobs.filter(j => ["queued","running","paused"].includes(j.status)).length || ""; } catch (e) {} }, 5000);
 })();
 </script>
 </body>

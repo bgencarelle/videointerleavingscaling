@@ -14,6 +14,7 @@ import csv
 import datetime as _dt
 import json
 import mimetypes
+import os
 import platform
 import re
 import subprocess
@@ -108,6 +109,26 @@ class Logbook:
                     self.path.write_text("\n".join(keep) + "\n", encoding="utf-8")
             except OSError:
                 pass
+
+    def since(self, offset: int) -> tuple[str, int, bool]:
+        """(text after byte `offset`, file size, whether the log was trimmed
+        or cleared since: then the text is the whole log)."""
+        with self.lock:
+            try:
+                size = self.path.stat().st_size
+                if offset > size or offset < 0:
+                    offset, reset = 0, True
+                else:
+                    reset = offset == 0
+                with open(self.path, "rb") as f:
+                    f.seek(offset)
+                    data = f.read()
+            except OSError:
+                return "", 0, True
+        text = data.decode("utf-8", errors="replace")
+        if reset:
+            text = "\n".join(text.splitlines()[-self.KEEP:])
+        return text, size, reset
 
     def text(self, last: int | None = None) -> str:
         with self.lock:
@@ -282,7 +303,10 @@ class Queue:
                                      "frame_cycles": p.frame_cycles, "images": p.images_saved,
                                      "stage_frames": p.stage_frames,
                                      "total_frame_cycles": p.frames_total * p.cycles,
-                                     "elapsed": _fmt_secs(time.time() - p.started)}
+                                     "elapsed": _fmt_secs(time.time() - p.started),
+                                     "eta_seconds": p.eta_seconds(), "split": p.split}
+                    if p.folder:
+                        d["saves"] = saved_loops(Path(p.folder))
                 elif j.get("started") and j.get("finished"):
                     try:
                         took = (_dt.datetime.fromisoformat(j["finished"]) -
@@ -370,6 +394,9 @@ class App:
         self._probe_cache: dict = {}
         self.estimates: dict = {}
         self._est_lock = threading.Lock()
+        self.tries: dict = {}
+        self._try_lock = threading.Lock()
+        self.downloads: dict = {}
 
     # ---------------------------------------------------------- helpers
     def remember_out(self, out: str):
@@ -382,6 +409,7 @@ class App:
         s = self.settings.read()
         roots = {Path(o) for o in s.get("outs", []) if o}
         roots |= {Path(j["out"]) for j in self.queue.jobs}
+        roots.add(self.state_dir / "try")           # quick tries
         return [r.expanduser().resolve() for r in roots]
 
     def source_info(self, path: str) -> dict:
@@ -405,9 +433,125 @@ class App:
         self.models.refresh_dropins()
         rows = []
         for v in sorted(self.models.catalog.values(), key=lambda v: (v.family, v.id)):
+            manual = next((f["manual"] for f in v.files if "manual" in f), None)
             rows.append({"id": v.id, "family": v.family, "label": v.label, "scale": v.scale,
-                         "description": v.description, "downloaded": self.models.is_downloaded(v.id)})
-        return {"models": rows, "device": str(self.device)}
+                         "description": v.description, "downloaded": self.models.is_downloaded(v.id),
+                         "bytes": self.models.disk_bytes(v.id), "manual": manual,
+                         "download": self.downloads.get(v.id)})
+        return {"models": rows, "device": str(self.device), "weights": str(self.models.weights_dir)}
+
+    # ---------------------------------------------------------- models tab
+    def _busy(self) -> str | None:
+        if self.queue.current is not None:
+            return "a pass is running"
+        if any(t["status"] in ("waiting", "running") for t in self.tries.values()):
+            return "a quick try is running"
+        if any(e["status"] in ("waiting", "running") for e in self.estimates.values()):
+            return "an estimate is running"
+        return None
+
+    def api_model_download(self, body):
+        mid = body["id"]
+        info = self.models.catalog.get(mid)
+        if info is None:
+            raise KeyError("unknown model")
+        if not any("url" in f for f in info.files):
+            raise ValueError("this model's weights aren't downloadable here; see its description")
+        d = self.downloads.get(mid)
+        if d and d["status"] == "running":
+            return d
+        d = self.downloads[mid] = {"status": "running", "got": 0, "total": 0, "file": "", "error": None}
+        done_files: dict = {}
+
+        def progress(_mid, path, got, total):
+            done_files[path] = (got, total)
+            d["got"] = sum(g for g, _ in done_files.values())
+            d["total"] = sum(t for _, t in done_files.values())
+            d["file"] = path
+
+        def work():
+            try:
+                self.models.download(mid, progress=progress)
+                d["status"] = "done"
+                self.logbook.add(f"downloaded {mid}", "models")
+            except Exception as e:  # noqa: BLE001
+                d["status"], d["error"] = "failed", f"{type(e).__name__}: {e}"
+                self.logbook.add(f"download of {mid} FAILED: {e}", "models")
+        threading.Thread(target=work, daemon=True, name=f"download-{mid}").start()
+        return d
+
+    def api_model_delete(self, body):
+        mid = body["id"]
+        if mid not in self.models.catalog:
+            raise KeyError("unknown model")
+        busy = self._busy()
+        if busy:
+            raise ValueError(f"{busy}; delete when it's finished")
+        gone = self.models.delete(mid)
+        self.downloads.pop(mid, None)
+        self.logbook.add(f"deleted {mid}: {', '.join(gone) or 'nothing to remove'}", "models")
+        return {"removed": gone}
+
+    def _engine_files(self) -> list[Path]:
+        w = self.models.weights_dir
+        return [w / "coreml" / "engines.json", w / "irn" / "coreml" / "engines.json"]
+
+    def _engine_model(self, key: str) -> str:
+        """Model id of a remembered engine choice (IRN's are keyed by file name)."""
+        head = key.split("|", 1)[0].split(":", 1)[0]
+        for v in self.models.catalog.values():
+            if v.family == "irn" and v.args.get("file") == head:
+                return v.id
+        return head
+
+    def api_model_engines(self, _q):
+        rows = []
+        for f in self._engine_files():
+            try:
+                data = json.loads(f.read_text())
+            except (OSError, json.JSONDecodeError):
+                continue
+            for key, name in data.items():
+                parts = key.split("|")
+                size = next((p for p in parts if re.fullmatch(r"\d+x\d+", p)), "")
+                what = parts[1] if len(parts) > 1 and parts[1] in ("down", "up") else ""
+                rows.append({"model": self._engine_model(key), "size": size,
+                             "direction": {"down": "shrink", "up": "enlarge"}.get(what, ""),
+                             "engine": {"torch": "PyTorch (GPU)"}.get(name, "Neural Engine" if "ne" in name else name)})
+        rows.sort(key=lambda r: (r["model"], r["direction"], r["size"]))
+        conv = 0
+        for root in (self.models.weights_dir / "coreml", self.models.weights_dir / "irn" / "coreml"):
+            if root.exists():
+                conv += sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
+        return {"choices": rows, "converted_bytes": conv}
+
+    def api_model_engines_reset(self, body):
+        """Forget engine choices (one model's, or all with "all": true, which
+        also removes the converted networks); they're tested again when next used."""
+        import shutil
+        busy = self._busy()
+        if busy:
+            raise ValueError(f"{busy}; reset when it's finished")
+        mid = body.get("id")
+        n = 0
+        for f in self._engine_files():
+            try:
+                data = json.loads(f.read_text())
+            except (OSError, json.JSONDecodeError):
+                continue
+            keep = {k: v for k, v in data.items() if not body.get("all") and self._engine_model(k) != mid}
+            n += len(data) - len(keep)
+            f.write_text(json.dumps(keep, indent=1, sort_keys=True))
+        if body.get("all"):
+            for root in (self.models.weights_dir / "coreml", self.models.weights_dir / "irn" / "coreml"):
+                if root.exists():
+                    for p in root.iterdir():
+                        if p.name != "engines.json":
+                            shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink(missing_ok=True)
+        for m in ([mid] if mid else list(self.models.catalog)):
+            self.models.forget(m)
+        self.logbook.add(f"engine choices reset ({'all' if body.get('all') else mid}): {n} forgotten", "models")
+        return {"forgotten": n}
 
     def api_settings(self, _q):
         return self.settings.read()
@@ -546,11 +690,179 @@ class App:
         threading.Thread(target=work, daemon=True).start()
         return {"id": eid}
 
+    # ---------------------------------------------------------- results housekeeping
+    def _pass_folder(self, folder: str) -> Path:
+        """A pass folder inside one of the output folders (it has a recipe.json)."""
+        p = Path(folder).expanduser().resolve()
+        roots = [r for r in self.allowed_roots() if p.is_relative_to(r) and p != r]
+        if not roots or not (p / "recipe.json").is_file():
+            raise ValueError("not a pass folder")
+        return p
+
+    def api_results_note(self, body):
+        p = self._pass_folder(body["folder"])
+        cur = _read_notes(p)
+        if "star" in body:
+            cur["star"] = bool(body["star"])
+        if "note" in body:
+            cur["note"] = str(body["note"])[:2000]
+        tmp = p / ".notes.json.tmp"
+        tmp.write_text(json.dumps(cur), encoding="utf-8")
+        os.replace(tmp, p / "notes.json")
+        return cur
+
+    def api_results_size(self, q):
+        p = self._pass_folder(q.get("folder", [""])[0])
+        total = files = 0
+        for dirpath, _dirs, names in os.walk(p):
+            for n in names:
+                try:
+                    total += os.stat(os.path.join(dirpath, n)).st_size
+                    files += 1
+                except OSError:
+                    pass
+        return {"bytes": total, "files": files}
+
+    def api_results_delete(self, body):
+        """Delete a pass folder and its catalog.csv row (not while it runs)."""
+        import shutil
+        p = self._pass_folder(body["folder"])
+        for j in self.queue.jobs:
+            if j.get("status") in ("running", "paused") and (
+                    (self.queue.progress and self.queue.progress.folder and
+                     Path(self.queue.progress.folder).resolve() == p) or
+                    (j.get("folder") and Path(j["folder"]).resolve() == p)):
+                raise ValueError("that pass is running; stop it first")
+        root = next(r for r in self.allowed_roots() if p.is_relative_to(r) and p != r)
+        cat = root / "catalog.csv"
+        if cat.exists():
+            from .engine import CATALOG_FIELDS
+            with open(cat, newline="", encoding="utf-8") as f:
+                rows = [r for r in csv.DictReader(f) if (root / r.get("folder", "")).resolve() != p]
+            tmp = cat.with_suffix(".csv.tmp")
+            with open(tmp, "w", newline="", encoding="utf-8") as f:
+                wr = csv.DictWriter(f, fieldnames=CATALOG_FIELDS)
+                wr.writeheader()
+                wr.writerows(rows)
+            os.replace(tmp, cat)
+        shutil.rmtree(p)
+        try:
+            p.parent.rmdir()          # the source's folder, if this was its last pass
+        except OSError:
+            pass
+        self.logbook.add(f"deleted pass {p}", "results")
+        return {"ok": True}
+
+    def api_reveal(self, body):
+        """Show a file or folder in the Finder."""
+        p = Path(body["path"]).expanduser().resolve()
+        if not any(p.is_relative_to(r) for r in self.allowed_roots()) or not p.exists():
+            raise ValueError("not in an output folder")
+        if platform.system() != "Darwin":
+            raise ValueError(f"Show in Finder needs macOS; it's here: {p}")
+        subprocess.run(["open", "-R", str(p)], check=False)
+        return {"ok": True}
+
+    # ---------------------------------------------------------- viewing
+    TRY_KEEP = 6          # quick-try folders kept in state/try/
+
+    def api_frames(self, q):
+        """The image files in a saved loop folder, in frame order."""
+        d = Path(q.get("dir", [""])[0]).expanduser()
+        if not d.is_dir() or not any(d.resolve().is_relative_to(r) for r in self.allowed_roots()):
+            raise ValueError("not a folder of saved frames")
+        names = [p.name for p in list_frames(d)]
+        return {"dir": str(d), "frames": names}
+
+    def api_try_start(self, body):
+        """Run the recipe on a few frames for a few cycles, in the background,
+        saving a handful of cycles to look at (state/try/<id>/)."""
+        rec = dict(body["recipe"])
+        Recipe.from_dict(rec).validate(self.models.known_ids())
+        src = Path(body["source"]).expanduser()
+        info = self.source_info(str(src))
+        k = max(1, min(32, int(body.get("frames", 6))))
+        cycles = max(1, min(1000, int(body.get("cycles", rec.get("iterations", 1)))))
+        rec["iterations"] = cycles
+        rec["save_every"] = max(1, cycles // 4)          # about four snapshots across the cycles
+        r = Recipe.from_dict(rec)
+        frames = list_frames(src)
+        start = max(0, min(len(frames) - k, int(body.get("start", (len(frames) - k) // 2))))
+        tid = uuid.uuid4().hex[:8]
+        tdir = self.state_dir / "try" / tid
+        (tdir / "src").mkdir(parents=True)
+        for f in frames[start:start + k]:          # consecutive frames, so video steps see neighbours
+            try:
+                os.symlink(f.resolve(), tdir / "src" / f.name)
+            except OSError:
+                import shutil
+                shutil.copy2(f, tdir / "src" / f.name)
+        ctl, prog = Controls(), Progress()
+        t = {"id": tid, "status": "waiting", "progress": prog, "controls": ctl, "error": None,
+             "folder": None, "frames": [f.name for f in frames[start:start + k]], "cycles": cycles,
+             "started": time.time(), "source": info["path"]}
+        with self._try_lock:
+            for old in self.tries.values():               # one at a time
+                old["controls"].stop()
+            self.tries[tid] = t
+        self._prune_tries()
+        book = self.logbook
+        book.add(f"quick try {tid}: {k} frames from {src.name} (from {frames[start].name}), {cycles} cycles", "try")
+
+        def work():
+            try:
+                t["status"] = "running"
+                res = run_pass(r, tdir / "src", tdir / "out", models=self.models, device=self.device,
+                               progress=prog, controls=ctl, gpu_lock=self.gpu_lock, contact=False,
+                               log=lambda line: book.add(line, "try"))
+                t["folder"] = str(res.folder)
+                t["status"] = "stopped" if res.stopped else "done"
+            except StopRequested:
+                t["status"] = "stopped"
+            except Exception as e:  # noqa: BLE001
+                t["status"], t["error"] = "failed", f"{type(e).__name__}: {e}"
+                book.add("FAILED: " + traceback.format_exc(), "try")
+            finally:
+                t["seconds"] = round(time.time() - t["started"], 1)
+        threading.Thread(target=work, daemon=True, name=f"try-{tid}").start()
+        return {"id": tid}
+
+    def _prune_tries(self):
+        import shutil
+        root = self.state_dir / "try"
+        dirs = sorted((d for d in root.iterdir() if d.is_dir()), key=lambda d: d.stat().st_mtime)
+        for d in dirs[:-self.TRY_KEEP]:
+            if d.name not in self.tries or self.tries[d.name]["status"] not in ("waiting", "running"):
+                shutil.rmtree(d, ignore_errors=True)
+                self.tries.pop(d.name, None)
+
+    def api_try_status(self, q):
+        t = self.tries.get(q.get("id", [""])[0])
+        if t is None:
+            raise KeyError("no such try")
+        p = t["progress"]
+        folder = t["folder"] or p.folder or None
+        return {"id": t["id"], "status": t["status"], "error": t["error"], "fraction": p.fraction(),
+                "cycle": p.cycle, "cycles": t["cycles"], "frames": t["frames"],
+                "seconds": t.get("seconds", round(time.time() - t["started"], 1)),
+                "saves": saved_loops(Path(folder)) if folder else []}
+
+    def api_try_cancel(self, body):
+        t = self.tries.get(body.get("id", ""))
+        if t is not None:
+            t["controls"].stop()
+        return {"ok": True}
+
     def api_log(self, q):
-        last = int(q.get("lines", ["0"])[0] or 0) or None
+        """?since=<byte offset>: only what was added after it (the whole log
+        when the offset is 0 or the log was trimmed or cleared since)."""
         now = time.time()
         if now - getattr(self, "_env_at", 0) > 30:  # git and sysctl calls: not every refresh
             self._env, self._env_at = environment(), now
+        if "since" in q:
+            text, size, reset = self.logbook.since(int(q["since"][0] or 0))
+            return {"env": self._env, "text": text, "size": size, "reset": reset}
+        last = int(q.get("lines", ["0"])[0] or 0) or None
         return {"env": self._env, "text": self.logbook.text(last)}
 
     def api_log_clear(self, body):
@@ -672,9 +984,10 @@ class App:
                 continue
             saves = sorted(int(p.name[1:]) for p in folder.glob("c[0-9][0-9][0-9][0-9]") if p.is_dir())
             sample = None
-            if saves:
-                imgs = sorted((folder / f"c{saves[-1]:04d}").iterdir())
-                sample = str(imgs[0]) if imgs else None
+            if saves:   # the first frame of the last save, without sorting the whole folder
+                with os.scandir(folder / f"c{saves[-1]:04d}") as it:
+                    names = [e.name for e in it if e.is_file() and not e.name.startswith(".")]
+                sample = str(folder / f"c{saves[-1]:04d}" / min(names)) if names else None
             rows.append({
                 "folder": str(folder), "rel": rel, "source": folder.parent.name,
                 "name": info.get("name", ""), "slug": info.get("slug", ""), "code": info.get("code", ""),
@@ -689,9 +1002,46 @@ class App:
                                               "save_every", "finish", "land_on_source", "rounding",
                                               "light", "precision", "output")},
                 "mtime": rec.stat().st_mtime,
+                **_read_notes(folder),
             })
         rows.sort(key=lambda r: r["mtime"], reverse=True)
         return {"out": str(root), "passes": rows}
+
+    def thumbnail(self, path: Path, width: int) -> bytes:
+        """A small WebP of an image, made once and kept in state/thumbs/."""
+        import hashlib
+        from PIL import Image
+        st = path.stat()
+        key = hashlib.sha1(f"{path.resolve()}|{st.st_mtime_ns}|{st.st_size}|{width}".encode()).hexdigest()
+        cached = self.state_dir / "thumbs" / f"{key}.webp"
+        if cached.exists():
+            return cached.read_bytes()
+        with Image.open(path) as im:
+            im = im.convert("RGB")
+            if im.width > width:
+                im = im.resize((width, max(1, round(im.height * width / im.width))), Image.LANCZOS)
+            cached.parent.mkdir(parents=True, exist_ok=True)
+            tmp = cached.with_suffix(".tmp")
+            im.save(tmp, "WEBP", quality=82, method=2)
+        os.replace(tmp, cached)
+        self._prune_thumbs(cached.parent)
+        return cached.read_bytes()
+
+    THUMBS_KEEP = 3000
+
+    def _prune_thumbs(self, folder: Path) -> None:
+        """Keep the thumbnail cache from growing for ever: past THUMBS_KEEP
+        files, the least recently made go."""
+        n = getattr(self, "_thumbs_made", 0) + 1
+        self._thumbs_made = n
+        if n % 100:
+            return
+        try:
+            files = sorted(folder.glob("*.webp"), key=lambda p: p.stat().st_mtime)
+            for p in files[:-self.THUMBS_KEEP]:
+                p.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     def file_allowed(self, path: Path) -> bool:
         try:
@@ -703,6 +1053,33 @@ class App:
         return any(p.is_relative_to(r) for r in self.allowed_roots())
 
 
+def _read_notes(folder: Path) -> dict:
+    try:
+        d = json.loads((folder / "notes.json").read_text(encoding="utf-8"))
+        return {"star": bool(d.get("star")), "note": str(d.get("note", ""))}
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return {"star": False, "note": ""}
+
+
+def saved_loops(folder: Path) -> list[dict]:
+    """The saved loops of a pass folder so far: [{cycle, dir, first}], in
+    cycle order; first is the first frame written there (or None)."""
+    out = []
+    try:
+        dirs = sorted(d for d in folder.glob("c[0-9][0-9][0-9][0-9]") if d.is_dir())
+    except OSError:
+        return out
+    for d in dirs:
+        try:
+            with os.scandir(d) as it:
+                names = [e.name for e in it if e.is_file() and not e.name.startswith(".")]
+        except OSError:
+            names = []
+        out.append({"cycle": int(d.name[1:]), "dir": str(d), "first": str(d / min(names)) if names else None,
+                    "count": len(names)})
+    return out
+
+
 def _safe_name(s: str) -> str:
     return re.sub(r"[^A-Za-z0-9 ._-]", "", s or "").strip()[:60]
 
@@ -711,18 +1088,88 @@ def _safe_name(s: str) -> str:
 GET_ROUTES = {"/api/models": "api_models", "/api/settings": "api_settings", "/api/queue": "api_queue",
               "/api/presets": "api_presets", "/api/results": "api_results",
               "/api/estimate/status": "api_estimate_status", "/api/recent": "api_recent",
-              "/api/log": "api_log"}
+              "/api/log": "api_log", "/api/frames": "api_frames", "/api/try/status": "api_try_status",
+              "/api/models/engines": "api_model_engines", "/api/results/size": "api_results_size"}
 POST_ROUTES = {"/api/pick_folder": "api_pick_folder", "/api/source": "api_source",
                "/api/preview": "api_preview", "/api/estimate/start": "api_estimate_start",
                "/api/estimate/cancel": "api_estimate_cancel", "/api/recent/load": "api_recent_load",
                "/api/throttle": "api_throttle",
                "/api/queue/add": "api_queue_add", "/api/queue/action": "api_queue_action",
                "/api/presets/load": "api_preset_load", "/api/presets/save": "api_preset_save",
-               "/api/presets/delete": "api_preset_delete", "/api/log/clear": "api_log_clear"}
+               "/api/presets/delete": "api_preset_delete", "/api/log/clear": "api_log_clear",
+               "/api/try/start": "api_try_start", "/api/try/cancel": "api_try_cancel",
+               "/api/models/download": "api_model_download", "/api/models/delete": "api_model_delete",
+               "/api/models/engines/reset": "api_model_engines_reset",
+               "/api/results/note": "api_results_note", "/api/results/delete": "api_results_delete",
+               "/api/reveal": "api_reveal"}
 
 
-def make_handler(app: App, port: int):
-    allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+LOCAL_ONLY = {"/api/pick_folder", "/api/reveal"}   # they open windows on this Mac
+
+
+def lan_key(state_dir: Path, new: bool = False) -> str:
+    """The access key other devices need, kept in state/lan_key.txt so
+    bookmarks keep working (new=True makes a fresh one)."""
+    import secrets
+    f = Path(state_dir) / "lan_key.txt"
+    if not new:
+        try:
+            k = f.read_text().strip()
+            if len(k) >= 16:
+                return k
+        except OSError:
+            pass
+    k = secrets.token_urlsafe(18)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(k + "\n")
+    try:
+        os.chmod(f, 0o600)
+    except OSError:
+        pass
+    return k
+
+
+def lan_addresses() -> list[str]:
+    """Names and addresses other devices can reach this machine by."""
+    import socket
+    out = []
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("10.255.255.255", 1))          # no packet is sent; picks the LAN interface
+        out.append(s.getsockname()[0])
+        s.close()
+    except OSError:
+        pass
+    host = socket.gethostname()
+    if host:
+        out.append(host if host.endswith(".local") else host + ".local")
+    return [a for a in dict.fromkeys(out) if a and not a.startswith("127.")]
+
+
+def make_handler(app: App, port: int, lan: bool = False, key: str | None = None):
+    """lan: other devices may connect, with the access key (once per browser,
+    as ?key=...; it's then kept in a cookie). This Mac never needs the key."""
+    import hmac
+    import ipaddress
+    import socket
+    allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
+    me = {socket.gethostname().lower()}
+    me |= {h + ".local" for h in me if not h.endswith(".local")}
+
+    def lan_host_ok(host: str) -> bool:
+        # Names that can't be an attacker's domain (DNS rebinding): IP
+        # addresses, this machine's name, and .local names.
+        if host in allowed_hosts:
+            return True
+        name, _, prt = host.rpartition(":")
+        if prt != str(port) or not name:
+            return False
+        name = name.strip("[]").lower()
+        try:
+            ipaddress.ip_address(name)
+            return True
+        except ValueError:
+            return name in me or name.endswith(".local")
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "faceloop"
@@ -730,14 +1177,58 @@ def make_handler(app: App, port: int):
         def log_message(self, fmt, *args):  # quiet
             pass
 
-        def _host_ok(self) -> bool:
-            return self.headers.get("Host", "") in allowed_hosts
+        def _local(self) -> bool:
+            try:
+                return ipaddress.ip_address(self.client_address[0]).is_loopback
+            except ValueError:
+                return False
 
-        def _send(self, code, body: bytes, ctype: str, cache: bool = False):
+        def _host_ok(self) -> bool:
+            host = self.headers.get("Host", "")
+            return lan_host_ok(host) if lan else host in allowed_hosts
+
+        def _cookie_key(self) -> str:
+            for part in (self.headers.get("Cookie") or "").split(";"):
+                k, _, v = part.strip().partition("=")
+                if k == "faceloop_key":
+                    return v
+            return ""
+
+        def _gate(self) -> bool:
+            """True if the request may go on; otherwise it has been answered."""
+            if not self._host_ok():
+                self._send(403, b"forbidden", "text/plain")
+                return False
+            if self._local() or not lan:
+                return True
+            u = urlparse(self.path)
+            given = parse_qs(u.query).get("key", [""])[0]
+            if given and hmac.compare_digest(given, key or ""):
+                # remember it in this browser, and drop it from the address bar
+                self.send_response(303)
+                self.send_header("Location", "/")
+                self.send_header("Set-Cookie", f"faceloop_key={key}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict")
+                self.end_headers()
+                return False
+            if hmac.compare_digest(self._cookie_key(), key or ""):
+                if u.path in LOCAL_ONLY:
+                    self._json(400, {"error": "that opens a window on the Mac running faceloop; "
+                                              "type the path instead"})
+                    return False
+                return True
+            self._send(403, b"faceloop: open the link with ?key=... printed in the terminal on the Mac "
+                            b"(or in state/lan_key.txt there)", "text/plain; charset=utf-8")
+            return False
+
+        def _send(self, code, body: bytes, ctype: str, cache: bool = False, etag: str | None = None):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "max-age=3600" if cache else "no-store")
+            if etag:   # the browser keeps it and asks again with If-None-Match (304 if unchanged)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "no-cache")
+            else:
+                self.send_header("Cache-Control", "max-age=3600" if cache else "no-store")
             self.end_headers()
             self.wfile.write(body)
 
@@ -756,8 +1247,8 @@ def make_handler(app: App, port: int):
                 self._json(500, {"error": f"{type(e).__name__}: {e}"})
 
         def do_GET(self):
-            if not self._host_ok():
-                return self._send(403, b"forbidden", "text/plain")
+            if not self._gate():
+                return
             u = urlparse(self.path)
             if u.path in ("/", "/index.html"):
                 return self._send(200, (WEB / "index.html").read_bytes(), "text/html; charset=utf-8")
@@ -765,17 +1256,32 @@ def make_handler(app: App, port: int):
                 return self._send(204, b"", "image/x-icon")
             if u.path in GET_ROUTES:
                 return self._call(GET_ROUTES[u.path], parse_qs(u.query))
-            if u.path == "/api/file":
-                p = Path(parse_qs(u.query).get("path", [""])[0])
+            if u.path in ("/api/file", "/api/thumb"):
+                qs = parse_qs(u.query)
+                p = Path(qs.get("path", [""])[0])
                 if not app.file_allowed(p) or not p.is_file():
                     return self._send(404, b"not found", "text/plain")
-                ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
-                return self._send(200, p.read_bytes(), ctype, cache=False)
+                st = p.stat()
+                tag = f'"{st.st_mtime_ns:x}-{st.st_size:x}-{u.path[-4:]}{qs.get("w", [""])[0]}"'
+                if self.headers.get("If-None-Match") == tag:
+                    self.send_response(304)
+                    self.send_header("ETag", tag)
+                    self.end_headers()
+                    return
+                if u.path == "/api/thumb":
+                    w = max(64, min(2048, int(qs.get("w", ["480"])[0] or 480)))
+                    try:
+                        body, ctype = app.thumbnail(p, w), "image/webp"
+                    except Exception:  # noqa: BLE001  (not an image PIL reads: send it as it is)
+                        body, ctype = p.read_bytes(), mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+                else:
+                    body, ctype = p.read_bytes(), mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+                return self._send(200, body, ctype, etag=tag)
             self._send(404, b"not found", "text/plain")
 
         def do_POST(self):
-            if not self._host_ok():
-                return self._send(403, b"forbidden", "text/plain")
+            if not self._gate():
+                return
             u = urlparse(self.path)
             if u.path not in POST_ROUTES:
                 return self._send(404, b"not found", "text/plain")
@@ -789,7 +1295,10 @@ def make_handler(app: App, port: int):
     return Handler
 
 
-def serve(port: int = 8765, open_browser: bool = True, app: App | None = None):
+def serve(port: int = 8765, open_browser: bool = True, app: App | None = None, lan: bool = False,
+          new_key: bool = False):
+    """lan: listen on every network interface; other devices need the
+    access key (printed here, kept in state/lan_key.txt)."""
     app = app or App()
     import sys
     if not app.tee:  # terminal output (warnings, errors) also goes to the Log tab
@@ -797,9 +1306,18 @@ def serve(port: int = 8765, open_browser: bool = True, app: App | None = None):
         sys.stderr = _Tee(sys.stderr, app.logbook, "terminal")
         app.tee = True
     app.logbook.add("GUI started\n" + environment(), "gui")
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(app, port))
+    key = lan_key(app.state_dir, new=new_key) if lan else None
+    httpd = ThreadingHTTPServer(("0.0.0.0" if lan else "127.0.0.1", port), make_handler(app, port, lan, key))
     url = f"http://127.0.0.1:{port}/"
     print(f"faceloop GUI on {url}  (device {app.device}; Ctrl-C to quit)")
+    if lan:
+        addrs = lan_addresses()
+        print("On the local network, open one of these once on each device (the browser then remembers the key):")
+        for a in addrs or ["<this Mac's address>"]:
+            print(f"  http://{a}:{port}/?key={key}")
+        print("Anyone with that link can run and delete passes here: share it only on a network you trust.\n"
+              "(`--new-key` makes a new one, and old links stop working.)")
+        app.logbook.add(f"GUI open on the local network at {', '.join(addrs) or '?'} port {port}", "gui")
     if open_browser:
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
     try:

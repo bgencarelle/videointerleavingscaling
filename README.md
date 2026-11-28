@@ -15,6 +15,27 @@ It opens `http://127.0.0.1:8765` in your browser. The page is served only to
 this Mac. Close it with Ctrl-C in the Terminal window. Queued and stopped
 passes are still there next time.
 
+**From other devices on your network** (an iPad, another Mac): double-click
+`faceloop-lan.command` instead, or run
+
+```bash
+.venv/bin/python -m faceloop gui --lan
+```
+
+The Terminal prints a link with an access key, e.g.
+`http://192.168.1.20:8765/?key=...` (and the same with the Mac's
+`name.local`). Open it once on each device; the browser remembers the key,
+so the plain address works after that. The key is kept in
+`state/lan_key.txt`; `--new-key` makes a new one (old links stop working).
+This Mac itself never needs it.
+
+- Anyone with the link can run and delete passes: use it on a network you
+  trust (it's plain http, not encrypted).
+- From another device, type folder paths: Choose… and Finder would open
+  windows on the Mac running faceloop. Notifications need the page on this
+  Mac (browsers only allow them on localhost or https).
+- macOS may ask once whether Python may accept incoming connections: allow it.
+
 - **Build:** choose the source and output folders, then build the pass:
   - lead-in steps (once, down to the loop size)
   - one or more cycles of steps (each step is a method plus a size)
@@ -27,7 +48,16 @@ passes are still there next time.
   in Build. "Estimate & queue…" times one batch on
   the GPU, shows hours and disk space, and asks before adding the pass to
   the queue.
-- **Queue:** passes run one after another, with progress and time left.
+  - **Quick try** runs the recipe on a few consecutive frames for a number
+    of cycles right there (nothing queued; it shares the GPU with a running
+    pass) and shows the frames; click one for the viewer.
+  - ⧉ duplicates a step, "duplicate" a cycle; ↶ ↷ (or ⌘Z / ⇧⌘Z) undo and
+    redo; **JSON** shows the recipe as text to copy, or takes one pasted in.
+- **Queue:** passes run one after another, with progress, time left, the
+  clock time it should be done and where the last cycle's time went. The
+  running pass shows its latest saved frame (View saves opens the viewer).
+  The browser can notify you when a pass ends (it asks the first time you
+  queue one), and the tab title shows the progress.
   - "Leave for the Mac" (Off / 10% / 25%) keeps the Mac responsive while a
     pass runs, by idling the GPU in short gaps and using fewer CPU threads.
     The output doesn't change, only the speed.
@@ -36,17 +66,32 @@ passes are still there next time.
   - Passes run cycle by cycle: all frames go through cycle 1, then all
     through cycle 2, and so on, so the progress reads "cycle 37 of 200" and
     a saved loop is complete as soon as its cycle is done. Frames between
-    cycles are kept in the pass folder's `.work/` (raw, deleted at the end).
+    cycles stay in memory when they fit (otherwise in the pass folder's
+    `.work/`), with resume points written to `.work/` (deleted at the end).
+  - Each cycle's log line says where its time went (read, steps, write,
+    finish, saves).
   - Pause/Resume holds without losing anything; Stop and Continue picks up
-    in the same cycle where it stopped.
+    where it stopped (from the last finished cycle when frames are in memory).
   - Stop ends after the current step; Continue picks up where it stopped
     (finished frames are skipped).
-- **Results:** every pass in an output folder, filterable. Each card shows a
-  contact sheet per cycle and the last saved frame.
+- **Results:** every pass in an output folder, filterable and sortable
+  (newest, oldest, name, starred). Each card shows a contact sheet per cycle
+  and the last saved frame as thumbnails (click for full size).
+  - **View** opens the viewer: frames with ← →, saved loops with ↑ ↓,
+    playback at any fps (space), and a comparison with another loop or
+    another pass, side by side or with a wipe that follows the mouse (W).
+  - ☆ stars a pass, "+ note" adds a note (both kept in the pass folder's
+    `notes.json` and searchable), "size?" shows its disk use, Finder shows
+    it in the Finder, Delete removes it and its catalog row.
   - "Load into Build" copies a pass's recipe back to the Build tab, ready to
     tweak.
   - The saved-loop buttons (c25 ▸, c200 ▸, ...) make that loop the source of
     a new pass, so passes chain.
+- **Models:** every model with its size on disk: download (with
+  progress), delete, or a link where weights are fetched by hand. Below it,
+  which engine (Neural Engine or the GPU) each model got for each frame size,
+  with "Test again" and "Clear all".
+- If faceloop stops answering, a red banner says so until it's back.
 - **Log:** everything in one place: each pass's log lines and recipe,
   estimates with their timings, full errors, and anything printed in the
   terminal, kept in `state/log.txt`. "Copy latest" copies this Mac's setup

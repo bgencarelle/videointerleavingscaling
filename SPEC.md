@@ -140,9 +140,53 @@ release or a fixed commit) and SHA-256 (`faceloop/models/catalog.json`).
   disk it needs (2 stages × frames × the biggest stage size) and the pass
   refuses to start without it. A saved loop (cXXXX) is complete for every
   frame as soon as its cycle is done.
+- **In memory when it fits:** if two stages fit in 20% of RAM, stages live
+  in memory instead, and `.work/` only gets resume points: the lead-in,
+  every save point, at least every two minutes, and on Stop. An older one
+  is deleted only once a newer one is written, so a crash resumes from the
+  last of them (from a whole cycle, not mid-cycle). Same pixels either way.
+  On disk, copying into the files and flushing them run on a writer thread.
+- **Saves:** at a save point the finish runs a chunk at a time and each
+  chunk goes to the encoders (all cores but one) at once; frames waiting to
+  be encoded are capped at a tenth of RAM (at most 2 GB), and the next cycle
+  starts while the last ones encode. A cycle only counts as done (as a
+  resume point) once its saves are on disk.
+- **Timing:** each lead-in / cycle line in the log ends with where its time
+  went: read, steps (GPU synced after them), write, finish, waiting for
+  saves.
+- **Colour conversion:** in linear light, a resize step's 8-bit input is
+  decoded through a 256-entry table made with the curve itself on the same
+  device (identical values, without the arithmetic).
+- **Linear rounding:** the re-encode after rounding goes through a
+  256-entry table of the curve too (identical values; ~35% less time).
+- **xBR:** every colour distance the shader takes is between two pixels a
+  fixed offset apart, and only 8 offsets occur, so each offset's distance
+  map is computed once per frame and sliced (100 pixel-pair distances
+  become 8), without building the 4-direction neighbour stacks: same pixels,
+  ~1.9× faster, about half the memory.
+- **GPU memory:** cached GPU memory is handed back after every cycle, so
+  long passes don't creep towards "out of memory".
+- **Image models on the Neural Engine** (`faceloop/models/engines.py`): with
+  half precision on, on a Mac with coremltools, every image model except IRN
+  (which has its own) and BasicVSR gets an engine picker. For each frame size
+  up to a megapixel, the network is converted to Core ML once (from a
+  full-precision copy on the CPU), checked against PyTorch on a few real
+  frames, timed, and used only if clearly faster and within 6/255 on
+  average; the choice (and any failure) is kept in
+  `weights/coreml/engines.json`, so later runs build only the winner and
+  check it on one frame. The log says what each size got. A failure while
+  running falls back to PyTorch for good at that size. Converts here:
+  realesr-animevideov3 and RealESRGAN (conv nets); SwinIR, Real-CUGAN and
+  waifu2x didn't convert on the Linux test machine and stay on PyTorch if
+  they don't on the Mac either.
+- **Big axes:** from 512 pixels up an axis is resized in blocks of 64 output
+  rows, each multiplying only the input columns its weights reach (2.5-4×
+  faster at full size; sums in another order, so about one value in 20
+  million can land one 8-bit step apart). Loop sizes below that are
+  unaffected.
 - **On the GPU,** a stage goes through the frames in batches sized as
   before: up to 256 frames, limited by 20% of RAM at the biggest size a
-  cycle reaches. The lead-in and the finish work at full size, so they run
+  cycle reaches (and by 10% of RAM for reading ahead, at the loop size). The lead-in and the finish work at full size, so they run
   in chunks (from 15% of RAM, at most 64 frames).
 - **Prefetch:** the next batch is read (from the source or `.work/`) while
   the GPU works on the current one. Batch sizes don't change the pixels.
@@ -174,8 +218,10 @@ release or a fixed commit) and SHA-256 (`faceloop/models/catalog.json`).
   for their working memory (2 GB per piece; xBR counts ~24 float copies per
   output pixel, DPID ~32, resizes ~6), halving the piece if the GPU still
   runs out of memory. Same pixels either way: frames are independent.
-- Stop or crash: the next run continues in the same cycle from the last
-  frames written to `.work/` (and confirmed saved, at a save point). Pause
+- Stop or crash: the next run continues from the last frames written to
+  `.work/` (and confirmed saved, at a save point): mid-cycle when stages are
+  on disk, from the last resume point when they're in memory (Stop writes
+  one). Pause
   (GUI) holds between batches without losing anything. Passes started
   before cycle-by-cycle runs (`.batches/` markers) count as complete if
   every frame was done; otherwise they start again (same pixels).

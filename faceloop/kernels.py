@@ -360,13 +360,43 @@ class KernelResizer:
     def __init__(self):
         self._cache: dict = {}
 
+    # Above this many input pixels an axis is resized in blocks of output
+    # rows, each multiplying only the input columns its weights touch (a
+    # Lanczos row uses 6-24 of them, not all 1440). 2.5-4x faster at full
+    # size; float sums come out in a different order, so about one value in
+    # 20 million can land one 8-bit step apart. Loop sizes stay below it.
+    BAND_FROM = 512
+    BAND_ROWS = 64
+
     def _mat(self, n_in, n_out, method, device, **kw):
         key = (n_in, n_out, method, str(device), tuple(sorted(kw.items())))
         m = self._cache.get(key)
         if m is None:
-            m = weights_1d(n_in, n_out, method, **kw).float().to(device)
-            self._cache[key] = m
+            m = weights_1d(n_in, n_out, method, **kw).float()
+            if n_in >= self.BAND_FROM:
+                blocks = []
+                for r0 in range(0, n_out, self.BAND_ROWS):
+                    blk = m[r0:r0 + self.BAND_ROWS]
+                    cols = (blk != 0).any(0).nonzero().flatten()
+                    c0, c1 = (int(cols.min()), int(cols.max()) + 1) if len(cols) else (0, 1)
+                    blocks.append((c0, c1, blk[:, c0:c1].contiguous().to(device)))
+                if sum(c1 - c0 for c0, c1, _ in blocks) * 2 <= n_in * len(blocks):   # worth it
+                    self._cache[key] = m = ("band", blocks)
+                    return m
+            self._cache[key] = m = m.to(device)
         return m
+
+    @staticmethod
+    def _apply_w(x, m):
+        if isinstance(m, tuple):
+            return torch.cat([torch.matmul(x[..., c0:c1], w.t()) for c0, c1, w in m[1]], -1)
+        return torch.matmul(x, m.t())
+
+    @staticmethod
+    def _apply_h(x, m):
+        if isinstance(m, tuple):
+            return torch.cat([torch.matmul(w, x[..., c0:c1, :]) for c0, c1, w in m[1]], -2)
+        return torch.matmul(m, x)
 
     def resize(self, x: torch.Tensor, width: int, height: int, method: str,
                antialias: bool = True, fixed_point: bool = False,
@@ -384,13 +414,11 @@ class KernelResizer:
             if method == "gaussian":
                 kw["sigma"] = float(sigma)
         if w != width:
-            Ww = self._mat(w, width, method, x.device, **kw)
-            x = torch.matmul(x, Ww.t())
+            x = self._apply_w(x, self._mat(w, width, method, x.device, **kw))
             if fixed_point:
                 x = torch.round(x.clamp(0, 1) * 255.0) / 255.0
         if h != height:
-            Wh = self._mat(h, height, method, x.device, **kw)
-            x = torch.matmul(Wh, x)
+            x = self._apply_h(x, self._mat(h, height, method, x.device, **kw))
         return x
 
 

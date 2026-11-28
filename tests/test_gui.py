@@ -49,6 +49,7 @@ def server(tmp_path):
             raw = r.read()
             return json.loads(raw) if r.headers.get("Content-Type") == "application/json" else raw
 
+    call.base = base
     yield call, src, tmp_path / "out", app
     httpd.shutdown()
 
@@ -120,6 +121,19 @@ def test_estimate_queue_results_and_files(server):
     assert p["complete"] and p["saves"] == [3, 6] and len(p["contact"]) == 2
     img = call("/api/file?path=" + quote(p["contact"][0]))
     assert img[:8] == b"\x89PNG\r\n\x1a\n"
+    # thumbnails: small WebP, made once, and a 304 while the file is unchanged
+    from io import BytesIO
+    th = call("/api/thumb?w=100&path=" + quote(p["contact"][0]))
+    assert th[:4] == b"RIFF" and Image.open(BytesIO(th)).width <= 100
+    assert len(list((app.state_dir / "thumbs").glob("*.webp"))) == 1
+    req = urllib.request.Request(call.base + "/api/thumb?w=100&path=" + quote(p["contact"][0]))
+    with urllib.request.urlopen(req, timeout=10) as r:
+        tag = r.headers["ETag"]
+    req.add_header("If-None-Match", tag)
+    with pytest.raises(urllib.error.HTTPError) as e304:
+        urllib.request.urlopen(req, timeout=10)
+    assert e304.value.code == 304
+    assert p["sample"] and p["sample"].endswith(".webp")
     with pytest.raises(urllib.error.HTTPError):  # outside any output folder
         call("/api/file?path=" + quote(str(src / "f000.png")))
     with pytest.raises(urllib.error.HTTPError):  # wrong Host header (DNS rebinding)
@@ -140,6 +154,21 @@ def test_estimate_queue_results_and_files(server):
     assert "packages: torch" in log["env"]
     assert "estimate · estimate started" in log["text"] and "ms per frame per cycle" in log["text"]
     assert "pass started" in log["text"] and "recipe: {" in log["text"] and "done in" in log["text"]
+
+
+def test_log_sends_only_new_lines(server):
+    call, src, out, app = server
+    app.logbook.add("first line")
+    r = call("/api/log?since=0")
+    assert r["reset"] and "first line" in r["text"]
+    app.logbook.add("second line")
+    r2 = call(f"/api/log?since={r['size']}")
+    assert not r2["reset"] and "second line" in r2["text"] and "first line" not in r2["text"]
+    r3 = call(f"/api/log?since={r2['size']}")
+    assert r3["text"] == "" and not r3["reset"]
+    call("/api/log/clear", {})
+    r4 = call(f"/api/log?since={r2['size']}")       # shorter than before: the whole log again
+    assert r4["reset"] and "log cleared" in r4["text"] and "second line" not in r4["text"]
 
 
 def test_failures_land_in_the_log(server, monkeypatch):
@@ -231,3 +260,182 @@ def test_logbook_collects_and_trims(tmp_path):
     assert "packages: torch" in environment()
     b.clear()
     assert b.text() == ""
+
+
+def _wait_try(call, tid, timeout=60):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        t = call(f"/api/try/status?id={tid}")
+        if t["status"] not in ("waiting", "running"):
+            return t
+        time.sleep(0.1)
+    raise AssertionError("quick try didn't finish")
+
+
+def test_quick_try_runs_a_few_frames(server):
+    call, src, out, app = server
+    r = call("/api/try/start", {"recipe": RECIPE, "source": str(src), "frames": 3, "cycles": 8})
+    t = _wait_try(call, r["id"])
+    assert t["status"] == "done", t
+    assert t["frames"] == ["f003.png", "f004.png", "f005.png"]          # consecutive, from the middle
+    assert [x["cycle"] for x in t["saves"]] == [2, 4, 6, 8] and all(x["count"] == 3 for x in t["saves"])
+    # the viewer can list and fetch them
+    fr = call("/api/frames?dir=" + quote(t["saves"][-1]["dir"]))
+    assert fr["frames"] == ["f003.webp", "f004.webp", "f005.webp"]
+    img = call("/api/thumb?w=64&path=" + quote(t["saves"][-1]["first"]))
+    assert img[:4] == b"RIFF"
+    # nothing was queued, and the try doesn't show up in Results
+    assert call("/api/queue")["jobs"] == []
+    with pytest.raises(urllib.error.HTTPError):                     # only saved-loop folders
+        call("/api/frames?dir=" + quote(str(src)))
+
+
+def test_quick_try_can_be_stopped_and_old_ones_go(server, monkeypatch):
+    call, src, out, app = server
+    monkeypatch.setattr(App, "TRY_KEEP", 2)
+    ids = []
+    for _ in range(3):
+        r = call("/api/try/start", {"recipe": RECIPE, "source": str(src), "frames": 2, "cycles": 2})
+        _wait_try(call, r["id"])
+        ids.append(r["id"])
+    r = call("/api/try/start", {"recipe": RECIPE, "source": str(src), "frames": 2, "cycles": 400})
+    call("/api/try/cancel", {"id": r["id"]})
+    assert _wait_try(call, r["id"])["status"] in ("stopped", "done")
+    left = sorted(d.name for d in (app.state_dir / "try").iterdir())
+    assert len(left) <= 3 and ids[0] not in left
+
+
+def test_saved_loops_for_the_live_look(tmp_path):
+    from faceloop.gui import saved_loops
+    for c, names in ((2, ["b.webp", "a.webp", ".a.webp.tmp"]), (10, [])):
+        d = tmp_path / f"c{c:04d}"
+        d.mkdir()
+        for n in names:
+            (d / n).write_bytes(b"x")
+    got = saved_loops(tmp_path)
+    assert [(g["cycle"], g["count"], g["first"] and g["first"].endswith("a.webp")) for g in got] == \
+        [(2, 2, True), (10, 0, None)]
+
+
+def test_models_tab_download_delete_engines(server, monkeypatch, tmp_path):
+    call, src, out, app = server
+    mm = app.models
+    monkeypatch.setattr(mm, "weights_dir", tmp_path / "w")
+    mid = "realesr-animevideov3"
+
+    def fake_download(m, progress=None):
+        for f in mm.catalog[m].files:
+            p = mm.weights_dir / f["path"]
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"x" * 2048)
+            if progress:
+                progress(m, f["path"], 2048, 2048)
+    monkeypatch.setattr(mm, "download", fake_download)
+    row = next(m for m in call("/api/models")["models"] if m["id"] == mid)
+    assert not row["downloaded"] and row["bytes"] == 0
+    call("/api/models/download", {"id": mid})
+    t0 = time.time()
+    while time.time() - t0 < 10:
+        row = next(m for m in call("/api/models")["models"] if m["id"] == mid)
+        if row["download"]["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert row["downloaded"] and row["bytes"] == 2048 and row["download"]["status"] == "done"
+    irn = next(m for m in call("/api/models")["models"] if m["id"] == "irn-x2")
+    assert irn["manual"].startswith("https://")
+    with pytest.raises(urllib.error.HTTPError):          # Google Drive only: not here
+        call("/api/models/download", {"id": "irn-x2"})
+    # engine choices, from both remembered files
+    (mm.weights_dir / "coreml").mkdir(parents=True)
+    (mm.weights_dir / "coreml" / "engines.json").write_text(json.dumps(
+        {f"{mid}:ab12|96x128|fp16|torch.float16|mps|torch 2|coremltools 9|v2": "coreml-ne"}))
+    (mm.weights_dir / "coreml" / "x.mlpackage").mkdir()
+    (mm.weights_dir / "irn" / "coreml").mkdir(parents=True)
+    (mm.weights_dir / "irn" / "coreml" / "engines.json").write_text(json.dumps(
+        {"IRN_x2.pth:cd34|down|810x1080|fp16|torch.float16|mps|torch 2|coremltools 9|v2": "torch"}))
+    e = call("/api/models/engines")
+    assert [(c["model"], c["size"], c["direction"], c["engine"]) for c in e["choices"]] == [
+        ("irn-x2", "810x1080", "shrink", "PyTorch (GPU)"), (mid, "96x128", "", "Neural Engine")]
+    assert call("/api/models/engines/reset", {"id": mid})["forgotten"] == 1
+    assert [c["model"] for c in call("/api/models/engines")["choices"]] == ["irn-x2"]
+    call("/api/models/engines/reset", {"all": True})
+    assert call("/api/models/engines")["choices"] == [] and not (mm.weights_dir / "coreml" / "x.mlpackage").exists()
+    # delete: not while something runs
+    app.queue.current = {"id": "x"}
+    with pytest.raises(urllib.error.HTTPError):
+        call("/api/models/delete", {"id": mid})
+    app.queue.current = None
+    assert call("/api/models/delete", {"id": mid})["removed"]
+    assert not next(m for m in call("/api/models")["models"] if m["id"] == mid)["downloaded"]
+
+
+def test_results_housekeeping(server):
+    call, src, out, app = server
+    job = call("/api/queue/add", {"recipe": RECIPE, "source": str(src), "out": str(out)})
+    assert _wait(call, job["id"], {"done", "failed"})["status"] == "done"
+    (p,) = call("/api/results?out=" + quote(str(out)))["passes"]
+    assert p["star"] is False and p["note"] == ""
+    call("/api/results/note", {"folder": p["folder"], "star": True})
+    call("/api/results/note", {"folder": p["folder"], "note": "nice ghosts"})
+    (p,) = call("/api/results?out=" + quote(str(out)))["passes"]
+    assert p["star"] is True and p["note"] == "nice ghosts"
+    size = call("/api/results/size?folder=" + quote(p["folder"]))
+    assert size["bytes"] > 0 and size["files"] >= 20
+    for bad in (str(src), str(out)):                     # not pass folders
+        with pytest.raises(urllib.error.HTTPError):
+            call("/api/results/note", {"folder": bad, "star": True})
+        with pytest.raises(urllib.error.HTTPError):
+            call("/api/results/delete", {"folder": bad})
+    with pytest.raises(urllib.error.HTTPError) as e:    # Show in Finder: macOS only
+        call("/api/reveal", {"path": p["folder"]})
+    assert e.value.code == 400
+    call("/api/results/delete", {"folder": p["folder"]})
+    assert call("/api/results?out=" + quote(str(out)))["passes"] == []
+    assert call("/api/recent")["recent"] == []           # its catalog.csv row went too
+    assert src.exists() and (out / "catalog.csv").exists()
+
+
+def test_lan_needs_the_key_once(tmp_path):
+    import http.client
+    from faceloop.gui import lan_addresses, lan_key
+    ips = [a for a in lan_addresses() if a[0].isdigit()]
+    if not ips:
+        pytest.skip("no network address to test from")
+    ip = ips[0]
+    app = App(state_dir=tmp_path / "state", device=torch.device("cpu"), presets_dir=tmp_path / "presets")
+    key = lan_key(app.state_dir)
+    assert lan_key(app.state_dir) == key and lan_key(app.state_dir, new=True) != key   # kept; renewable
+    key = lan_key(app.state_dir)
+    httpd = ThreadingHTTPServer(("0.0.0.0", 0), make_handler(app, 0))
+    port = httpd.server_address[1]
+    httpd.RequestHandlerClass = make_handler(app, port, lan=True, key=key)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    def get(host, path, cookie=None, method="GET", body=None, hosthdr=None):
+        c = http.client.HTTPConnection(host, port, timeout=10)
+        h = {"Host": hosthdr or f"{host}:{port}"}
+        if cookie:
+            h["Cookie"] = cookie
+        if body is not None:
+            h["Content-Type"] = "application/json"
+        c.request(method, path, body=json.dumps(body) if body is not None else None, headers=h)
+        r = c.getresponse()
+        return r.status, dict(r.getheaders()), r.read()
+    try:
+        assert get(ip, "/")[0] == 403                                  # another device, no key
+        assert get(ip, "/?key=wrong")[0] == 403
+        st, hd, _ = get(ip, f"/?key={key}")
+        assert st == 303 and hd["Location"] == "/" and f"faceloop_key={key}" in hd["Set-Cookie"]
+        cookie = f"faceloop_key={key}"
+        st, _, body = get(ip, "/", cookie)
+        assert st == 200 and b"faceloop" in body
+        assert get(ip, "/api/queue", cookie)[0] == 200
+        st, _, body = get(ip, "/api/pick_folder", cookie, "POST", {})   # opens a window on the Mac: not from here
+        assert st == 400 and b"type the path" in body
+        assert get(ip, "/api/queue", "faceloop_key=nope")[0] == 403
+        assert get(ip, "/api/queue", cookie, hosthdr=f"evil.example:{port}")[0] == 403   # DNS rebinding
+        assert get(ip, "/api/queue", cookie, hosthdr=f"studio-mac.local:{port}")[0] == 200
+        assert get("127.0.0.1", "/api/queue")[0] == 200                # this Mac: no key needed
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
