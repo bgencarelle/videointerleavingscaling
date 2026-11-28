@@ -6,12 +6,15 @@
   "cycles": {
     "A": [
       {"op": "resize", "method": "nearest", "width": 54},
-      {"op": "model", "model": "w2x-cunet-n1", "width": 108},
-      {"op": "model", "model": "realesr-animevideov3", "width": "loop"}
+      {"op": "model", "model": "w2x-cunet-n1"},
+      {"op": "resize", "method": "area", "width": 108},
+      {"op": "model", "model": "realesr-animevideov3"},
+      {"op": "resize", "method": "area", "width": "loop"}
     ],
     "B": [
       {"op": "resize", "method": "bicubic", "width": 81, "antialias": false},
-      {"op": "model", "model": "rcugan-x2", "width": "loop"}
+      {"op": "model", "model": "rcugan-x2"},
+      {"op": "resize", "method": "area", "width": "loop"}
     ]
   },
   "pattern": ["A", "B"],

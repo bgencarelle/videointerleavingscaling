@@ -76,8 +76,31 @@ def test_recipe_checks_new_steps():
             "pattern": ["A"], "iterations": 2, "save_every": 1}
     ok = Recipe.from_dict({**base, "cycles": {"A": [{"op": "chroma", "mode": "410"},
                                                     {"op": "xbr", "scale": 4, "width": "loop"}]}})
-    assert "c410" in ok.slug() and "xbr4@L" in ok.slug()
+    assert "c410" in ok.slug() and "xbr4-areaL" in ok.slug()
     for bad in ([{"op": "xbr", "scale": 5}], [{"op": "chroma", "mode": "444"}],
                 [{"op": "chroma", "mode": "420", "width": 16}]):
         with pytest.raises(RecipeError):
             Recipe.from_dict({**base, "cycles": {"A": bad}})
+
+
+def test_steps_with_their_own_size_get_a_resize_step():
+    """Old recipes: a model etc. step with a width becomes that step plus an
+    area resize; a width on such a step is refused otherwise."""
+    from faceloop.recipe import Recipe, RecipeError
+    old = {"lead_in": [{"op": "edi", "method": "dcci", "scale": 8, "width": 405}],
+           "cycles": {"A": [{"op": "model", "model": "swinir-classical-x4", "width": 162},
+                            {"op": "xbr", "scale": 2, "width": None},
+                            {"op": "irn", "direction": "up", "scale": 2, "width": "loop"}]},
+           "pattern": ["A"], "iterations": 1, "save_every": 1,
+           "finish": [{"op": "vsr", "width": "source"}]}
+    r = Recipe.from_dict(old)
+    assert r.lead_in == [{"op": "edi", "method": "dcci", "scale": 8}, {"op": "resize", "method": "area", "width": 405}]
+    assert r.cycles["A"] == [{"op": "model", "model": "swinir-classical-x4"},
+                             {"op": "resize", "method": "area", "width": 162},
+                             {"op": "xbr", "scale": 2},
+                             {"op": "irn", "direction": "up", "scale": 2},
+                             {"op": "resize", "method": "area", "width": "loop"}]
+    assert r.finish == [{"op": "vsr"}, {"op": "resize", "method": "area", "width": "source"}]
+    r.cycles["A"][0]["width"] = 81
+    with pytest.raises(RecipeError, match="makes its own size"):
+        r.validate()

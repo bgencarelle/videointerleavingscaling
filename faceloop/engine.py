@@ -150,6 +150,44 @@ def _in_pieces(fn, x: torch.Tensor, work_px: int, kind: str) -> torch.Tensor:
     return torch.cat(outs, 0)
 
 
+EDI_MARGIN = 48   # rows of real picture above and below a strip: more than any edge / pixel-art method reaches
+NO_STRIPS = {"edi_eedi2", "edi_eedi3"}   # they also run a pass down whole columns: always whole frames
+
+
+def _edi_pieces(fn, x: torch.Tensor, sc: int, kind: str) -> torch.Tensor:
+    """An edge / pixel-art upscale in pieces of frames, or, when a single frame
+    wouldn't fit the budget (a big x8 in the lead-in, say: DCCI needs about
+    15 copies of its output), frame by frame in full-width strips of rows,
+    each with EDI_MARGIN real rows above and below that are cut away after.
+    The others only look a few pixels around, so the strips give exactly the
+    same picture (tested for every method); EEDI2 and EEDI3 also work down
+    whole columns, so they always get whole frames."""
+    n, c, h, w = x.shape
+    per_frame = h * w * sc * sc * 3 * 4 * WORK_COPIES[kind]
+    if per_frame <= PIECE_BUDGET or h <= 2 * EDI_MARGIN or kind in NO_STRIPS:
+        return _in_pieces(fn, x, h * w * sc * sc, kind)
+    rows = max(16, int(PIECE_BUDGET // (w * sc * sc * 3 * 4 * WORK_COPIES[kind])) - 2 * EDI_MARGIN)
+    out = None
+    for i in range(n):
+        y0 = 0
+        while y0 < h:
+            r = min(rows, h - y0)
+            a, b = max(0, y0 - EDI_MARGIN), min(h, y0 + r + EDI_MARGIN)
+            try:
+                y = fn(x[i:i + 1, :, a:b])
+            except RuntimeError as e:
+                if "out of memory" not in str(e).lower() or rows <= 16:
+                    raise
+                _free_gpu(x.device)
+                rows = max(16, rows // 2)
+                continue
+            if out is None:
+                out = torch.empty(n, y.shape[1], h * sc, w * sc, dtype=y.dtype, device=y.device)
+            out[i:i + 1, :, y0 * sc:(y0 + r) * sc] = y[..., (y0 - a) * sc:(y0 - a + r) * sc, :]
+            y0 += r
+    return out
+
+
 def _free_gpu(device):
     try:
         if device.type == "mps":
@@ -196,8 +234,8 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
         sc, meth = int(step["scale"]), step["method"]
         center = step.get("center", True)
         ekw = {"quality": step["quality"]} if meth == "nnedi3" and "quality" in step else {}
-        x = _in_pieces(lambda p: upscale(p, meth, sc, center, check=ctx.check, **ekw).clamp(0, 1), x,
-                       cur.width * cur.height * sc * sc, "edi_" + meth)
+        x = _edi_pieces(lambda p: upscale(p, meth, sc, center, check=ctx.check, **ekw).clamp(0, 1), x, sc,
+                        "edi_" + meth)
         t = _target(step, ctx.src, cur, ctx.loop)
         if t is not None:
             x = _kernel(x, t, "area", ctx)
@@ -701,6 +739,8 @@ def step_size(st: dict, cur: Size, src: Size, loop: Size | None, scale_of) -> tu
 
 
 MAX_GROWTH = 16  # a pattern may not make frames bigger than 16x the source's pixels
+LEAD_COPIES = 4       # whole frames at the lead-in's biggest size held at once (step output, resize, ...)
+LEAD_RAM_SHARE = 0.5  # ... and they must fit in this share of the RAM
 
 
 def simulate_pattern(recipe: Recipe, src: Size, models=None, rounds: int = 3, cycles: dict | None = None) -> dict:
@@ -728,11 +768,14 @@ def simulate_pattern(recipe: Recipe, src: Size, models=None, rounds: int = 3, cy
                 known &= ok
                 cyc_big = max(cyc_big, cur.width * cur.height, raw[0] * raw[1] if raw else 0)
         ends.append(cur)
+    lead_big = biggest
     biggest = max(biggest, cyc_big)
     stable = (not known) or ends[-1] == ends[-2]
-    too_big = biggest > MAX_GROWTH * src.width * src.height
+    # the 16x rule is for the loop, where sizes come round again; the lead-in
+    # runs once, so it may go bigger (big edge / pixel-art steps run in strips)
+    too_big = cyc_big > MAX_GROWTH * src.width * src.height
     return {"loop": loop, "starts": starts, "end": cur, "biggest": biggest, "cycle_biggest": cyc_big,
-            "stable": stable, "known": known, "too_big": too_big}
+            "lead_biggest": lead_big, "stable": stable, "known": known, "too_big": too_big}
 
 
 def effective_cycles(recipe: Recipe, src: Size, models=None) -> tuple[dict, set]:
@@ -756,6 +799,12 @@ def check_pattern(recipe: Recipe, src: Size, models=None) -> tuple[dict, set]:
                           "give a cycle a step with a fixed size, like the loop size")
     if sim["too_big"]:
         raise RecipeError(f"frames would get bigger than {MAX_GROWTH}x the source's pixels inside the loop")
+    # the lead-in: one whole frame at its biggest size, a few times over, must fit in memory
+    need = sim["lead_biggest"] * 3 * 4 * LEAD_COPIES
+    if need > total_ram_bytes() * LEAD_RAM_SHARE:
+        side = int((sim["lead_biggest"] / (src.width * src.height)) ** 0.5 * 10) / 10
+        raise RecipeError(f"the lead-in makes frames {side}x the source's size on each side, which would need "
+                          f"about {need / 1024 ** 3:.0f} GB for one frame; use a smaller scale there, or shrink first")
     return cycles, auto
 
 
@@ -836,12 +885,18 @@ def plan_sizes(recipe: Recipe, src: Size, models=None) -> dict:
             "auto": sorted(auto), "stable": sim["stable"], "too_big": sim["too_big"]}
 
 
+POW2_DIVS = (2, 4, 8, 16, 32, 64)
+MIN_CHOICE_WIDTH = 4
+
+
 def width_choices(row: dict, src: Size, max_mult: int = 4) -> list[dict]:
     """Widths the GUI offers for a step: the ones that divide the width coming
     into the resize exactly (for a model, xBR or IRN step, its own output),
     and for a plain resize also whole multiples of it. Each is
     {"width", "height", "k", "op" ("/" or "x"), "exact"}; exact means the
-    height divides (or multiplies) exactly too, not just the width."""
+    height divides (or multiplies) exactly too, not just the width. ÷2, ÷4,
+    ÷8 ... are always there, rounded to the nearest pixel when they don't
+    divide (those also carry "rounded": True)."""
     from .sizes import aspect_error
     base_w, base_h = row["raw"] if row.get("raw") else row["from"]
     out = []
@@ -853,6 +908,18 @@ def width_choices(row: dict, src: Size, max_mult: int = 4) -> list[dict]:
                     "exact": base_h % k == 0 and s.height == base_h // k,
                     "error": round(aspect_error(s, src), 3)})
     out.reverse()  # ÷2 first
+    # powers of two are always offered; when they don't divide, the width is
+    # rounded to the nearest pixel ("rounded": True)
+    have = {c["width"] for c in out}
+    for k in POW2_DIVS:
+        w = int(base_w / k + 0.5)
+        if base_w % k == 0 or w < MIN_CHOICE_WIDTH or w in have:
+            continue
+        s = size_for(w, src)
+        have.add(s.width)
+        out.append({"width": s.width, "height": s.height, "k": k, "op": "/", "exact": False, "rounded": True,
+                    "error": round(aspect_error(s, src), 3)})
+    out.sort(key=lambda c: -c["width"])  # ÷2 first
     if not row.get("raw"):
         for k in range(2, max_mult + 1):
             s = size_for(base_w * k, src)

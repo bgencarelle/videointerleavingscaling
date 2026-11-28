@@ -353,13 +353,13 @@ function recipe() {
 }
 
 function defaultStep(op) {
-  if (op === "model") { const m = MODELS.find(m => m.downloaded && !["dropin", "irn"].includes(m.family)) || MODELS[0]; return {op, model: m ? m.id : "", width: null}; }
-  if (op === "xbr") return {op, scale: 2, width: null};
-  if (op === "edi") return {op, method: "dcci", scale: 2, width: null};
+  if (op === "model") { const m = MODELS.find(m => m.downloaded && !["dropin", "irn"].includes(m.family)) || MODELS[0]; return {op, model: m ? m.id : ""}; }
+  if (op === "xbr") return {op, scale: 2};
+  if (op === "edi") return {op, method: "dcci", scale: 2};
   if (op === "chroma") return {op, mode: "420"};
   if (op === "video") return {op, mode: "fields", field: "alternate", rebuild: "linear"};
-  if (op === "vsr") return {op, model: "basicvsr-reds4", width: null};
-  if (op === "irn") return {op, direction: "down", scale: 2, width: null};
+  if (op === "vsr") return {op, model: "basicvsr-reds4"};
+  if (op === "irn") return {op, direction: "down", scale: 2};
   return {op: "resize", method: "bicubic", width: "loop"};
 }
 
@@ -369,6 +369,7 @@ function defaultStep(op) {
 // resizes, and the loop and source sizes. The menu is filled from the size
 // preview, so it needs a source folder.
 const CHOICES = new WeakMap();   // step -> width choices from the last preview
+const SIZES = new WeakMap();     // step -> its output size in the last preview
 function widthOptions(s, choices) {
   const opt = (v, t, sel) => `<option value="${v}" ${sel ? "selected" : ""}>${esc(t)}</option>`;
   const then = s.op === "resize" ? "" : "then ";
@@ -382,13 +383,13 @@ function widthOptions(s, choices) {
       const list = nums.filter(c => c.op === op);
       if (!list.length) return "";
       return `<optgroup label="${title}">` + list.map(c => opt("w:" + c.width,
-        `${then}${op === "/" ? "÷" : "×"}${c.k} → ${c.width}×${c.height}${c.exact ? "" : " (height rounded)"}`,
+        `${then}${op === "/" ? "÷" : "×"}${c.k} ${c.rounded ? "≈" : "→"} ${c.width}×${c.height}${c.rounded ? " (rounded to whole pixels)" : c.exact ? "" : " (height rounded)"}`,
         s.width === c.width)).join("") + "</optgroup>";
     };
-    h += grp("/", "divide the width exactly") + grp("x", "multiply the width");
+    h += grp("/", "divide the width") + grp("x", "multiply the width");
   }
   if (typeof s.width === "number" && !nums.some(c => c.width === s.width))
-    h += opt("w:" + s.width, `${then}${s.width} px wide` + (choices ? " (not an exact ÷ or ×)" : ""), true);
+    h += opt("w:" + s.width, `${then}${s.width} px wide` + (choices ? " (not a ÷ or × of the width coming in)" : ""), true);
   return h;
 }
 
@@ -429,7 +430,7 @@ function stepHTML(s, i, n) {
       (NO_FP(s.method) ? "" : `
       <label class="muted"><input type="checkbox" data-k="fixed_point" ${s.fixed_point ? "checked" : ""}> fixed-point</label>`);
   } else if (s.op === "model") {
-    f = `<select class="model" data-k="model">${modelOptions(s.model)}</select> then ${w}`;
+    f = `<select class="model" data-k="model">${modelOptions(s.model)}</select>`;
   } else if (s.op === "irn") {
     const v = s.variant || "standard";
     const id = v === "plus" ? `irnplus-x${s.scale}` : (v === "finetune" ? `irn-x${s.scale}-finetune` : `irn-x${s.scale}`);
@@ -440,13 +441,13 @@ function stepHTML(s, i, n) {
       <select data-k="direction"><option value="down" ${s.direction === "down" ? "selected" : ""}>shrink</option>
         <option value="up" ${s.direction === "up" ? "selected" : ""}>enlarge</option></select>
       <select data-k="scale">${scales.map(k => `<option ${s.scale === k ? "selected" : ""} value="${k}">${s.direction === "down" ? "÷" : "×"}${k}</option>`).join("")}</select>
-      then ${w}${have && !have.downloaded ? ` <span class="err">weights missing</span>` : ""}`;
+      ${have && !have.downloaded ? ` <span class="err">weights missing</span>` : ""}`;
   } else if (s.op === "vsr") {
     const vms = MODELS.filter(m => m.family === "vsr");
     const have = vms.find(m => m.id === (s.model || "basicvsr-reds4"));
     const mem = s.memory ?? 1;
     f = `<select data-k="model">${vms.map(m => `<option value="${esc(m.id)}" ${m.id === (s.model || "basicvsr-reds4") ? "selected" : ""}>${esc(m.id.replace("basicvsr-", ""))}${m.downloaded ? "" : " (not downloaded)"}</option>`).join("")}</select>
-      ×4 then ${w}${have && !have.downloaded ? ` <span class="err">weights missing</span>` : ""}
+      ×4${have && !have.downloaded ? ` <span class="err">weights missing</span>` : ""}
       <label class="muted" title="how many neighbouring frames it may learn from. 1 (default) = every frame alone, nothing mixed. Higher: windows of that many frames, in frame-number order, never past the batch in memory">memory
         <input data-k="memory" type="number" min="1" max="100" step="1" style="width:56px" value="${mem}"> frames</label>`;
     if (mem > 1) f += `
@@ -455,11 +456,10 @@ function stepHTML(s, i, n) {
       <label class="muted" title="multiplies the motion it lines memories up with: 0 = no alignment (ghosts), 1 = as trained, more = overshoot">flow
         <input data-k="flow" type="number" min="0" max="3" step="0.1" style="width:56px" value="${s.flow ?? 1}"></label>`;
   } else if (s.op === "xbr") {
-    f = `<select data-k="scale">${[2, 3, 4].map(k => `<option ${s.scale === k ? "selected" : ""} value="${k}">×${k}</option>`).join("")}</select> then ${w}`;
+    f = `<select data-k="scale">${[2, 3, 4].map(k => `<option ${s.scale === k ? "selected" : ""} value="${k}">×${k}</option>`).join("")}</select>`;
   } else if (s.op === "edi") {
     f = `<select data-k="method">${EDI_GROUPS.map(([g, ms]) => `<optgroup label="${g}">` + ms.map(([v, t]) => `<option value="${v}" ${s.method === v ? "selected" : ""}>${t}</option>`).join("") + "</optgroup>").join("")}</select>
-      <select data-k="scale">${(EDI_SCALES[s.method] || [2, 4, 8]).map(k => `<option ${s.scale === k ? "selected" : ""} value="${k}">×${k}</option>`).join("")}</select>
-      then ${w}` + (s.method === "nnedi3" ? `
+      <select data-k="scale">${(EDI_SCALES[s.method] || [2, 4, 8]).map(k => `<option ${s.scale === k ? "selected" : ""} value="${k}">×${k}</option>`).join("")}</select>` + (s.method === "nnedi3" ? `
       <select data-k="quality"><option value="fast" ${(s.quality || "fast") === "fast" ? "selected" : ""}>fast (filter default)</option>
         <option value="best" ${s.quality === "best" ? "selected" : ""}>best (rpow2 settings, ~8× slower)</option></select>` : "") + (EDI_CENTRABLE.includes(s.method) ? `
       <label class="muted" title="these put the picture a half or whole pixel up-left of where it belongs; on (default) moves it back, off lets it creep up-left every pass"><input type="checkbox" data-k="center" ${s.center === false ? "" : "checked"}> keep centred</label>` : "");
@@ -483,6 +483,7 @@ function stepHTML(s, i, n) {
     <span class="size" data-size></span>
     <span class="btns"><button class="small" data-mv="-1" ${i === 0 ? "disabled" : ""}>↑</button>
     <button class="small" data-mv="1" ${i === n - 1 ? "disabled" : ""}>↓</button>
+    ${OWN_SIZE.includes(s.op) ? `<button class="small" data-rafter title="this step keeps its own size; add a resize step after it to change it">+ resize</button>` : ""}
     <button class="small" data-dup title="duplicate this step">⧉</button>
     <button class="small" data-del>✕</button></span></div>`;
 }
@@ -555,6 +556,11 @@ function renderSteps(el, list) {
     }));
     row.querySelector("[data-del]").addEventListener("click", () => { list.splice(i, 1); render(); });
     row.querySelector("[data-dup]").addEventListener("click", () => { list.splice(i + 1, 0, JSON.parse(JSON.stringify(list[i]))); render(); });
+    const ra = row.querySelector("[data-rafter]");
+    if (ra) ra.addEventListener("click", () => {
+      const out = SIZES.get(list[i]);
+      list.splice(i + 1, 0, {op: "resize", method: "area", width: out ? out.width : "loop"}); render();
+    });
   });
 }
 
@@ -637,7 +643,7 @@ function sizeText(r) {
   };
   if (r.raw) {
     const same = r.raw[0] === r.width && r.raw[1] === r.height;
-    return `${r.dir === "down" ? "÷" : "×"}${r.scale} → ${dim(r.raw[0], r.raw[1])}` + (same ? ` <span class="e">(no extra resize)</span>`
+    return `${r.dir === "down" ? "÷" : "×"}${r.scale} → ${dim(r.raw[0], r.raw[1])}` + (same ? ""
       : `, then area ${r.raw[0] > r.width ? "↓" : "↑"} ${dim(r.width, r.height)}${change(r.raw, r.width)}`) + e;
   }
   const note = r.note ? ` <span class="e">${esc(r.note)}</span>` : "";
@@ -657,7 +663,8 @@ function putSizes(el, rows, list, landLabel) {
     const s = row.querySelector("[data-size]"); if (s) s.innerHTML = rows ? sizeText(rows[i]) : "";
     const st = list[i], sel = row.querySelector('[data-k="wmode"]');
     if (!st) return;
-    if (rows && rows[i]) { if (rows[i].choices) CHOICES.set(st, rows[i].choices); else CHOICES.delete(st); }
+    if (rows && rows[i]) { if (rows[i].choices) CHOICES.set(st, rows[i].choices); else CHOICES.delete(st);
+                           SIZES.set(st, {width: rows[i].width, height: rows[i].height}); }
     if (sel) sel.innerHTML = widthOptions(st, CHOICES.get(st));
   });
   el.querySelectorAll(".land:not(.auto)").forEach(x => x.remove());
@@ -746,7 +753,22 @@ function bind() {
   $("#resSize").onchange = e => $("#cards").style.setProperty("--cardw", e.target.value);
 }
 
+// steps that make their own size; older recipes gave them a landing width (area): split it out
+const OWN_SIZE = ["model", "xbr", "edi", "irn", "vsr"];
+function splitLanding(steps) {
+  const out = [];
+  for (const st0 of steps || []) {
+    const st = {...st0};
+    if (OWN_SIZE.includes(st.op) && "width" in st) {
+      const w = st.width; delete st.width; out.push(st);
+      if (w !== null && w !== undefined) out.push({op: "resize", method: "area", width: w});
+    } else out.push(st);
+  }
+  return out;
+}
 function loadRecipe(r) {
+  r = {...r, lead_in: splitLanding(r.lead_in), finish: splitLanding(r.finish),
+       cycles: Object.fromEntries(Object.entries(r.cycles || {}).map(([k, v]) => [k, splitLanding(v)]))};
   state = {name: r.name || "", lead_in: r.lead_in, cycles: r.cycles, pattern: r.pattern,
            iterations: r.iterations, save_every: r.save_every, finish: r.finish || [],
            land_on_source: r.land_on_source !== false, rounding: r.rounding || "srgb", light: r.light || "linear", precision: r.precision || "fp32",
