@@ -29,6 +29,21 @@ so the plain address works after that. The key is kept in
 `state/lan_key.txt`; `--new-key` makes a new one (old links stop working).
 This Mac itself never needs it.
 
+**Updating:** after you push to GitHub, click **Update + restart** at the top
+of the page (from any device). The Mac running faceloop pulls the new code,
+checks that it starts, stops a running pass at its next resume point,
+restarts itself, and continues the pass; the page reloads by itself. If the
+pull or the check fails, nothing restarts and the error is shown. That Mac
+needs to be able to `git pull` the repo (its branch tracking GitHub).
+Over ssh, the same thing is
+
+```bash
+cd ~/videointerleavingscaling && .venv/bin/python -m faceloop update
+```
+
+(`--no-pull` just restarts; it prints each step and returns when faceloop is
+back up.)
+
 - Anyone with the link can run and delete passes: use it on a network you
   trust (it's plain http, not encrypted).
 - From another device, type folder paths: Choose… and Finder would open
