@@ -775,7 +775,9 @@ async function doPreview() {
     putSizes($(".steps", d), sz && sz.cycles[name], state.cycles[name]);
     putAuto($(".steps", d), sz && sz.cycle_auto && sz.cycle_auto[name]);
     const st = sz && sz.cycle_starts && sz.cycle_starts[name];
-    $("[data-start]", d).textContent = st ? `· starts at ${st[0]}×${st[1]}` : "";
+    const lt = sz && sz.cycle_later && sz.cycle_later[name];
+    $("[data-start]", d).textContent = st ? `· starts at ${st[0]}×${st[1]}` + (lt ? ` · later runs start at ${lt[0]}×${lt[1]}` : "") : "";
+    $("[data-start]", d).title = lt ? "this cycle doesn't end at the size it started from, so its later runs start elsewhere; sizes and menus here are for its first run" : "";
   });
   putSizes($("#finish"), sz && sz.finish, state.finish);
   $("#savedSize").textContent = sz && sz.saved ? `· saved at ${sz.saved[0]}×${sz.saved[1]}`
