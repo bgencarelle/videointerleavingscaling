@@ -92,6 +92,7 @@ class Recipe:
         "format": "webp", "quality": 95, "sharp_yuv": True})
     name: str = ""                  # optional label, shown in the slug
     land_on_source: bool = True     # finish ends with an area resize to the source size
+    colour_hold: bool = True        # AI steps keep the input's coarse colour (no drift across cycles)
 
     # ------------------------------------------------------------------ io
     @classmethod
@@ -103,7 +104,8 @@ class Recipe:
         if "cycles" in d:
             d["cycles"] = {k: split_landing(v) for k, v in d["cycles"].items()}
         known = {"lead_in", "cycles", "pattern", "iterations", "save_every", "finish",
-                 "rounding", "light", "precision", "output", "name", "land_on_source"}
+                 "rounding", "light", "precision", "output", "name", "land_on_source",
+                 "colour_hold"}
         extra = set(d) - known - {"version", "code", "slug", "engine", "source"}
         if extra:
             raise RecipeError(f"unknown recipe keys: {sorted(extra)}")
@@ -124,6 +126,7 @@ class Recipe:
             output=dict(d.get("output") or {"format": "webp", "quality": 95, "sharp_yuv": True}),
             name=d.get("name", ""),
             land_on_source=bool(d.get("land_on_source", True)),
+            colour_hold=bool(d.get("colour_hold", True)),
         )
         r.validate()
         return r
@@ -144,6 +147,7 @@ class Recipe:
             "save_every": self.save_every,
             "finish": copy.deepcopy(self.finish),
             "land_on_source": self.land_on_source,
+            "colour_hold": self.colour_hold,
             "rounding": self.rounding,
             "light": self.light,
             "precision": self.precision,
@@ -324,7 +328,13 @@ class Recipe:
             **({} if self.land_on_source else {"land_on_source": False}),
             # only matters when a model is used; absent for fp32 so old codes stay
             **({"precision": self.precision} if self.precision != "fp32" and self.model_ids() else {}),
+            # only matters with AI steps; recipes without any keep their old codes
+            **({"colour_hold": self.colour_hold} if self.uses_ai() else {}),
         }
+
+    def uses_ai(self) -> bool:
+        """Any AI model, IRN or video AI step."""
+        return any(st.get("op") in ("model", "irn", "vsr") for _, st in self.all_steps())
 
     def code(self) -> str:
         blob = json.dumps(self.pixel_identity(), sort_keys=True, separators=(",", ":"))
@@ -350,6 +360,8 @@ class Recipe:
             flags.append("enc")
         if self.precision == "fp16" and self.model_ids():
             flags.append("h16")
+        if not self.colour_hold and self.uses_ai():
+            flags.append("drift")
         prefix = _clean(self.name) + "_" if self.name else ""
         tail = ("_" + "_".join(flags)) if flags else ""
         fixed = len(prefix) + len(lead) + len(fin) + len(tail) + 2

@@ -166,8 +166,12 @@
     <div class="hint">How the AI steps calculate. Half precision is faster and usually can't be told apart.</div>
     <div class="row">
       <label class="f">Plain resizes</label>
-      <select id="light"><option value="linear">in linear light</option><option value="encoded">on the stored values</option></select></div>
-    <div class="hint">Linear light blends like real light (bright edges stay bright); stored values blend the file's numbers directly (edges between light and dark come out darker, like most apps).</div>
+      <select id="light"><option value="encoded">on the stored values (colours stay steady)</option><option value="linear">in linear light (slowly brightens over many cycles)</option></select></div>
+    <div class="hint">Stored values blend the file's numbers directly, like most apps, and keep the colours steady however many cycles run. Linear light blends like real light (bright edges stay bright), but in a loop textured areas slowly get brighter.</div>
+    <div class="row">
+      <label class="f">AI colour</label>
+      <label><input type="checkbox" id="hold"> hold the colours steady after AI steps</label></div>
+    <div class="hint">AI models shift colour a little on every pass (waifu2x darkens, IRN turns pink), and a loop piles that up. This keeps each AI step's broad colour and brightness at what went in, and leaves its detail, edges and texture as the model made them.</div>
    </section>
 
    <section>
@@ -428,14 +432,14 @@ let state = {
   pattern: ["A"], iterations: 200, save_every: 25,
   finish: [{op: "resize", method: "bicubic", width: "source"}],
   land_on_source: true,
-  rounding: "srgb", light: "linear", precision: "fp16", output: {format: "webp", quality: 95, sharp_yuv: true},
+  rounding: "srgb", light: "encoded", colour_hold: true, precision: "fp16", output: {format: "webp", quality: 95, sharp_yuv: true},
 };
 let preview = null;
 
 function recipe() {
   return {name: state.name, lead_in: state.lead_in, cycles: state.cycles, pattern: state.pattern,
           iterations: state.iterations, save_every: state.save_every, finish: state.finish,
-          land_on_source: state.land_on_source, rounding: state.rounding, light: state.light, precision: state.precision, output: state.output};
+          land_on_source: state.land_on_source, rounding: state.rounding, light: state.light, colour_hold: state.colour_hold, precision: state.precision, output: state.output};
 }
 
 function defaultStep(op) {
@@ -684,6 +688,7 @@ function render() {
   $("#saveEvery").value = state.save_every;
   $("#rounding").value = state.rounding;
   $("#light").value = state.light;
+  $("#hold").checked = state.colour_hold !== false;
   $("#precision").value = state.precision;
   $("#format").value = state.output.format;
   $("#land").value = state.land_on_source === false ? "0" : "1";
@@ -796,6 +801,7 @@ function bind() {
   $("#saveEvery").onchange = e => { state.save_every = Math.max(1, +e.target.value || 1); changed(); };
   $("#rounding").onchange = e => { state.rounding = e.target.value; changed(); };
   $("#light").onchange = e => { state.light = e.target.value; changed(); };
+  $("#hold").onchange = e => { state.colour_hold = e.target.checked; changed(); };
   $("#precision").onchange = e => { state.precision = e.target.value; changed(); };
   $("#land").onchange = e => { state.land_on_source = e.target.value === "1"; changed(); };
   $("#format").onchange = e => { state.output = e.target.value === "png" ? {format: "png"} : {format: "webp", quality: 95, sharp_yuv: true}; changed(); };
@@ -858,7 +864,7 @@ function loadRecipe(r) {
        cycles: Object.fromEntries(Object.entries(r.cycles || {}).map(([k, v]) => [k, splitLanding(v)]))};
   state = {name: r.name || "", lead_in: r.lead_in, cycles: r.cycles, pattern: r.pattern,
            iterations: r.iterations, save_every: r.save_every, finish: r.finish || [],
-           land_on_source: r.land_on_source !== false, rounding: r.rounding || "srgb", light: r.light || "linear", precision: r.precision || "fp32",
+           land_on_source: r.land_on_source !== false, rounding: r.rounding || "srgb", light: r.light || "linear", colour_hold: r.colour_hold !== false, precision: r.precision || "fp32",
            output: r.output || {format: "webp", quality: 95, sharp_yuv: true}};
   render();
 }
