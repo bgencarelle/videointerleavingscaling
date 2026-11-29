@@ -67,7 +67,7 @@ def hold_colour(y: torch.Tensor, x: torch.Tensor, ctx) -> torch.Tensor:
     values): measured over 25 cycles, holding them any other way fights the
     resizes and can drift more than no hold at all.
     y: the step's output, x: its input (encoded 0..1, any sizes)."""
-    if not ctx.colour_hold:
+    if not ctx.colour_hold or ctx.cycle < 1:   # only in cycles: the lead-in and finish run once, nothing piles up
         return y
     tr = ctx.transfer
     lin = ctx.light == "linear"
@@ -77,9 +77,11 @@ def hold_colour(y: torch.Tensor, x: torch.Tensor, ctx) -> torch.Tensor:
     ch = max(1, round(cw * hy / wy))
     lo_x = ctx.resizer.resize(X, cw, ch, "area")
     lo_y = ctx.resizer.resize(Y, cw, ch, "area")
+    del X
     corr = F.interpolate(lo_x - lo_y, size=(hy, wy), mode="bilinear", align_corners=False)
-    out = (Y + corr).clamp(0, 1)
-    return tr.encode(out) if lin else out
+    Y = Y.add_(corr).clamp_(0, 1)   # in place: frames here can be big
+    del corr
+    return tr.encode(Y) if lin else Y
 
 
 @dataclass
@@ -244,7 +246,7 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
         if ctx.models is None:
             raise RecipeError("model step used but no models are available")
         model = ctx.models.get(step["model"], x.device, ctx.precision)
-        x = hold_colour(model(x).clamp(0, 1), x, ctx)
+        x = hold_colour(model(x).clamp_(0, 1), x, ctx)   # in place: finish frames can be huge
         t = _target(step, ctx.src, cur, ctx.loop)
         if t is not None:
             x = _kernel(x, t, "area", ctx)
@@ -412,8 +414,13 @@ def finish_chunked(x: torch.Tensor, recipe: Recipe, ctx: StepContext, chunk: int
 
 def run_finish(x: torch.Tensor, recipe: Recipe, ctx: StepContext) -> torch.Tensor:
     """The finish steps on a copy of the loop frames; then, if the recipe
-    lands on the source, an area resize to the source size when needed."""
-    return run_steps(x, recipe.finish, ctx, ctx.src if recipe.land_on_source else None)
+    lands on the source, an area resize to the source size when needed.
+    Runs with cycle 0 (no colour hold: the finish runs once per save)."""
+    was, ctx.cycle = ctx.cycle, 0
+    try:
+        return run_steps(x, recipe.finish, ctx, ctx.src if recipe.land_on_source else None)
+    finally:
+        ctx.cycle = was
 
 
 # ------------------------------------------------------------- output
@@ -835,6 +842,93 @@ def check_pattern(recipe: Recipe, src: Size, models=None) -> tuple[dict, set]:
     return cycles, auto
 
 
+def describe_plan(recipe: Recipe, src: Size, models=None, cycles: dict | None = None,
+                  auto: set | None = None) -> list[str]:
+    """What a pass will do, step by step with sizes, for the log: the
+    lead-in, each cycle's first run as it actually runs (with an automatic
+    lead-in where one was added), the pattern, the finish and the settings."""
+    from .contact import step_label
+    scale_of = _scale_lookup(models)
+    if cycles is None:
+        cycles, auto = effective_cycles(recipe, src, models)
+    auto = auto or set()
+
+    def walk(steps, cur, loop):
+        parts = []
+        for st in steps:
+            name = step_label(st).split("->")[0]
+            if st.get("op") == "resize":
+                name = f"resize {name}"
+            elif st.get("op") == "model" and scale_of(st):
+                name = f"{name} x{scale_of(st)}"
+            cur, _, _ = step_size(st, cur, src, loop, scale_of)
+            parts.append(f"{name} -> {cur.width}x{cur.height}")
+        return parts, cur
+
+    lines = []
+    lead, loop = walk(recipe.lead_in, src, None)
+    lines.append(f"  lead-in (once): " + (" | ".join(lead) if lead else f"none, the loop runs at {src.width}x{src.height}"))
+    cur, seen = loop, set()
+    for k in recipe.pattern:
+        if k not in cycles:
+            continue
+        parts, end = walk(cycles[k], cur, loop)
+        if k not in seen:
+            seen.add(k)
+            extra = " (starts with the lead-in again, added automatically so sizes don't keep growing)" if k in auto else ""
+            lines.append(f"  cycle {k}{extra}, first run from {cur.width}x{cur.height}: " + " | ".join(parts))
+        cur = end
+    lines.append(f"  pattern {', '.join(recipe.pattern)}: {recipe.iterations} cycles, saving every {recipe.save_every}")
+    fin, fend = walk(recipe.finish, cur, loop)
+    if recipe.land_on_source and (fend.width, fend.height) != (src.width, src.height):
+        fin.append(f"resize area -> {src.width}x{src.height}")
+    lines.append(f"  finish (each save): " + (" | ".join(fin) if fin else "nothing"))
+    sets = ["8-bit rounding " + ("in linear light" if recipe.rounding == "linear" else "in sRGB"),
+            "resizes " + ("in linear light" if recipe.light == "linear" else "on the stored values")]
+    if recipe.uses_ai():
+        sets.append("AI colour hold " + ("on" if recipe.colour_hold else "off"))
+    if recipe.model_ids():
+        sets.append("AI " + ("half precision" if recipe.precision == "fp16" else "full precision"))
+    lines.append("  settings: " + ", ".join(sets))
+    return lines
+
+
+def finish_warning(recipe: Recipe, src: Size, models=None, cycles: dict | None = None) -> str | None:
+    """A warning when the finish makes frames so big that one frame may not
+    fit in memory (it runs one frame at a time): it fails only at the first
+    save, so this is said when the pass starts."""
+    fin = finish_biggest(recipe, src, models, cycles=cycles)
+    need = fin[0] * fin[1] * 3 * 4 * LEAD_COPIES
+    if need <= total_ram_bytes() * LEAD_RAM_SHARE:
+        return None
+    side = int((fin[0] * fin[1] / (src.width * src.height)) ** 0.5 * 10) / 10
+    return (f"the finish makes frames {fin[0]}x{fin[1]} ({side}x the source's size on each side, about "
+            f"{fin[0] * fin[1] * 12 / 1024 ** 3:.1f} GB per frame); it may run out of memory at the first save. "
+            f"A resize between its upscalers keeps it smaller")
+
+
+def finish_biggest(recipe: Recipe, src: Size, models=None, sim: dict | None = None,
+                   cycles: dict | None = None) -> tuple[int, int]:
+    """The biggest frame (width, height) the finish makes, from wherever a
+    save can happen (the end of any cycle). cycles: as run (effective_cycles)."""
+    scale_of = _scale_lookup(models)
+    if cycles is None:
+        cycles, _ = effective_cycles(recipe, src, models)
+    sim = sim or simulate_pattern(recipe, src, models, cycles=cycles)
+    starts = [sim["end"]]
+    for k, cur in sim["starts"].items():   # where each cycle ends: a save can follow any of them
+        for st in cycles.get(k, []):
+            cur, _, _ = step_size(st, cur, src, sim["loop"], scale_of)
+        starts.append(cur)
+    best = (0, 0)
+    for cur in starts:
+        for st in recipe.finish:
+            cur, _, _ = step_size(st, cur, src, sim["loop"], scale_of)
+            if cur.width * cur.height > best[0] * best[1]:
+                best = (cur.width, cur.height)
+    return best
+
+
 def _sim(steps: list[dict], cur: Size, src: Size, loop: Size | None, biggest: int) -> tuple[Size, int]:
     for s in steps:
         w = s.get("width")
@@ -1094,6 +1188,12 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
         _log(f"warning: {webp_desc}")
 
     cycles, auto = check_pattern(recipe, src, models)
+    _log("recipe:")
+    for line in describe_plan(recipe, src, models, cycles, auto):
+        _log(line)
+    fw = finish_warning(recipe, src, models, cycles)
+    if fw:
+        _log(f"warning: {fw}")
     bs, chunk = batch_sizes(src, recipe, models=models)
     bs = batch_size or bs
     chunk = min(chunk, bs)

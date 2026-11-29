@@ -636,6 +636,8 @@ function renderSteps(el, list, empty = "no steps") {
       if (k === "method") { render(); return; }
       if (s.width === null && s.op !== "resize") delete s.width;
       if (s.matrix === "601") delete s.matrix;
+      const hint = row.querySelector(".hint");   // model, chroma mode ... change without a redraw
+      if (hint) hint.innerHTML = stepHint(s);
       changed();
     }));
     row.querySelectorAll("[data-mv]").forEach(b => b.addEventListener("click", () => {
