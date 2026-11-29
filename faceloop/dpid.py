@@ -72,6 +72,15 @@ def dpid(x: torch.Tensor, width: int, height: int, lam: float = 1.0) -> torch.Te
     n, c, h, w = x.shape
     iy, cy = _fp(h, height, x.device)   # (oh, ky)
     ix, cx = _fp(w, width, x.device)    # (ow, kx)
+    from .fuse import fused
+    return fused(_dpid_core, x.device)(x, iy, cy, ix, cx, int(width), int(height), float(lam))
+
+
+def _dpid_core(x, iy, cy, ix, cx, width: int, height: int, lam: float):
+    """The per-pixel part, on the footprints; a plain function of tensors
+    and constants so torch.compile can fuse it (and skip building the
+    gathered patches)."""
+    n, c, h, w = x.shape
     # gather every output pixel's footprint: (N, C, oh, ky, ow, kx)
     patch = x[:, :, iy][:, :, :, :, ix]
     cov = cy[:, :, None, None] * cx[None, None, :, :]  # (oh, ky, ow, kx)

@@ -47,9 +47,10 @@ contact sheets, GUI.
   defines the loop size). Only widths that keep the aspect exactly avoid
   rounding: for 810x1080 (3:4) that means multiples of 3.
 - **Fusing (optional):** `faceloop/fuse.py` can run ICBI's refinement round,
-  EEDI3's path-search and vertical-check steps, and NEDI's fill through
-  `torch.compile` (`FACELOOP_COMPILE=1`; off by default). ICBI and EEDI3
-  give the same values; NEDI's sums can come out in another order (a rare
+  EEDI3's path-search and vertical-check steps, NEDI's fill, xBR, Super-xBR,
+  ScaleFX, the 2xSaI family and DPID's per-pixel part through
+  `torch.compile` (`FACELOOP_COMPILE=1`; off by default). Most give the
+  same values; NEDI's and DPID's sums can come out in another order (a rare
   value one 8-bit step off). A function that fails to compile falls back
   to the plain version, noted once in the log.
 - **No lead-in:** an empty lead-in is allowed; the loop size is then the

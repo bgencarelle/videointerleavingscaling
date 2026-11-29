@@ -37,10 +37,35 @@ def test_fused_edge_methods_match_the_plain_ones(monkeypatch):
     from faceloop.speedtest import test_frames
     from faceloop.sizes import Size
     x = test_frames(1, Size(20, 16))
-    for meth, tol in (("icbi", 0), ("eedi3", 0), ("nedi", 1e-4)):
+    for meth, tol in (("icbi", 0), ("eedi3", 0), ("nedi", 1e-4), ("superxbr", 0), ("2xsai", 0)):
         monkeypatch.setattr(fuse, "ENABLED", False)
         a = (upscale(x, meth, 2, True) * 255).round()
         monkeypatch.setattr(fuse, "ENABLED", True)
         b = (upscale(x, meth, 2, True) * 255).round()
         assert not fuse._broken, meth
         assert (a != b).float().mean().item() <= tol and (a - b).abs().max().item() <= 1, meth
+
+
+def test_fused_xbr_and_dpid_match(monkeypatch):
+    import pytest
+    try:
+        torch.compile(lambda t: t + 1)(torch.ones(1))
+    except Exception:  # noqa: BLE001
+        pytest.skip("torch.compile doesn't work here")
+    from faceloop.dpid import dpid
+    from faceloop.pixelart import xbr
+    from faceloop.speedtest import test_frames
+    from faceloop.sizes import Size
+    from faceloop.engine import StepContext, apply_step
+    from faceloop.colour import Transfer
+    from faceloop.kernels import KernelResizer
+    x = test_frames(1, Size(24, 18))
+    ctx = StepContext(src=Size(24, 18), transfer=Transfer(), light="linear", rounding="srgb",
+                      resizer=KernelResizer(), models=None, loop=Size(24, 18))
+    out = {}
+    for on in (False, True):
+        monkeypatch.setattr(fuse, "ENABLED", on)
+        out[on] = (apply_step(x, {"op": "xbr", "scale": 2}, ctx), dpid(x, 8, 6))
+    assert not fuse._broken
+    assert torch.equal(out[False][0], out[True][0])
+    assert ((out[False][1] - out[True][1]).abs().max() * 255).item() < 0.01

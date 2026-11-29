@@ -24,8 +24,11 @@ def test_compile_comparison_labels_fused_runs(monkeypatch):
     seen = []
     monkeypatch.setattr(S, "time_case", lambda c, dev, frames, ctx, budget: (seen.append(fuse.ENABLED) or
                         {"ok": True, "ms_per_frame": 1.0, "mpx_per_s": 1.0, "out": [1, 1], "runs": 1, "warmup_s": 0}))
-    rep = S.run(["cpu"], frames=1, only={"edi", "chroma"}, say=lambda *_: None, compile_too=True)
+    rep = S.run(["cpu"], frames=1, only={"edi", "chroma", "xbr", "resize"}, say=lambda *_: None, compile_too=True)
     devs = {r["device"] for r in rep["results"]}
     assert devs == {"cpu", "cpu+fused"}
-    assert {r["kind"] for r in rep["results"] if r["device"] == "cpu+fused"} == {"edi"}
+    fz = [r for r in rep["results"] if r["device"] == "cpu+fused"]
+    assert {r["kind"] for r in fz} == {"edi", "xbr", "resize"}
+    assert {r["step"].get("method") for r in fz if r["kind"] == "resize"} == {"dpid"}
+    assert not any(r["step"].get("method") in ("mmpx", "scale2x", "hqx", "nnedi3", "dcci") for r in fz)
     assert True in seen and False in seen and fuse.ENABLED is False

@@ -140,7 +140,15 @@ def time_case(case: dict, dev: torch.device, frames: int, ctx: StepContext,
         return {"ok": False, "error": f"{type(e).__name__}: {e}"[:300]}
 
 
-FUSED_KINDS = {"edi"}   # the kinds with parts torch.compile can fuse (faceloop/fuse.py)
+def fusable(case: dict) -> bool:
+    """Whether faceloop/fuse.py changes how this case runs."""
+    from .retro import FUSABLE
+    st = case["step"]
+    if st["op"] == "xbr":
+        return True
+    if st["op"] == "edi":
+        return st["method"] in ({"icbi", "eedi3", "nedi"} | FUSABLE)
+    return st["op"] == "resize" and st.get("method") == "dpid"
 
 
 def run(devices: list[str] | None = None, frames: int = 8, only: set | None = None, models=None,
@@ -163,7 +171,7 @@ def run(devices: list[str] | None = None, frames: int = 8, only: set | None = No
             fuse.set_enabled(fz)
             ctx = StepContext(src=SRC, transfer=Transfer(), light="linear", rounding="srgb",
                               resizer=KernelResizer(), models=models, loop=LOOP)
-            mine = [c for c in todo if not fz or c["kind"] in FUSED_KINDS]
+            mine = [c for c in todo if not fz or fusable(c)]
             name = dev.type + ("+fused" if fz else "")
             for i, c in enumerate(mine, 1):
                 r = time_case(c, dev, frames, ctx, budget=budget)
