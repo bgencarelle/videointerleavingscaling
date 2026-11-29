@@ -358,6 +358,8 @@ def nedi(x: torch.Tensor, window: int = 4, var_threshold: float = 64.0) -> torch
     average of the 4 neighbours is used."""
     n, c, h, w = x.shape
     H2, W2 = 2 * h, 2 * w
+    from .fuse import fused
+    fill = fused(_nedi_fill, x.device)
     # one replicated row/column past the edge so the last gaps have neighbours;
     # gaps start as copies of their top-left original (only read at the edges)
     xe = F.pad(x, (0, 1, 0, 1), mode="replicate")
@@ -375,7 +377,7 @@ def nedi(x: torch.Tensor, window: int = 4, var_threshold: float = 64.0) -> torch
     t1 = torch.zeros((1, 1, full.shape[2], full.shape[3]), dtype=torch.bool, device=x.device)
     t1[..., 1::2, 1::2] = True
     diag = [(-1, -1), (-1, 1), (1, -1), (1, 1)]
-    full = _nedi_fill(full * 255.0, lum, t1, diag, [(-2, -2), (-2, 2), (2, -2), (2, 2)], wk, var_k,
+    full = fill(full * 255.0, lum, t1, diag, [(-2, -2), (-2, 2), (2, -2), (2, 2)], wk, var_k,
                       var_threshold) / 255.0
     # step 2: the rest from axial neighbours; training on the quincunx lattice, neighbours at (+-2,0),(0,+-2)
     lum = _luma255(full)
@@ -392,12 +394,66 @@ def nedi(x: torch.Tensor, window: int = 4, var_threshold: float = 64.0) -> torch
     t2[..., 0::2, 1::2] = True
     t2[..., 1::2, 0::2] = True
     axial = [(-1, 0), (1, 0), (0, -1), (0, 1)]
-    full = _nedi_fill(full * 255.0, lum, t2, axial, [(-2, 0), (2, 0), (0, -2), (0, 2)], wk2, var_k2,
+    full = fill(full * 255.0, lum, t2, axial, [(-2, 0), (2, 0), (0, -2), (0, 2)], wk2, var_k2,
                       var_threshold) / 255.0
     return full[:, :, :H2, :W2]
 
 
 # ===================================================================== ICBI
+def _icbi_round(I, upd, s: int, step: float, tc: float, alpha: float, beta: float, gamma: float,
+                potential: int, mm: int, nn: int):
+    """One greedy refinement round of ICBI over the class `upd`; returns the
+    new grid and how many pixels moved. A plain function of tensors and
+    constants, so torch.compile can fuse it into a few GPU kernels."""
+    PADI = 6
+
+    def view(t):
+        return _View(F.pad(t, (PADI,) * 4, mode="replicate"), PADI, mm, nn)
+    V = view(I)
+    g = lambda di, dj: V(di, dj)
+    C1 = (g(-1 + s, -1) - g(1 - s, 1)) / 2
+    C2 = (g(1 - 2 * s, -1 + s) - g(-1 + 2 * s, 1 - s)) / 2
+    D1 = g(-1 + s, -1) + g(1 - s, 1) - 2 * I
+    D2 = g(1, -1 + s) + g(-1, 1 - s) - 2 * I
+    D3 = (g(-s, -2 + s) - g(-2 + s, s) + g(s, 2 - s) - g(2 - s, -s)) / 2
+    vd1, vd2 = view(D1), view(D2)
+    c1 = ((g(1 - s, 1) - I).abs() <= tc).to(I.dtype)
+    c2 = ((g(-1 + s, -1) - I).abs() <= tc).to(I.dtype)
+    c3 = ((g(1, -1 + s) - I).abs() <= tc).to(I.dtype)
+    c4 = ((g(-1, 1 - s) - I).abs() <= tc).to(I.dtype)
+
+    def terms(off):
+        a1 = c1 * (D1 - vd1(1 - s, 1) - off).abs() + c2 * (D1 - vd1(-1 + s, -1) - off).abs()
+        a2 = c3 * (D1 - vd1(1, -1 + s) - off).abs() + c4 * (D1 - vd1(-1, 1 - s) - off).abs()
+        a3 = c1 * (D2 - vd2(1 - s, 1) - off).abs() + c2 * (D2 - vd2(-1 + s, -1) - off).abs()
+        a4 = c3 * (D2 - vd2(1, -1 + s) - off).abs() + c4 * (D2 - vd2(-1, 1 - s) - off).abs()
+        return a1 + a2 + a3 + a4
+
+    def ends(off):
+        e5 = (g(-2 + 2 * s, -2) + g(2 - 2 * s, 2) - 2 * I - off).abs()
+        e6 = (g(2, -2 + 2 * s) + g(-2, 2 - 2 * s) - 2 * I - off).abs()
+        return e5 + e6
+
+    den = C1 * C1 + C2 * C2
+    eiso = torch.where(den > 0, (C1 * C1 * D2 - 2 * C1 * C2 * D3 + C2 * C2 * D1) / den.clamp(min=1e-12),
+                       torch.zeros_like(den))
+    eiso = torch.where(eiso.abs() < 0.2, torch.zeros_like(eiso), eiso)
+    sg = torch.sign(eiso)
+    EN = alpha * terms(0.0)
+    EA = alpha * terms(3 * step)
+    ES = alpha * terms(-3 * step)
+    if potential == 1:
+        EN, EA, ES = EN + beta * ends(0.0), EA + beta * ends(2 * step), ES + beta * ends(-2 * step)
+    elif potential == 2:
+        EA, ES = EA - gamma * sg, ES - gamma * sg
+    else:
+        EN, EA, ES = (EN + beta * ends(0.0), EA + beta * ends(2 * step) - gamma * sg,
+                      ES + beta * ends(-2 * step) + gamma * sg)
+    up = upd & (EN > EA) & (ES > EA)
+    down = upd & (EN > ES) & (EA > ES) & ~up
+    return I + step * up.to(I.dtype) - step * down.to(I.dtype), (up | down).sum()
+
+
 def icbi(x: torch.Tensor, iterations: int = 20, tm: float = 100.0, tc: float = 50.0, ts: float = 100.0,
          alpha: float = 1.0, beta: float = -1.0, gamma: float = 5.0, potential: int = 1) -> torch.Tensor:
     """Per channel, on 0..255 values. Defaults are the published code's
@@ -421,6 +477,8 @@ def icbi(x: torch.Tensor, iterations: int = 20, tm: float = 100.0, tc: float = 5
     def view(t):
         return _View(F.pad(t, (PADI,) * 4, mode="replicate"), PADI, mm, nn)
 
+    from .fuse import fused
+    _round = fused(_icbi_round, x.device)
     for s in (0, 1):
         # ---- FCBI for this class
         if s == 0:
@@ -457,50 +515,9 @@ def icbi(x: torch.Tensor, iterations: int = 20, tm: float = 100.0, tc: float = 5
                 step = 2.0
             elif it < 3 * iterations / 4 - 1:
                 step = 2.0
-            V = view(I)
-            g = lambda di, dj: V(di, dj)
-            C1 = (g(-1 + s, -1) - g(1 - s, 1)) / 2
-            C2 = (g(1 - 2 * s, -1 + s) - g(-1 + 2 * s, 1 - s)) / 2
-            D1 = g(-1 + s, -1) + g(1 - s, 1) - 2 * I
-            D2 = g(1, -1 + s) + g(-1, 1 - s) - 2 * I
-            D3 = (g(-s, -2 + s) - g(-2 + s, s) + g(s, 2 - s) - g(2 - s, -s)) / 2
-            vd1, vd2 = view(D1), view(D2)
-            c1 = ((g(1 - s, 1) - I).abs() <= tc).to(I.dtype)
-            c2 = ((g(-1 + s, -1) - I).abs() <= tc).to(I.dtype)
-            c3 = ((g(1, -1 + s) - I).abs() <= tc).to(I.dtype)
-            c4 = ((g(-1, 1 - s) - I).abs() <= tc).to(I.dtype)
-
-            def terms(off):
-                a1 = c1 * (D1 - vd1(1 - s, 1) - off).abs() + c2 * (D1 - vd1(-1 + s, -1) - off).abs()
-                a2 = c3 * (D1 - vd1(1, -1 + s) - off).abs() + c4 * (D1 - vd1(-1, 1 - s) - off).abs()
-                a3 = c1 * (D2 - vd2(1 - s, 1) - off).abs() + c2 * (D2 - vd2(-1 + s, -1) - off).abs()
-                a4 = c3 * (D2 - vd2(1, -1 + s) - off).abs() + c4 * (D2 - vd2(-1, 1 - s) - off).abs()
-                return a1 + a2 + a3 + a4
-
-            def ends(off):
-                e5 = (g(-2 + 2 * s, -2) + g(2 - 2 * s, 2) - 2 * I - off).abs()
-                e6 = (g(2, -2 + 2 * s) + g(-2, 2 - 2 * s) - 2 * I - off).abs()
-                return e5 + e6
-
-            den = C1 * C1 + C2 * C2
-            eiso = torch.where(den > 0, (C1 * C1 * D2 - 2 * C1 * C2 * D3 + C2 * C2 * D1) / den.clamp(min=1e-12),
-                               torch.zeros_like(den))
-            eiso = torch.where(eiso.abs() < 0.2, torch.zeros_like(eiso), eiso)
-            sg = torch.sign(eiso)
-            EN = alpha * terms(0.0)
-            EA = alpha * terms(3 * step)
-            ES = alpha * terms(-3 * step)
-            if potential == 1:
-                EN, EA, ES = EN + beta * ends(0.0), EA + beta * ends(2 * step), ES + beta * ends(-2 * step)
-            elif potential == 2:
-                EA, ES = EA - gamma * sg, ES - gamma * sg
-            else:
-                EN, EA, ES = (EN + beta * ends(0.0), EA + beta * ends(2 * step) - gamma * sg,
-                              ES + beta * ends(-2 * step) + gamma * sg)
-            up = upd & (EN > EA) & (ES > EA)
-            down = upd & (EN > ES) & (EA > ES) & ~up
-            I = I + step * up.to(I.dtype) - step * down.to(I.dtype)
-            changed = float((up | down).sum()) * step / max(1, n * c)
+            I, moved = _round(I, upd, s, float(step), float(tc), float(alpha), float(beta), float(gamma),
+                              int(potential), mm, nn)
+            changed = float(moved) * step / max(1, n * c)
             if changed < ts:
                 break
     return (I[:, :, :2 * h, :2 * w] / 255.0)

@@ -49,6 +49,10 @@ back up.)
 at an 810×1080 source and a 162×216 loop size, and writes
 `state/speedtest-<mac>-<date>.json`. `--only edi,xbr` limits it to some kinds
 (`resize`, `xbr`, `edi`, `chroma`, `video`, `model`, `irn`, `vsr`).
+`--compile` also times the edge methods (ICBI, EEDI3, NEDI) fused with
+`torch.compile`; to use fusing in passes, start faceloop with
+`FACELOOP_COMPILE=1` in front of the command (the first frames at each new
+size wait for compiling).
 
 - Anyone with the link can run and delete passes: use it on a network you
   trust (it's plain http, not encrypted).

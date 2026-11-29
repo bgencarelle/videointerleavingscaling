@@ -140,26 +140,43 @@ def time_case(case: dict, dev: torch.device, frames: int, ctx: StepContext,
         return {"ok": False, "error": f"{type(e).__name__}: {e}"[:300]}
 
 
+FUSED_KINDS = {"edi"}   # the kinds with parts torch.compile can fuse (faceloop/fuse.py)
+
+
 def run(devices: list[str] | None = None, frames: int = 8, only: set | None = None, models=None,
-        say=print, budget: float = 3.0) -> dict:
+        say=None, budget: float = 3.0, compile_too: bool = False) -> dict:
+    """compile_too: also time the fusable kinds with faceloop.fuse on
+    (labelled device "+fused"); the first, compiling call isn't timed."""
     devs = [pick_device(d) for d in devices] if devices else list(
         dict.fromkeys([pick_device(None), torch.device("cpu")]))
     from .gui import environment
     report = {"when": time.strftime("%Y-%m-%d %H:%M:%S"), "env": environment(), "frames": frames,
               "source": [SRC.width, SRC.height], "loop": [LOOP.width, LOOP.height], "results": []}
     todo = cases(models, only)
+    from . import fuse
+    say = say or (lambda m: print(m, flush=True))   # each line at once, also into a log file
     say(f"{len(todo)} cases x {len(devs)} device(s), {frames} frames each")
-    for dev in devs:
-        ctx = StepContext(src=SRC, transfer=Transfer(), light="linear", rounding="srgb",
-                          resizer=KernelResizer(), models=models, loop=LOOP)
-        for i, c in enumerate(todo, 1):
-            r = time_case(c, dev, frames, ctx, budget=budget)
-            r.update(kind=c["kind"], label=c["label"], step=c["step"], device=dev.type,
-                     size=[c["size"].width, c["size"].height])
-            report["results"].append(r)
-            msg = (f"{r['ms_per_frame']:9.2f} ms/frame {r['mpx_per_s']:8.2f} Mpx/s" if r["ok"]
-                   else "  FAILED " + r["error"])
-            say(f"[{dev.type} {i}/{len(todo)}] {c['label']:44s} {msg}")
+    runs = [(d, False) for d in devs] + ([(d, True) for d in devs] if compile_too else [])
+    was = fuse.ENABLED
+    try:
+        for dev, fz in runs:
+            fuse.set_enabled(fz)
+            ctx = StepContext(src=SRC, transfer=Transfer(), light="linear", rounding="srgb",
+                              resizer=KernelResizer(), models=models, loop=LOOP)
+            mine = [c for c in todo if not fz or c["kind"] in FUSED_KINDS]
+            name = dev.type + ("+fused" if fz else "")
+            for i, c in enumerate(mine, 1):
+                r = time_case(c, dev, frames, ctx, budget=budget)
+                r.update(kind=c["kind"], label=c["label"], step=c["step"], device=name,
+                         size=[c["size"].width, c["size"].height])
+                report["results"].append(r)
+                msg = (f"{r['ms_per_frame']:9.2f} ms/frame {r['mpx_per_s']:8.2f} Mpx/s" if r["ok"]
+                       else "  FAILED " + r["error"])
+                say(f"[{name} {i}/{len(mine)}] {c['label']:44s} {msg}")
+    finally:
+        fuse.set_enabled(was)
+    if compile_too:
+        report["fuse_failed"] = sorted(f.__name__ for f in fuse._broken)
     return report
 
 

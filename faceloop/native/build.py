@@ -3,6 +3,7 @@ once per source version, into _build/."""
 from __future__ import annotations
 
 import hashlib
+import os
 import platform
 import subprocess
 import sys
@@ -33,20 +34,21 @@ def library(name: str, main: str, deps: list[str], arm_extra: list[str] | None =
     with _lock:
         files = ([HERE / main] + [HERE / d for d in deps] + [HERE / a for a in (arm_extra or [])]
                  + [HERE / c for c in (c_files or [])])
+        cc, cxx = os.environ.get("CC", "cc"), os.environ.get("CXX", "c++")   # the usual overrides
         tag = hashlib.sha256(b"".join(p.read_bytes() for p in files) + platform.machine().encode()
-                             + " ".join(OPT).encode()).hexdigest()[:10]
+                             + " ".join(OPT + [cc, cxx]).encode()).hexdigest()[:10]
         ext = "dylib" if sys.platform == "darwin" else "so"
         out = HERE / "_build" / f"lib{name}-{tag}.{ext}"
         if out.exists():
             return out
         out.parent.mkdir(exist_ok=True)
         tmp = out.with_suffix(".tmp")
-        opt = OPT if _run(["cc", *OPT, "-x", "c", "-c", "-o", "/dev/null", "-"], b"int x;")[0] else ["-O2"]
-        base = ["c++", *opt, "-std=c++14", "-shared", "-fPIC", "-I", str(HERE), "-o", str(tmp), str(HERE / main)]
+        opt = OPT if _run([cc, *OPT, "-x", "c", "-c", "-o", "/dev/null", "-"], b"int x;")[0] else ["-O2"]
+        base = [cxx, *opt, "-std=c++14", "-shared", "-fPIC", "-I", str(HERE), "-o", str(tmp), str(HERE / main)]
         errors = []
         for c in c_files or []:
             o = out.parent / (Path(c).stem + f"-{tag}.o")
-            good, msg = _run(["cc", *opt, "-fPIC", "-c", str(HERE / c), "-o", str(o)])
+            good, msg = _run([cc, *opt, "-fPIC", "-c", str(HERE / c), "-o", str(o)])
             if not good:
                 raise RuntimeError(f"couldn't compile {name} ({c}): {msg}")
             base.append(str(o))
@@ -55,7 +57,7 @@ def library(name: str, main: str, deps: list[str], arm_extra: list[str] | None =
             ok = True
             for c in arm_extra:
                 o = out.parent / (Path(c).stem + f"-{tag}.o")
-                good, msg = _run(["cc", *opt, "-fPIC", "-c", str(HERE / c), "-o", str(o)])
+                good, msg = _run([cc, *opt, "-fPIC", "-c", str(HERE / c), "-o", str(o)])
                 if not good:
                     ok = False
                     errors.append(msg)
