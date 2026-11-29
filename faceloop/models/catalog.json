@@ -944,42 +944,6 @@
    ]
   },
   {
-   "id": "swinir-classical-x2",
-   "family": "spandrel",
-   "label": "accuracy",
-   "scale": 2,
-   "backend": "spandrel",
-   "args": {
-    "arch": "SwinIR"
-   },
-   "description": "SwinIR-M classical SR x2 (DF2K)",
-   "files": [
-    {
-     "path": "spandrel/001_classicalSR_DF2K_s64w8_SwinIR-M_x2.pth",
-     "url": "https://github.com/JingyunLiang/SwinIR/releases/download/v0.0/001_classicalSR_DF2K_s64w8_SwinIR-M_x2.pth",
-     "sha256": "2032ebf8f401dd3ce2fae5f3852117cb72101ec6ed8358faa64c2a3fa09ed4ac"
-    }
-   ]
-  },
-  {
-   "id": "swinir-classical-x4",
-   "family": "spandrel",
-   "label": "accuracy",
-   "scale": 4,
-   "backend": "spandrel",
-   "args": {
-    "arch": "SwinIR"
-   },
-   "description": "SwinIR-M classical SR x4 (DF2K)",
-   "files": [
-    {
-     "path": "spandrel/001_classicalSR_DF2K_s64w8_SwinIR-M_x4.pth",
-     "url": "https://github.com/JingyunLiang/SwinIR/releases/download/v0.0/001_classicalSR_DF2K_s64w8_SwinIR-M_x4.pth",
-     "sha256": "4e78e33f22c1aa8a773db0cf4a7381bae97c2362c717f155439ebc690cbd9215"
-    }
-   ]
-  },
-  {
    "id": "realesrgan-x2plus",
    "family": "spandrel",
    "label": "GAN",

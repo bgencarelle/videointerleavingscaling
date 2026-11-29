@@ -23,7 +23,6 @@ icbi   Giachetti & Asuni, "Real-Time Artifact-Free Image Upscaling", IEEE
        per colour channel. Follows the published code's defaults and step
        schedule; pixels are updated all at once per iteration (the
        original sweeps in raster order), so it isn't bit-identical.
-eedi3  port of the VapourSynth EEDI3 filter (eedi.py, GPL-2+).
 eedi2  the VapourSynth EEDI2 filter itself, compiled from faceloop/native
        (GPL-2+), on 8-bit codes, on the CPU.
 nnedi3 the VapourSynth nnedi3 filter itself (dubhater's port of Kevin
@@ -31,7 +30,7 @@ nnedi3 the VapourSynth nnedi3 filter itself (dubhater's port of Kevin
        code on Apple Silicon, on 8-bit codes, on the CPU; its weights file is
        downloaded to weights/nnedi3/ the first time.
 
-The lattice methods (dcci, nedi, icbi, and eedi3 in eedi.py) keep the
+The lattice methods (dcci, nedi, icbi, eedi2, nnedi3) keep the
 original pixels at even positions, which moves the picture by half a new
 pixel up and left. Repeated in a loop that walks the image off-frame, so
 by default the result is shifted back by half a pixel with a Lanczos-3
@@ -45,7 +44,7 @@ import math
 import torch
 import torch.nn.functional as F
 
-LATTICE = ("dcci", "nedi", "icbi", "eedi3", "eedi2", "nnedi3")
+LATTICE = ("dcci", "nedi", "icbi", "eedi2", "nnedi3")
 from .retro import METHODS as RETRO, OFFSET as _RETRO_OFFSET, SCALES as _RETRO_SCALES  # noqa: E402
 METHODS = ("mmpx",) + LATTICE + RETRO
 SCALES = {**{m: (2, 4, 8) for m in ("mmpx",) + LATTICE}, **_RETRO_SCALES}
@@ -90,9 +89,6 @@ def upscale2(x: torch.Tensor, method: str, center: bool = True, **kw) -> torch.T
         y = nedi(x, **kw)
     elif method == "icbi":
         y = icbi(x, **kw)
-    elif method == "eedi3":
-        from .eedi import eedi3_2x
-        y = eedi3_2x(x, **kw)
     elif method == "eedi2":
         from .eedi import eedi2_2x
         y = eedi2_2x(x, **kw)

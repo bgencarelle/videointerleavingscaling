@@ -40,7 +40,7 @@ def test_x8_in_strips():
     assert torch.allclose(got, whole, atol=1e-6, rtol=0)
 
 
-@pytest.mark.parametrize("method", ["eedi2", "eedi3"])
+@pytest.mark.parametrize("method", ["eedi2"])
 def test_column_methods_keep_whole_frames(monkeypatch, method):
     x = torch.rand(1, 3, 150, 40)
     _strip_budget(monkeypatch, "edi_" + method, 150, 40, 2)
@@ -51,7 +51,7 @@ def test_column_methods_keep_whole_frames(monkeypatch, method):
 
 def _recipe(lead_scale):
     return Recipe.from_dict({"lead_in": [{"op": "edi", "method": "dcci", "scale": lead_scale, "width": 405}],
-                             "cycles": {"A": [{"op": "model", "model": "swinir-classical-x4", "width": 162}],
+                             "cycles": {"A": [{"op": "model", "model": "realesrnet-x4", "width": 162}],
                                         "B": [{"op": "resize", "method": "wavelet97", "width": 81}]},
                              "pattern": ["A", "B", "A", "B", "A"], "iterations": 40, "save_every": 1, "finish": []})
 

@@ -92,10 +92,6 @@ def _kernel(x: torch.Tensor, target: Size, method: str, ctx: StepContext, **kw) 
             y = perceptual(ctx.transfer.decode(x), target.width, target.height, area, int(kw.get("patch", 2)))
             return ctx.transfer.encode(y.clamp(0, 1))
         return perceptual(x, target.width, target.height, area, int(kw.get("patch", 2))).clamp(0, 1)
-    if method == "kopf":
-        from .contentaware import kopf
-        y = kopf(ctx.transfer.decode(x), target.width, target.height, int(kw.get("iterations", 200)), check=ctx.check)
-        return ctx.transfer.encode(y.clamp(0, 1))
     if method == "dpid":
         from .dpid import dpid
         lam = float(kw.get("lam", 1.0))
@@ -120,8 +116,8 @@ def _kernel(x: torch.Tensor, target: Size, method: str, ctx: StepContext, **kw) 
 # is processed on its own.
 PIECE_BUDGET = 2 * 1024 ** 3                    # bytes of working memory per piece
 WORK_RAM_SHARE = 0.20     # stages between cycles stay in RAM when two fit in this share of it
-WORK_COPIES = {"xbr": 14, "dpid": 32, "chroma": 8, "resize": 6, "perceptual": 10, "kopf": 120,
-               "edi_mmpx": 40, "edi_dcci": 40, "edi_nedi": 90, "edi_icbi": 60, "edi_eedi3": 220, "edi_eedi2": 8, "edi_nnedi3": 8,
+WORK_COPIES = {"xbr": 14, "dpid": 32, "chroma": 8, "resize": 6, "perceptual": 10,
+               "edi_mmpx": 40, "edi_dcci": 40, "edi_nedi": 90, "edi_icbi": 60, "edi_eedi2": 8, "edi_nnedi3": 8,
                "edi_scale2x": 12, "edi_scale3x": 12, "edi_2xsai": 30, "edi_super2xsai": 30, "edi_supereagle": 30,
                "edi_hqx": 6, "edi_superxbr": 60, "edi_scalefx": 120}
 
@@ -151,7 +147,7 @@ def _in_pieces(fn, x: torch.Tensor, work_px: int, kind: str) -> torch.Tensor:
 
 
 EDI_MARGIN = 48   # rows of real picture above and below a strip: more than any edge / pixel-art method reaches
-NO_STRIPS = {"edi_eedi2", "edi_eedi3"}   # they also run a pass down whole columns: always whole frames
+NO_STRIPS = {"edi_eedi2"}   # it also runs a pass down whole columns: always whole frames
 
 
 def _edi_pieces(fn, x: torch.Tensor, sc: int, kind: str) -> torch.Tensor:
@@ -160,8 +156,8 @@ def _edi_pieces(fn, x: torch.Tensor, sc: int, kind: str) -> torch.Tensor:
     15 copies of its output), frame by frame in full-width strips of rows,
     each with EDI_MARGIN real rows above and below that are cut away after.
     The others only look a few pixels around, so the strips give exactly the
-    same picture (tested for every method); EEDI2 and EEDI3 also work down
-    whole columns, so they always get whole frames."""
+    same picture (tested for every method); EEDI2 also works down
+    whole columns, so it always gets whole frames."""
     n, c, h, w = x.shape
     per_frame = h * w * sc * sc * 3 * 4 * WORK_COPIES[kind]
     if per_frame <= PIECE_BUDGET or h <= 2 * EDI_MARGIN or kind in NO_STRIPS:
@@ -204,8 +200,8 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
     if op == "resize":
         if step["method"] == "dpid":
             kw = {"lam": step.get("lambda", 1.0)}
-        elif step["method"] in ("perceptual", "kopf"):
-            kw = {k: step[k] for k in ("patch", "iterations") if k in step}
+        elif step["method"] == "perceptual":
+            kw = {k: step[k] for k in ("patch",) if k in step}
         else:
             kw = {k: step[k] for k in ("antialias", "fixed_point", "phase_bits", "coef_bits", "sigma") if k in step}
             # a step's input is always whole 8-bit values when rounding in sRGB

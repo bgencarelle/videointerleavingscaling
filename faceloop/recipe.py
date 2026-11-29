@@ -56,13 +56,20 @@ from typing import Any
 ENGINE_PIXELS_VERSION = 5
 
 KERNEL_SHORT = {"nearest": "near", "area": "area", "bilinear": "bil",
-                "bicubic": "bic", "lanczos": "lanc", "dpid": "dpid", "perceptual": "perc", "kopf": "kopf",
+                "bicubic": "bic", "lanczos": "lanc", "dpid": "dpid", "perceptual": "perc",
                 "lanczos2": "lanc2", "lanczos4": "lanc4", "lanczos8": "lanc8", "mitchell": "mitch",
                 "catrom": "crom", "bspline": "bspl", "hermite": "herm", "spline16": "spl16", "spline36": "spl36",
                 "spline64": "spl64", "gaussian": "gauss", "magic": "mks", "ewa_lanczos": "ewaL",
                 "ewa_lanczossharp": "ewaLS", "ewa_robidoux": "ewaR", "ewa_robidouxsharp": "ewaRS",
                 "dct": "dct", "fft": "fft", "wavelet53": "wav53", "wavelet97": "wav97"}
-CONTENT_AWARE = ("perceptual", "kopf")
+CONTENT_AWARE = ("perceptual",)
+# removed for being disproportionately slow; a recipe naming one gets this advice
+REMOVED = {"kopf": "Kopf was removed (thousands of times slower than the rest); use perceptual or dpid",
+           "eedi3": "EEDI3 was removed (10-30x slower than the other edge methods); use nnedi3, eedi2 or dcci",
+           "swinir-classical-x2": "SwinIR was removed (about 35x slower than the other models); "
+                                  "try realesrnet-x4 or w2x-photo",
+           "swinir-classical-x4": "SwinIR was removed (about 35x slower than the other models); "
+                                  "try realesrnet-x4 or w2x-photo"}
 
 
 
@@ -191,6 +198,9 @@ class Recipe:
             raise RecipeError("output format must be 'webp' or 'png'")
         from .kernels import METHODS
         for where, s in self.all_steps():
+            for key in ("method", "model", "down"):
+                if s.get(key) in REMOVED:
+                    raise RecipeError(f"{where}: {REMOVED[s[key]]}")
             op = s.get("op")
             w = s.get("width")
             if w is not None and w not in ("source", "loop") and (not isinstance(w, int) or w < 1):
@@ -212,10 +222,6 @@ class Recipe:
                     raise RecipeError(f"{where}: fixed-point isn't available for the frequency methods")
                 if s.get("method") == "perceptual" and s.get("patch", 2) not in (2, 3, 4):
                     raise RecipeError(f"{where}: perceptual patch must be 2, 3 or 4")
-                if s.get("method") == "kopf":
-                    it = s.get("iterations", 200)
-                    if not isinstance(it, int) or not (10 <= it <= 1000):
-                        raise RecipeError(f"{where}: Kopf iterations must be 10 to 1000")
                 if s.get("method") == "dpid":
                     lam = s.get("lambda", 1.0)
                     if not isinstance(lam, (int, float)) or not (0 <= lam <= 10):
@@ -393,8 +399,6 @@ def _step_slug(s: dict) -> str:
             m += f"{s['sigma']:g}"
         if s["method"] == "perceptual" and s.get("patch", 2) != 2:
             m += f"p{s['patch']}"
-        if s["method"] == "kopf" and s.get("iterations", 200) != 200:
-            m += f"i{s['iterations']}"
         if s.get("antialias") is False:
             m += "NA"
         if s.get("fixed_point"):
@@ -439,7 +443,7 @@ def _step_slug(s: dict) -> str:
 _SHORT = [("realesrgan-x4plus-anime", "esrAnime4"), ("realesrgan-x4plus", "esrgan4"),
           ("realesrgan-x2plus", "esrgan2"), ("realesrnet-x4", "esrnet4"),
           ("realesr-animevideov3", "avv3"), ("realesr-general-wdn-x4v3", "genwdn4"),
-          ("realesr-general-x4v3", "gen4"), ("swinir-classical-", "swin"),
+          ("realesr-general-x4v3", "gen4"),
           ("w2x-cunet-denoise-", "w2xdn"), ("w2x-", "w2x"), ("rcugan-", "cug"), ("dropin-", "d")]
 
 

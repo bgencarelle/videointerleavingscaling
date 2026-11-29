@@ -110,7 +110,7 @@ def test_recipe_checks_and_slugs():
                                                     "order": "shuffle", "flow": 0.5, "width": 32}]}})
     assert "bvsrreds4m7fshuffl50" in r.slug()
     for bad in ({"memory": 0}, {"memory": 2.5}, {"direction": "sideways"}, {"order": "random"},
-                {"flow": 4}, {"model": "swinir-classical-x2"}):
+                {"flow": 4}, {"model": "realesrnet-x4"}):
         with pytest.raises(RecipeError):
             Recipe.from_dict({**BASE, "cycles": {"A": [{"op": "vsr", **bad}]}})
 
