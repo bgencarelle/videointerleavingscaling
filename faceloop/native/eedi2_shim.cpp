@@ -18,11 +18,11 @@ struct VSFrameRef {  // opaque in the API; ours: one plane, tightly packed
     std::vector<uint8_t> buf;
 };
 
-static int VS_CC fWidth(const VSFrameRef * f, int) { return f->w; }
-static int VS_CC fHeight(const VSFrameRef * f, int) { return f->h; }
-static int VS_CC fStride(const VSFrameRef * f, int) { return f->w; }
-static const uint8_t * VS_CC fRead(const VSFrameRef * f, int) { return f->buf.data(); }
-static uint8_t * VS_CC fWrite(VSFrameRef * f, int) { return f->buf.data(); }
+static int VS_CC fWidth(const VSFrameRef * f, int) noexcept { return f->w; }
+static int VS_CC fHeight(const VSFrameRef * f, int) noexcept { return f->h; }
+static int VS_CC fStride(const VSFrameRef * f, int) noexcept { return f->w; }
+static const uint8_t * VS_CC fRead(const VSFrameRef * f, int) noexcept { return f->buf.data(); }
+static uint8_t * VS_CC fWrite(VSFrameRef * f, int) noexcept { return f->buf.data(); }
 
 static VSAPI makeApi() {
     VSAPI a;

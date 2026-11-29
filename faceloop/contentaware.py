@@ -52,6 +52,14 @@ _LAB_OFF = torch.tensor([0.0, 128.0, 128.0], dtype=torch.float64)
 _LAB_SCALE = torch.tensor([100.0, 255.0, 255.0], dtype=torch.float64)
 
 
+def _in_f64(fn, t: torch.Tensor, dtype) -> torch.Tensor:
+    """fn on a float64 copy of t, back as dtype on t's device. The Mac GPU
+    has no float64, so there it runs on the CPU: same numbers everywhere."""
+    if t.device.type in ("mps",):
+        return fn(t.detach().cpu().to(torch.float64)).to(t.device, dtype)
+    return fn(t.to(torch.float64)).to(dtype)
+
+
 def _lab(lin: torch.Tensor) -> torch.Tensor:
     """linear sRGB (N,3,...) -> scaled CIELAB (N,3,...)."""
     dt, dev = lin.dtype, lin.device
@@ -102,7 +110,7 @@ def kopf(lin: torch.Tensor, width: int, height: int, max_iter: int = 200, tol: f
     n, _, hi, wi = lin.shape
     wo, ho = int(width), int(height)
     rx, ry = wi / wo, hi / ho
-    lab = _lab(lin.to(torch.float64)).to(dt).reshape(n, 3, hi * wi)
+    lab = _in_f64(_lab, lin, dt).reshape(n, 3, hi * wi)
 
     # kernel grid and each kernel's window of input pixels (Rk)
     kx = (torch.arange(wo, device=dev, dtype=dt) + 0.5) * rx
@@ -235,7 +243,7 @@ def kopf(lin: torch.Tensor, width: int, height: int, max_iter: int = 200, tol: f
         kopf.last_iterations = it + 1
         if it and moved < tol:  # colours settled (some kernels may keep softening: harmless)
             break
-    out = _unlab(nu.permute(0, 2, 1).reshape(n, 3, ho, wo).to(torch.float64)).to(lin.dtype)
+    out = _in_f64(_unlab, nu.permute(0, 2, 1).reshape(n, 3, ho, wo), lin.dtype)
     return out.clamp(0, 1)
 
 

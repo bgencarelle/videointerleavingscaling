@@ -115,18 +115,13 @@ def eedi3_rows(S: torch.Tensor, alpha=0.2, beta=0.25, gamma=20.0, nrad=2, mdis=2
     pc = torch.full((R, U), BIG, device=dev, dtype=dt)
     pc[:, mdis] = cost[:, 0, mdis]
     inf = torch.full((R, 1), BIG, device=dev, dtype=dt)
+    from .fuse import fused
+    step, bstep = fused(_dp_step, dev), fused(_dp_back, dev)
     for xi in range(1, w):
-        left = torch.cat([inf, pc[:, :-1]], 1) + gamma    # v = u-1
-        right = torch.cat([pc[:, 1:], inf], 1) + gamma    # v = u+1
-        stack = torch.stack([left, pc, right], -1)
-        best, arg = stack.min(-1)                          # first of equal minima = lowest v
-        best = torch.where(valid[xi].view(1, U), best + cost[:, xi], torch.full_like(best, BIG))
-        back[:, xi] = (arg - 1).to(torch.int8)
-        pc = best.clamp(max=BIG)
+        pc, back[:, xi] = step(pc, inf, cost[:, xi], valid[xi], float(gamma))
     path = torch.zeros((R, w), dtype=torch.long, device=dev)
     for xi in range(w - 2, -1, -1):  # fpath[w-1] = 0
-        nxt = path[:, xi + 1]
-        path[:, xi] = nxt + back[:, xi + 1].gather(1, (nxt + mdis).unsqueeze(1)).squeeze(1).long()
+        path[:, xi] = bstep(path[:, xi + 1], back[:, xi + 1], int(mdis))
     path = path.view(B, h, w)
 
     # interpolate along the path
@@ -149,6 +144,23 @@ def eedi3_rows(S: torch.Tensor, alpha=0.2, beta=0.25, gamma=20.0, nrad=2, mdis=2
     return out
 
 
+def _dp_step(pc, inf, cost_x, valid_x, gamma: float):
+    """One column of the path search: for each offset u, the cheapest of
+    coming from u-1, u, u+1 (first of equal minima = lowest), plus this
+    column's cost. Returns the new costs and the choice (-1, 0, 1)."""
+    left = torch.cat([inf, pc[:, :-1]], 1) + gamma    # v = u-1
+    right = torch.cat([pc[:, 1:], inf], 1) + gamma    # v = u+1
+    stack = torch.stack([left, pc, right], -1)
+    best, arg = stack.min(-1)
+    best = torch.where(valid_x.view(1, -1), best + cost_x, torch.full_like(best, BIG))
+    return best.clamp(max=BIG), (arg - 1).to(torch.int8)
+
+
+def _dp_back(nxt, back_next, mdis: int):
+    """One step back along the chosen path."""
+    return nxt + back_next.gather(1, (nxt + mdis).unsqueeze(1)).squeeze(1).long()
+
+
 def _boxsum(t: torch.Tensor, r: int) -> torch.Tensor:
     """(B,h,w+2r,U) -> (B,h,w,U): sums of 2r+1 neighbouring columns."""
     w = t.shape[2] - 2 * r
@@ -163,32 +175,38 @@ def _vcheck(new, dmap, p3, p1, n1, n3, mode, vt0, vt1, vt2):
     checked row above it)."""
     B, h, w = new.shape
     x = torch.arange(w, device=new.device).view(1, w)
+    from .fuse import fused
+    row = fused(_vcheck_row, new.device)
     rows = [new[:, k] for k in range(h)]
     for k in range(1, h - 1):
-        cur, above, below = rows[k], rows[k - 1], rows[k + 1]
-        dst1p, dst1n, dst3p, dst3n = p1[:, k], n1[:, k], p3[:, k], n3[:, k]
-        dirc = dmap[:, k]
-        dirt, dirb = dmap[:, k - 1], dmap[:, k + 1]
-        cint = 0.5625 * (dst1p + dst1n) - 0.0625 * (dst3p + dst3n)
-        g = lambda t, off: t.gather(1, (x + off).clamp(0, w - 1))
-        it = (g(above, dirc) + g(cur, -dirc)) / 2.0
-        ib = (g(cur, dirc) + g(below, -dirc)) / 2.0
-        vt = (g(above, dirc) - g(dst1p, dirc)).abs() + (g(cur, dirc) - g(dst1p, dirc)).abs()
-        vb = (g(below, -dirc) - g(dst1n, -dirc)).abs() + (g(cur, -dirc) - g(dst1n, -dirc)).abs()
-        vc = (cur - dst1p).abs() + (cur - dst1n).abs()
-        d0, d1 = (it - dst1p).abs(), (ib - dst1n).abs()
-        d2, d3 = (vt - vc).abs(), (vb - vc).abs()
-        if mode == 1:
-            m0, m1 = torch.minimum(d0, d1), torch.minimum(d2, d3)
-        elif mode == 2:
-            m0, m1 = (d0 + d1) / 2, (d2 + d3) / 2
-        else:
-            m0, m1 = torch.maximum(d0, d1), torch.maximum(d2, d3)
-        a = torch.maximum(torch.maximum(m0 / vt0, m1 / vt1), ((vt2 - dirc.abs()) / vt2).clamp(min=0)).clamp(max=1)
-        blended = (1 - a) * cur + a * cint
-        plain = (dirc == 0) | (torch.maximum(dirc * dirt, dirc * dirb) < 0) | ((dirt == dirb) & (dirt == 0))
-        rows[k] = torch.where(plain, cint, blended)
+        rows[k] = row(rows[k], rows[k - 1], rows[k + 1], p1[:, k], n1[:, k], p3[:, k], n3[:, k],
+                      dmap[:, k], dmap[:, k - 1], dmap[:, k + 1], x, int(mode), float(vt0), float(vt1), float(vt2))
     return torch.stack(rows, 1)
+
+
+def _vcheck_row(cur, above, below, dst1p, dst1n, dst3p, dst3n, dirc, dirt, dirb, x, mode: int,
+                vt0: float, vt1: float, vt2: float):
+    """The vertical check of one new row."""
+    w = cur.shape[-1]
+    cint = 0.5625 * (dst1p + dst1n) - 0.0625 * (dst3p + dst3n)
+    g = lambda t, off: t.gather(1, (x + off).clamp(0, w - 1))
+    it = (g(above, dirc) + g(cur, -dirc)) / 2.0
+    ib = (g(cur, dirc) + g(below, -dirc)) / 2.0
+    vt = (g(above, dirc) - g(dst1p, dirc)).abs() + (g(cur, dirc) - g(dst1p, dirc)).abs()
+    vb = (g(below, -dirc) - g(dst1n, -dirc)).abs() + (g(cur, -dirc) - g(dst1n, -dirc)).abs()
+    vc = (cur - dst1p).abs() + (cur - dst1n).abs()
+    d0, d1 = (it - dst1p).abs(), (ib - dst1n).abs()
+    d2, d3 = (vt - vc).abs(), (vb - vc).abs()
+    if mode == 1:
+        m0, m1 = torch.minimum(d0, d1), torch.minimum(d2, d3)
+    elif mode == 2:
+        m0, m1 = (d0 + d1) / 2, (d2 + d3) / 2
+    else:
+        m0, m1 = torch.maximum(d0, d1), torch.maximum(d2, d3)
+    a = torch.maximum(torch.maximum(m0 / vt0, m1 / vt1), ((vt2 - dirc.abs()) / vt2).clamp(min=0)).clamp(max=1)
+    blended = (1 - a) * cur + a * cint
+    plain = (dirc == 0) | (torch.maximum(dirc * dirt, dirc * dirb) < 0) | ((dirt == dirb) & (dirt == 0))
+    return torch.where(plain, cint, blended)
 
 
 def eedi3_2x(x: torch.Tensor, **kw) -> torch.Tensor:

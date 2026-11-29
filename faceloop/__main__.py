@@ -378,7 +378,8 @@ def cmd_speedtest(args):
         cap_gpu_memory(4.0)
     only = set(args.only.split(",")) if args.only else None
     devices = args.devices.split(",") if args.devices else ([args.device] if args.device else None)
-    rep = speedtest.run(devices, frames=args.frames, only=only, models=ModelManager(), budget=args.budget)
+    rep = speedtest.run(devices, frames=args.frames, only=only, models=ModelManager(), budget=args.budget,
+                        compile_too=args.compile)
     out = Path(args.out) if args.out else speedtest.default_path()
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(rep, indent=1))
@@ -427,6 +428,7 @@ def main(argv=None):
     t.add_argument("--frames", type=int, default=8)
     t.add_argument("--budget", type=float, default=3.0, help="seconds of repeats per case")
     t.add_argument("--out", default=None)
+    t.add_argument("--compile", action="store_true", help="also time the edge methods fused with torch.compile")
     args = p.parse_args(argv)
     return {"models": cmd_models, "selftest": cmd_selftest, "bench": cmd_bench, "run": cmd_run, "gui": cmd_gui,
             "update": cmd_update, "speedtest": cmd_speedtest}[args.cmd](args)

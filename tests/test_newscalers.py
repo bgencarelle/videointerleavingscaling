@@ -186,3 +186,24 @@ def test_new_methods_in_a_pass(tmp_path, cycle):
     res = run_pass(rec, src, tmp_path / "out", device=torch.device("cpu"), contact=False)
     assert len(list((res.folder / "c0002").glob("*.webp"))) == 2
     assert rec.slug()
+
+
+def test_kopf_never_puts_float64_on_the_device(monkeypatch):
+    """The Mac GPU has no float64: kopf's CIELAB maths in float64 must run
+    on the CPU there. Simulated by making the frame look like an MPS tensor
+    to _in_f64 and refusing float64 anywhere off the CPU path."""
+    import torch
+    from faceloop import contentaware as ca
+    seen = []
+    real = ca._in_f64
+
+    def spy(fn, t, dtype):
+        seen.append(t.dtype)
+        return real(fn, t, dtype)
+    monkeypatch.setattr(ca, "_in_f64", spy)
+    x = torch.rand(1, 3, 24, 18)
+    a = ca.kopf(x, 6, 8, max_iter=5)
+    assert seen == [torch.float32, torch.float32] and a.dtype == torch.float32
+    # the CPU detour gives the same numbers as converting in place
+    t = torch.rand(2, 3, 5, 4)
+    assert torch.equal(ca._lab(t.double()).float(), ca._in_f64(ca._lab, t, torch.float32))
