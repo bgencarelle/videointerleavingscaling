@@ -652,6 +652,11 @@ _TWO = {"scale2x": scale2x, "2xsai": sai2x, "super2xsai": super2xsai, "supereagl
         "superxbr": superxbr}
 
 
+# whole-frame filters made of many small steps: fused with torch.compile when
+# faceloop/fuse.py is on (the GPU runs them no faster than the CPU otherwise)
+FUSABLE = {"superxbr", "scalefx", "2xsai", "super2xsai", "supereagle"}
+
+
 def upscale(x, method, scale, center=True, check=None):
     if scale not in SCALES[method]:
         raise ValueError(f"{method} comes in x{', x'.join(map(str, SCALES[method]))}")
@@ -659,6 +664,9 @@ def upscale(x, method, scale, center=True, check=None):
         return hqx(x, scale)
     f, step = ((scale3x, 3) if method == "scale3x" else (scalefx, 3) if method == "scalefx"
                else (_TWO[method], 2))
+    if method in FUSABLE:
+        from .fuse import fused
+        f = fused(f, x.device)
     while scale > 1:
         if check:
             check()
