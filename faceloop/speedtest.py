@@ -1,0 +1,184 @@
+"""Time every scaler the way a pass runs it (apply_step, rounding included),
+on each device, at the sizes a loop actually uses. Writes a JSON report.
+
+    .venv/bin/python -m faceloop speedtest                 everything, GPU and CPU
+    .venv/bin/python -m faceloop speedtest --only edi,xbr  just some kinds
+"""
+from __future__ import annotations
+
+import json
+import platform
+import re
+import statistics
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from .colour import Transfer
+from .engine import StepContext, apply_step, pick_device
+from .kernels import KernelResizer
+from .sizes import Size
+
+SRC = Size(810, 1080)      # a typical source
+LOOP = Size(162, 216)      # a typical loop size
+
+
+def test_frames(n: int, size: Size, seed: int = 0) -> torch.Tensor:
+    """Photo-like frames: smooth shading, hard edges, fine texture and flat
+    areas, so data-dependent methods (prescreeners, pixel-art rules) take
+    their usual paths. Whole 8-bit values, like a step's input."""
+    rng = np.random.default_rng(seed)
+    h, w = size.height, size.width
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    out = []
+    for i in range(n):
+        base = 0.5 + 0.3 * np.sin(xx / (17 + 3 * i)) * np.cos(yy / (23 + i))
+        img = np.stack([base, base * 0.8 + 0.1, 1 - base * 0.7], 0)
+        for _ in range(6):   # hard-edged shapes
+            cx, cy, r = rng.uniform(0, w), rng.uniform(0, h), rng.uniform(0.05, 0.25) * w
+            m = (xx - cx) ** 2 + ((yy - cy) * 1.3) ** 2 < r * r
+            img[:, m] = rng.uniform(0, 1, (3, 1))
+        img[:, : h // 3, : w // 3] += rng.normal(0, 0.06, (3, h // 3, w // 3))   # texture
+        img[:, -h // 4:, -w // 4:] = 0.35                                        # flat
+        out.append(np.clip(img, 0, 1))
+    x = torch.from_numpy(np.stack(out)).float()
+    return torch.round(x * 255) / 255
+
+
+def cases(models=None, only: set | None = None) -> list[dict]:
+    """(kind, label, step, input size). Sizes: resizes at the lead-in
+    (source -> loop) and inside a loop (loop -> ÷3, ÷3 -> loop); upscalers
+    from the loop size, and from ÷3 for the big factors."""
+    from .edi import METHODS as EDI, SCALES as EDI_SCALES
+    from .kernels import METHODS as KM
+    from .pixelart import SCALES as XBR_SCALES
+    third = Size(LOOP.width // 3, LOOP.height // 3)
+    out = []
+
+    def add(kind, step, size, label=None):
+        if only and kind not in only:
+            return
+        out.append({"kind": kind, "step": step, "size": size,
+                    "label": label or json.dumps(step, separators=(",", ":"))})
+    for m in (*KM, "dpid", "perceptual", "kopf"):
+        add("resize", {"op": "resize", "method": m, "width": LOOP.width}, SRC, f"{m} {SRC.width}->{LOOP.width}")
+        add("resize", {"op": "resize", "method": m, "width": third.width}, LOOP, f"{m} {LOOP.width}->{third.width}")
+        if m not in ("dpid", "perceptual", "kopf"):   # those only shrink
+            add("resize", {"op": "resize", "method": m, "width": LOOP.width}, third, f"{m} {third.width}->{LOOP.width}")
+    for s in XBR_SCALES:
+        add("xbr", {"op": "xbr", "scale": s}, LOOP, f"xbr x{s} from {LOOP.width}")
+    for m in EDI:
+        for s in EDI_SCALES[m]:
+            size = LOOP if s <= 4 else third
+            add("edi", {"op": "edi", "method": m, "scale": s}, size, f"{m} x{s} from {size.width}")
+            if m == "nnedi3":
+                add("edi", {"op": "edi", "method": m, "scale": s, "quality": "best"}, size,
+                    f"{m} best x{s} from {size.width}")
+    for mode in ("422", "420", "411", "410"):
+        add("chroma", {"op": "chroma", "mode": mode}, LOOP, f"chroma {mode} at {LOOP.width}")
+    add("video", {"op": "video", "mode": "fields", "field": "alternate", "rebuild": "linear"}, LOOP,
+        f"fields linear at {LOOP.width}")
+    add("video", {"op": "video", "mode": "squash", "axis": "x", "factor": 0.75, "down": "area", "up": "bicubic"},
+        LOOP, f"squash x 0.75 at {LOOP.width}")
+    if models is not None:
+        for mid, info in sorted(models.catalog.items()):
+            if not models.is_downloaded(mid):
+                continue
+            if info.family == "irn":
+                m = re.match(r"(irn|irnplus)-x(\d)(-finetune)?$", mid)
+                if not m:
+                    continue
+                variant = "plus" if m[1] == "irnplus" else "finetune" if m[3] else "standard"
+                sc = int(m[2])
+                add("irn", {"op": "irn", "direction": "down", "scale": sc, "variant": variant}, LOOP,
+                    f"{mid} down from {LOOP.width}")
+                add("irn", {"op": "irn", "direction": "up", "scale": sc, "variant": variant},
+                    Size(max(8, LOOP.width // sc), max(8, LOOP.height // sc)), f"{mid} up to ~{LOOP.width}")
+            elif info.family == "vsr":
+                add("vsr", {"op": "vsr", "model": mid}, third, f"{mid} from {third.width}")
+            else:
+                size = LOOP if info.scale <= 2 else third
+                add("model", {"op": "model", "model": mid}, size, f"{mid} x{info.scale} from {size.width}")
+    return out
+
+
+def _sync(dev):
+    if dev.type == "mps":
+        torch.mps.synchronize()
+    elif dev.type == "cuda":
+        torch.cuda.synchronize()
+
+
+def time_case(case: dict, dev: torch.device, frames: int, ctx: StepContext,
+              budget: float = 3.0, slow: float = 30.0) -> dict:
+    """Median seconds per frame over repeated runs (after a warm-up that
+    also loads models and builds native code). A case whose warm-up takes
+    longer than `slow` is timed once."""
+    x = test_frames(frames, case["size"]).to(dev)
+    try:
+        t0 = time.perf_counter()
+        y = apply_step(x, case["step"], ctx)
+        _sync(dev)
+        warm = time.perf_counter() - t0
+        runs = []
+        if warm < slow:
+            t_end = time.perf_counter() + budget
+            while len(runs) < 3 or (time.perf_counter() < t_end and len(runs) < 20):
+                t0 = time.perf_counter()
+                y = apply_step(x, case["step"], ctx)
+                _sync(dev)
+                runs.append(time.perf_counter() - t0)
+        else:
+            runs = [warm]
+        sec = statistics.median(runs)
+        out_px = y.shape[-1] * y.shape[-2]
+        return {"ok": True, "ms_per_frame": 1000 * sec / frames, "out": [y.shape[-1], y.shape[-2]],
+                "mpx_per_s": out_px * frames / sec / 1e6, "runs": len(runs), "warmup_s": warm}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"[:300]}
+
+
+def run(devices: list[str] | None = None, frames: int = 8, only: set | None = None, models=None,
+        say=print, budget: float = 3.0) -> dict:
+    devs = [pick_device(d) for d in devices] if devices else list(
+        dict.fromkeys([pick_device(None), torch.device("cpu")]))
+    from .gui import environment
+    report = {"when": time.strftime("%Y-%m-%d %H:%M:%S"), "env": environment(), "frames": frames,
+              "source": [SRC.width, SRC.height], "loop": [LOOP.width, LOOP.height], "results": []}
+    todo = cases(models, only)
+    say(f"{len(todo)} cases x {len(devs)} device(s), {frames} frames each")
+    for dev in devs:
+        ctx = StepContext(src=SRC, transfer=Transfer(), light="linear", rounding="srgb",
+                          resizer=KernelResizer(), models=models, loop=LOOP)
+        for i, c in enumerate(todo, 1):
+            r = time_case(c, dev, frames, ctx, budget=budget)
+            r.update(kind=c["kind"], label=c["label"], step=c["step"], device=dev.type,
+                     size=[c["size"].width, c["size"].height])
+            report["results"].append(r)
+            msg = (f"{r['ms_per_frame']:9.2f} ms/frame {r['mpx_per_s']:8.2f} Mpx/s" if r["ok"]
+                   else "  FAILED " + r["error"])
+            say(f"[{dev.type} {i}/{len(todo)}] {c['label']:44s} {msg}")
+    return report
+
+
+def compare(report: dict) -> list[str]:
+    """Per case, which device is faster and by how much."""
+    by = {}
+    for r in report["results"]:
+        if r["ok"]:
+            by.setdefault(r["label"], {})[r["device"]] = r["ms_per_frame"]
+    lines = []
+    for label, d in by.items():
+        if len(d) > 1:
+            best = min(d, key=d.get)
+            other = max(d, key=d.get)
+            lines.append(f"{label:44s} {best} {d[other] / d[best]:6.1f}x faster than {other}")
+    return lines
+
+
+def default_path() -> Path:
+    from .gui import REPO
+    host = re.sub(r"[^A-Za-z0-9-]", "", platform.node().split(".")[0]) or "mac"
+    return REPO / "state" / f"speedtest-{host}-{time.strftime('%Y%m%d-%H%M')}.json"

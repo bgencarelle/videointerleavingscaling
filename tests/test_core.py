@@ -406,8 +406,23 @@ def test_auto_lead_in_runs_and_is_labelled(tmp_path):
 def test_lead_in_cannot_use_loop_width():
     with pytest.raises(RecipeError):
         _recipe(lead_in=[{"op": "resize", "method": "area", "width": "loop"}])
-    with pytest.raises(RecipeError):
-        _recipe(lead_in=[])
+
+
+def test_empty_lead_in_loops_at_the_source_size(tmp_path):
+    """No lead-in: the loop size is the source size, the frames go into the
+    first cycle as they are, and "loop" widths mean the source width."""
+    from faceloop.engine import plan_sizes
+    from faceloop.sizes import Size
+    src, _icc = _make_source(tmp_path)
+    r = _recipe(lead_in=[], cycles={"A": [{"op": "resize", "method": "area", "width": 32},
+                                          {"op": "resize", "method": "lanczos", "width": "loop"}]},
+                pattern=["A"], iterations=2, save_every=2)
+    assert r.slug().startswith("src_")
+    p = plan_sizes(r, Size(64, 48))
+    assert p["loop"] == [64, 48] if isinstance(p["loop"], list) else (p["loop"].width, p["loop"].height) == (64, 48)
+    res = run_pass(r, src, tmp_path / "out", device=torch.device("cpu"), batch_size=3)
+    files = sorted((res.folder / "c0002").glob("*.webp"))
+    assert len(files) == 8 and Image.open(files[0]).size == (64, 48)
 
 
 def test_finish_is_required_and_part_of_the_code():

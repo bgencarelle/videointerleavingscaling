@@ -3,7 +3,8 @@
 Shape of a pass
 ---------------
 lead_in   steps run once, taking the source frames down to the *loop size*
-          (the size after the lead-in).
+          (the size after the lead-in). Empty: the loop runs at the source
+          size, unchanged.
 cycles    A, B, C ... alternate in `pattern` order. The first cycle starts
           at the loop size; each cycle ends wherever its last step ends and
           the next one takes it from there (no automatic resize in between).
@@ -161,8 +162,6 @@ class Recipe:
         return ids | {irn_id(s) for _, s in self.all_steps() if s.get("op") == "irn"}
 
     def validate(self, known_models: set[str] | None = None) -> None:
-        if not self.lead_in:
-            raise RecipeError("lead_in is empty: it needs at least one step down to the loop size")
         if not self.pattern:
             raise RecipeError("pattern is empty")
         for c in self.pattern:
@@ -329,7 +328,7 @@ class Recipe:
         return any(m in gan_models for m in self.model_ids())
 
     def slug(self, gan_models: set[str] | None = None, max_len: int = 80) -> str:
-        lead = "-".join(_step_slug(s) for s in self.lead_in)
+        lead = "-".join(_step_slug(s) for s in self.lead_in) or "src"   # no lead-in: loop at the source size
         cyc = "+".join("-".join(_step_slug(s) for s in self.cycles[k]) for k in _unique(self.pattern))
         fin = "-".join(_step_slug(s) for s in self.finish)
         if self.land_on_source:
