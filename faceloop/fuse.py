@@ -28,8 +28,10 @@ _broken: set = set()
 ERRORS: dict = {}
 
 ON_BY_DEFAULT = {"_icbi_round", "_nedi_fill",
-                 "superxbr", "supereagle", "super2xsai", "sai2x", "_dpid_core"}
-# not on: xbr (doesn't compile for the Mac GPU yet), scalefx (no faster)
+                 "superxbr", "supereagle", "super2xsai", "sai2x", "_dpid_core",
+                 "_xbr_rules", "_xbr_blend"}
+# not on: scalefx (no faster). xBR is fused in two stages because fused
+# whole it needs 33 input buffers and Metal allows 31 per kernel.
 
 _env = os.environ.get("FACELOOP_COMPILE", "").strip().lower()
 # None = automatic (the list above, on the Mac GPU); True = everything; False = nothing

@@ -221,9 +221,7 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
     elif op == "xbr":
         from .pixelart import xbr
         sc = int(step["scale"])
-        from .fuse import fused
-        fx = fused(xbr, x.device)
-        x = _in_pieces(lambda p: fx(p, sc).clamp(0, 1), x, cur.width * cur.height * sc * sc, "xbr")
+        x = _in_pieces(lambda p: xbr(p, sc).clamp(0, 1), x, cur.width * cur.height * sc * sc, "xbr")
         t = _target(step, ctx.src, cur, ctx.loop)
         if t is not None:
             x = _kernel(x, t, "area", ctx)
