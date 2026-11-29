@@ -218,6 +218,29 @@ def curves_from_icc(icc: bytes | None) -> tuple[list[Curve], str | None]:
 # Transfer: applies per-channel curves to (N, 3, H, W) tensors
 # --------------------------------------------------------------------------
 
+
+BAND_ELEMS = 1 << 25   # 32M values (128 MB of floats): above this, per-pixel formulas run in bands of rows
+
+
+def banded(fn, x: torch.Tensor) -> torch.Tensor:
+    """fn (a per-pixel function) on x, a band of rows at a time into one
+    output, when x is big: the formulas make several full-size temporaries
+    each, which for a 12928x17280 frame (2.7 GB as floats) don't fit in
+    memory together. Same values either way."""
+    if x.dim() != 4 or x.numel() <= BAND_ELEMS:
+        return fn(x)
+    n, c, h, w = x.shape
+    rows = max(1, (BAND_ELEMS // 4) // max(1, n * c * w))
+    out = None
+    for a in range(0, h, rows):
+        r = fn(x[:, :, a:a + rows].contiguous())   # contiguous: the same SIMD path as whole frames
+        if out is None:
+            out = torch.empty((n, r.shape[1], h, w), dtype=r.dtype, device=r.device)
+        out[:, :, a:a + rows] = r
+        del r
+    return out
+
+
 @dataclass
 class Transfer:
     curves: list[Curve] = field(default_factory=lambda: [SRGBCurve()] * 3)
@@ -231,6 +254,9 @@ class Transfer:
         return names[0] if len(set(names)) == 1 else "/".join(names)
 
     def _apply(self, x: torch.Tensor, fn: str) -> torch.Tensor:
+        return banded(lambda t: self._apply_all(t, fn), x)
+
+    def _apply_all(self, x: torch.Tensor, fn: str) -> torch.Tensor:
         if self.same:
             return getattr(self.curves[0], fn)(x)
         return torch.cat([getattr(c, fn)(x[:, i:i + 1]) for i, c in enumerate(self.curves)], dim=1)
@@ -244,6 +270,9 @@ class Transfer:
     def encode8(self, codes: torch.Tensor) -> torch.Tensor:
         """encode(codes / 255) for whole linear 8-bit codes (floats 0..255),
         through a table made with encode() itself: the same values."""
+        return banded(self._encode8, codes)
+
+    def _encode8(self, codes: torch.Tensor) -> torch.Tensor:
         key = ("enc", str(codes.device), codes.dtype)
         cache = self.__dict__.setdefault("_lut8", {})
         lut = cache.get(key)
@@ -260,6 +289,9 @@ class Transfer:
         frame does between steps with sRGB rounding): a 256-entry table per
         channel, built with decode() itself on the same device and dtype, so
         the values are exactly the same, without the curve's arithmetic."""
+        return banded(self._decode8, x)
+
+    def _decode8(self, x: torch.Tensor) -> torch.Tensor:
         key = (str(x.device), x.dtype)
         cache = self.__dict__.setdefault("_lut8", {})
         lut = cache.get(key)
@@ -283,6 +315,5 @@ def quantize(x: torch.Tensor, mode: str, transfer: Transfer) -> torch.Tensor:
     if mode == "srgb":
         return x.clamp(0, 1).mul_(255.0).round_().div_(255.0)
     if mode == "linear":
-        codes = transfer.decode(x).clamp_(0, 1).mul_(255.0).round_()
-        return transfer.encode8(codes)
+        return banded(lambda t: transfer.encode8(transfer.decode(t).clamp_(0, 1).mul_(255.0).round_()), x)
     raise ValueError(f"unknown rounding mode {mode!r}")
