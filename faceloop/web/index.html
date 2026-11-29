@@ -332,7 +332,7 @@ const KERNEL_GROUPS = [
   ["more kernels", ["lanczos2", "lanczos4", "lanczos8", "spline16", "spline36", "spline64", "gaussian", "magic"]],
   ["round (EWA)", ["ewa_lanczos", "ewa_lanczossharp", "ewa_robidoux", "ewa_robidouxsharp"]],
   ["frequency", ["dct", "fft", "wavelet53", "wavelet97"]],
-  ["detail / content-aware", ["dpid", "perceptual", "kopf"]],
+  ["detail / content-aware", ["dpid", "perceptual"]],
 ];
 const KERNELS = KERNEL_GROUPS.flatMap(g => g[1]);
 const KERNEL_LABEL = {lanczos: "lanczos (3 lobes)", lanczos2: "lanczos 2 lobes", lanczos4: "lanczos 4 lobes",
@@ -341,16 +341,16 @@ const KERNEL_LABEL = {lanczos: "lanczos (3 lobes)", lanczos2: "lanczos 2 lobes",
   magic: "Magic Kernel Sharp", ewa_lanczos: "EWA Lanczos (jinc)", ewa_lanczossharp: "EWA Lanczos sharp",
   ewa_robidoux: "EWA Robidoux (ImageMagick)", ewa_robidouxsharp: "EWA Robidoux sharp",
   dct: "DCT (spectral)", fft: "FFT (wraps around)", wavelet53: "wavelet 5/3 (JPEG 2000)", wavelet97: "wavelet 9/7 (JPEG 2000)",
-  perceptual: "perceptual (Öztireli)", kopf: "content-adaptive (Kopf)"};
-const NO_AA = ["nearest", "area", "dpid", "perceptual", "kopf", "wavelet53", "wavelet97"];
+  perceptual: "perceptual (Öztireli)"};
+const NO_AA = ["nearest", "area", "dpid", "perceptual", "wavelet53", "wavelet97"];
 const NO_FP = m => m.startsWith("ewa_") || ["dct", "fft", "wavelet53", "wavelet97"].includes(m);
 const EDI_GROUPS = [
-  ["edge-directed", [["dcci", "DCCI"], ["nedi", "NEDI"], ["icbi", "ICBI"], ["eedi3", "EEDI3"], ["eedi2", "EEDI2"], ["nnedi3", "NNEDI3"]]],
+  ["edge-directed", [["dcci", "DCCI"], ["nedi", "NEDI"], ["icbi", "ICBI"], ["eedi2", "EEDI2"], ["nnedi3", "NNEDI3"]]],
   ["pixel art (emulators)", [["mmpx", "MMPX"], ["scale2x", "Scale2x / EPX"], ["scale3x", "Scale3x"], ["2xsai", "2xSaI"],
     ["super2xsai", "Super 2xSaI"], ["supereagle", "Super Eagle"], ["hqx", "hqx (hq2x/3x/4x)"], ["superxbr", "Super-xBR"], ["scalefx", "ScaleFX"]]],
 ];
 const EDI_SCALES = {scale3x: [3, 9], hqx: [2, 3, 4], scalefx: [3, 9]};
-const EDI_CENTRABLE = ["dcci", "nedi", "icbi", "eedi3", "eedi2", "nnedi3", "2xsai", "super2xsai", "supereagle"];
+const EDI_CENTRABLE = ["dcci", "nedi", "icbi", "eedi2", "nnedi3", "2xsai", "super2xsai", "supereagle"];
 // what each thing does: shown under each step and setting (header "Hints" hides them)
 const HINT = {
   op: {
@@ -387,13 +387,11 @@ const HINT = {
     wavelet97: "JPEG 2000's lossy 9/7 wavelet: like 5/3, smoother.",
     dpid: "DPID: shrinks while keeping small details that stand out (highlights, thin lines). λ sets how much.",
     perceptual: "Öztireli & Gross perceptual downscaling: keeps local contrast and texture the eye notices. Shrinking only.",
-    kopf: "Kopf's content-adaptive downscaling: each new pixel fits the shapes it covers; crisp, cartoon-like. Shrinking only, slow.",
   },
   edi: {
     dcci: "DCCI: fills new pixels along the stronger edge direction; smooth, clean edges.",
     nedi: "NEDI: predicts new pixels from how the image itself varies nearby; sharp edges, can speckle in noise.",
     icbi: "ICBI: refines in rounds to keep curves smooth; soft and artifact-free.",
-    eedi3: "EEDI3 (deinterlacer): follows long, thin edges very well; slower.",
     eedi2: "EEDI2 (deinterlacer): edge-directed, crisp, can make odd connections. CPU.",
     nnedi3: "NNEDI3: a small neural net from deinterlacing; very clean edges. CPU; 'best' is much slower.",
     mmpx: "MMPX: pixel-art upscaler that keeps shapes and only uses colours already there.",
@@ -507,9 +505,6 @@ function stepHTML(s, i, n) {
     if (s.method === "perceptual") f += `
       <label class="muted" title="patch size in the small image; 2 is the paper's">patch
         <select data-k="patch">${[2, 3, 4].map(k => `<option ${(s.patch || 2) === k ? "selected" : ""} value="${k}">${k}×${k}</option>`).join("")}</select></label>`;
-    else if (s.method === "kopf") f += `
-      <label class="muted" title="most refinement rounds; it usually settles before (default 200)">rounds
-        <input data-k="iterations" type="number" min="10" max="1000" step="10" style="width:70px" value="${s.iterations ?? 200}"></label>`;
     else if (s.method === "dpid") f += `
       <label class="muted" title="0 = plain box filter; higher keeps small details that stand out (default 1)">detail λ
         <input data-k="lambda" type="number" min="0" max="10" step="0.1" style="width:64px" value="${s.lambda ?? 1}"></label>`;
@@ -552,7 +547,7 @@ function stepHTML(s, i, n) {
         <option value="best" ${s.quality === "best" ? "selected" : ""}>best (rpow2 settings, ~8× slower)</option></select>` : "") + (EDI_CENTRABLE.includes(s.method) ? `
       <label class="muted" title="these put the picture a half or whole pixel up-left of where it belongs; on (default) moves it back, off lets it creep up-left every pass"><input type="checkbox" data-k="center" ${s.center === false ? "" : "checked"}> keep centred</label>` : "");
   } else if (s.op === "video") {
-    const kopt = (cur, extra) => KERNEL_GROUPS.map(([g, ks]) => `<optgroup label="${g}">` + ks.filter(k => !["perceptual", "kopf"].includes(k)).map(k => `<option value="${k}" ${cur === k ? "selected" : ""}>${KERNEL_LABEL[k] || k}</option>`).join("") + "</optgroup>").join("");
+    const kopt = (cur, extra) => KERNEL_GROUPS.map(([g, ks]) => `<optgroup label="${g}">` + ks.filter(k => k !== "perceptual").map(k => `<option value="${k}" ${cur === k ? "selected" : ""}>${KERNEL_LABEL[k] || k}</option>`).join("") + "</optgroup>").join("");
     f = `<select data-k="mode"><option value="fields" ${s.mode === "fields" ? "selected" : ""}>interlace: keep one field</option>
         <option value="squash" ${s.mode === "squash" ? "selected" : ""}>squash &amp; stretch</option></select>`;
     if (s.mode === "fields") f += `
@@ -629,8 +624,7 @@ function renderSteps(el, list, empty = "no steps") {
       if (k === "method" && s.op === "resize" && NO_FP(s.method)) delete s.fixed_point;
       if (k === "method" && s.op === "resize") {
         if (s.method !== "perceptual") delete s.patch;
-        if (s.method !== "kopf") delete s.iterations;
-        if (["perceptual", "kopf"].includes(s.method)) { delete s.antialias; delete s.fixed_point; }
+        if (s.method === "perceptual") { delete s.antialias; delete s.fixed_point; }
       }
       if (k === "method" && s.op === "edi" && !EDI_CENTRABLE.includes(s.method)) delete s.center;
       if (k === "method" && s.op === "edi" && !(EDI_SCALES[s.method] || [2, 4, 8]).includes(s.scale)) s.scale = (EDI_SCALES[s.method] || [2])[0];

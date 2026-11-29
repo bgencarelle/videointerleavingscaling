@@ -4,7 +4,6 @@ import torch
 
 from faceloop import contentaware as ca
 from faceloop import edi
-from faceloop.eedi import eedi3_rows
 from faceloop.engine import plan_sizes, run_pass
 from faceloop.kernels import KernelResizer
 from faceloop.recipe import Recipe, RecipeError
@@ -59,18 +58,6 @@ def test_perceptual_matches_the_paper():
     assert np.allclose(got, want, atol=1e-5)
 
 
-# ------------------------------------------------------------------ Kopf
-def test_kopf_keeps_flat_colour_and_shapes():
-    c = torch.full((2, 3, 16, 20), 0.4)
-    y = ca.kopf(c, 5, 4)
-    assert y.shape == (2, 3, 4, 5) and torch.allclose(y, c[..., :4, :5], atol=1e-4)
-    x = _img() ** 2.2
-    y = ca.kopf(x, 8, 6)
-    assert y.shape == (1, 3, 6, 8) and torch.isfinite(y).all()
-    box = torch.nn.functional.adaptive_avg_pool2d(x, (6, 8))
-    assert (y - box).abs().mean() < 0.15  # crisper than a box average, but the same picture
-
-
 # ------------------------------------------------------------------ 2x upscalers
 def test_mmpx_copies_input_pixels_and_keeps_flat_areas():
     x = torch.zeros(1, 3, 8, 8)
@@ -95,7 +82,7 @@ def _native_ok(method):
             pytest.skip("nnedi3 weights not available (no network)")
 
 
-@pytest.mark.parametrize("method", ["dcci", "nedi", "icbi", "eedi3", "eedi2", "nnedi3"])
+@pytest.mark.parametrize("method", ["dcci", "nedi", "icbi", "eedi2", "nnedi3"])
 def test_lattice_methods_keep_originals_and_ramps(method):
     _native_ok(method)
     x = _img()
@@ -148,12 +135,6 @@ def test_eedi2_runs_the_filter():
         eedi2_2x(torch.zeros(1, 3, 4, 4))
 
 
-def test_eedi3_rows_shape_and_flat():
-    S = torch.full((2, 6, 9), 100.0)
-    out = eedi3_rows(S)
-    assert out.shape == (2, 12, 9) and torch.allclose(out, torch.full_like(out, 100.0))
-
-
 # ------------------------------------------------------------------ in a pass
 def test_seam_methods_are_gone():
     rec = {"lead_in": [{"op": "resize", "method": "area", "width": 32}],
@@ -165,10 +146,9 @@ def test_seam_methods_are_gone():
 
 @pytest.mark.parametrize("cycle", [
     [{"op": "resize", "method": "perceptual", "width": 16}, {"op": "edi", "method": "dcci", "scale": 2}],
-    [{"op": "resize", "method": "kopf", "width": 8, "iterations": 20}, {"op": "edi", "method": "nedi", "scale": 4}],
+    [{"op": "resize", "method": "dpid", "width": 8}, {"op": "edi", "method": "nedi", "scale": 4}],
     [{"op": "edi", "method": "mmpx", "scale": 2, "width": 32}],
     [{"op": "resize", "method": "area", "width": 16}, {"op": "edi", "method": "icbi", "scale": 2, "center": False}],
-    [{"op": "resize", "method": "area", "width": 16}, {"op": "edi", "method": "eedi3", "scale": 2}],
     [{"op": "resize", "method": "area", "width": 16}, {"op": "edi", "method": "eedi2", "scale": 2}],
     [{"op": "resize", "method": "area", "width": 16}, {"op": "edi", "method": "nnedi3", "scale": 2, "quality": "best"}],
 ])
@@ -188,22 +168,14 @@ def test_new_methods_in_a_pass(tmp_path, cycle):
     assert rec.slug()
 
 
-def test_kopf_never_puts_float64_on_the_device(monkeypatch):
-    """The Mac GPU has no float64: kopf's CIELAB maths in float64 must run
-    on the CPU there. Simulated by making the frame look like an MPS tensor
-    to _in_f64 and refusing float64 anywhere off the CPU path."""
-    import torch
-    from faceloop import contentaware as ca
-    seen = []
-    real = ca._in_f64
-
-    def spy(fn, t, dtype):
-        seen.append(t.dtype)
-        return real(fn, t, dtype)
-    monkeypatch.setattr(ca, "_in_f64", spy)
-    x = torch.rand(1, 3, 24, 18)
-    a = ca.kopf(x, 6, 8, max_iter=5)
-    assert seen == [torch.float32, torch.float32] and a.dtype == torch.float32
-    # the CPU detour gives the same numbers as converting in place
-    t = torch.rand(2, 3, 5, 4)
-    assert torch.equal(ca._lab(t.double()).float(), ca._in_f64(ca._lab, t, torch.float32))
+@pytest.mark.parametrize("step", [
+    {"op": "resize", "method": "kopf", "width": 8},
+    {"op": "edi", "method": "eedi3", "scale": 2},
+    {"op": "model", "model": "swinir-classical-x4"},
+    {"op": "video", "mode": "squash", "axis": "x", "factor": 0.75, "down": "kopf", "up": "bicubic"},
+])
+def test_removed_methods_say_what_to_use_instead(step):
+    rec = {"lead_in": [{"op": "resize", "method": "area", "width": 32}], "cycles": {"A": [step]},
+           "pattern": ["A"], "iterations": 1, "save_every": 1, "finish": []}
+    with pytest.raises(RecipeError, match="was removed"):
+        Recipe.from_dict(rec)

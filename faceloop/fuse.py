@@ -7,7 +7,7 @@ size compiles (seconds to half a minute; PyTorch caches it on disk).
 
 Which functions: on the Mac GPU, the ones the speed test showed faster
 fused (ON_BY_DEFAULT; measured on an M1: ICBI 21x, Super-xBR 13-22x, DPID
-15-25x, Super Eagle 9x, Super 2xSaI 4-5x, 2xSaI 2-4x, NEDI and EEDI3 2-2.5x).
+15-25x, Super Eagle 9x, Super 2xSaI 4-5x, 2xSaI 2-4x, NEDI 2-2.5x).
 Elsewhere, and for the rest, the plain version. FACELOOP_COMPILE=1 fuses
 every fusable function on any device, FACELOOP_COMPILE=0 none.
 
@@ -27,7 +27,7 @@ _compiled: dict = {}
 _broken: set = set()
 ERRORS: dict = {}
 
-ON_BY_DEFAULT = {"_icbi_round", "_nedi_fill", "_dp_step", "_dp_back", "_vcheck_row",
+ON_BY_DEFAULT = {"_icbi_round", "_nedi_fill",
                  "superxbr", "supereagle", "super2xsai", "sai2x", "_dpid_core"}
 # not on: xbr (doesn't compile for the Mac GPU yet), scalefx (no faster)
 

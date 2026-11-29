@@ -62,10 +62,10 @@ def cases(models=None, only: set | None = None) -> list[dict]:
             return
         out.append({"kind": kind, "step": step, "size": size,
                     "label": label or json.dumps(step, separators=(",", ":"))})
-    for m in (*KM, "dpid", "perceptual", "kopf"):
+    for m in (*KM, "dpid", "perceptual"):
         add("resize", {"op": "resize", "method": m, "width": LOOP.width}, SRC, f"{m} {SRC.width}->{LOOP.width}")
         add("resize", {"op": "resize", "method": m, "width": third.width}, LOOP, f"{m} {LOOP.width}->{third.width}")
-        if m not in ("dpid", "perceptual", "kopf"):   # those only shrink
+        if m not in ("dpid", "perceptual"):   # those only shrink
             add("resize", {"op": "resize", "method": m, "width": LOOP.width}, third, f"{m} {third.width}->{LOOP.width}")
     for s in XBR_SCALES:
         add("xbr", {"op": "xbr", "scale": s}, LOOP, f"xbr x{s} from {LOOP.width}")
@@ -147,7 +147,7 @@ def fusable(case: dict) -> bool:
     if st["op"] == "xbr":
         return True
     if st["op"] == "edi":
-        return st["method"] in ({"icbi", "eedi3", "nedi"} | FUSABLE)
+        return st["method"] in ({"icbi", "nedi"} | FUSABLE)
     return st["op"] == "resize" and st.get("method") == "dpid"
 
 

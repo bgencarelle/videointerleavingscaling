@@ -88,14 +88,14 @@ def test_steps_with_their_own_size_get_a_resize_step():
     area resize; a width on such a step is refused otherwise."""
     from faceloop.recipe import Recipe, RecipeError
     old = {"lead_in": [{"op": "edi", "method": "dcci", "scale": 8, "width": 405}],
-           "cycles": {"A": [{"op": "model", "model": "swinir-classical-x4", "width": 162},
+           "cycles": {"A": [{"op": "model", "model": "realesrnet-x4", "width": 162},
                             {"op": "xbr", "scale": 2, "width": None},
                             {"op": "irn", "direction": "up", "scale": 2, "width": "loop"}]},
            "pattern": ["A"], "iterations": 1, "save_every": 1,
            "finish": [{"op": "vsr", "width": "source"}]}
     r = Recipe.from_dict(old)
     assert r.lead_in == [{"op": "edi", "method": "dcci", "scale": 8}, {"op": "resize", "method": "area", "width": 405}]
-    assert r.cycles["A"] == [{"op": "model", "model": "swinir-classical-x4"},
+    assert r.cycles["A"] == [{"op": "model", "model": "realesrnet-x4"},
                              {"op": "resize", "method": "area", "width": 162},
                              {"op": "xbr", "scale": 2},
                              {"op": "irn", "direction": "up", "scale": 2},

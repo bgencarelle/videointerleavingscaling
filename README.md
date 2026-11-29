@@ -50,7 +50,7 @@ at an 810×1080 source and a 162×216 loop size, and writes
 `state/speedtest-<mac>-<date>.json`. `--only edi,xbr` limits it to some kinds
 (`resize`, `xbr`, `edi`, `chroma`, `video`, `model`, `irn`, `vsr`).
 `--compile` times the methods that can be fused with `torch.compile` both
-plain and fused. On the Mac GPU, ICBI, EEDI3, NEDI, Super-xBR, the 2xSaI
+plain and fused. On the Mac GPU, ICBI, NEDI, Super-xBR, the 2xSaI
 family and DPID are fused automatically (2x to 25x faster); the first
 frames at each new size wait a little for compiling. `FACELOOP_COMPILE=0`
 in front of the command turns that off, `=1` fuses everything fusable.
@@ -220,7 +220,7 @@ A recipe is a JSON file with three parts:
   - `"fixed_point": true`: low-precision maths like old hardware scalers
 - `{"op": "xbr", "scale": 2}`: xBR pixel-art upscale (2, 3 or 4).
 - `{"op": "edi", "method": "hqx", "scale": 3}`: edge-directed and pixel-art
-  upscalers: `dcci`, `nedi`, `icbi`, `eedi3`, `eedi2`, `nnedi3`, `mmpx`,
+  upscalers: `dcci`, `nedi`, `icbi`, `eedi2`, `nnedi3`, `mmpx`,
   `scale2x`, `scale3x` (×3/×9), `2xsai`, `super2xsai`, `supereagle`, `hqx`
   (×2/×3/×4), `superxbr`, `scalefx` (×3/×9); ×2/×4/×8 unless noted.
 - `{"op": "vsr", "model": "basicvsr-reds4", "memory": 1}`:
@@ -285,11 +285,11 @@ The list shows every model id, its factor, and its label (`accuracy` or
 `weights/irn/`. Then run `selftest`, which checks they load and run.
 
 Content-aware and edge-directed methods (no AI): in a resize step, pick
-perceptual or content-adaptive (Kopf); the "edge / pixel ×2" step does MMPX, DCCI, NEDI, ICBI, EEDI3, EEDI2 or NNEDI3
-at ×2/×4/×8. `faceloop/eedi.py` is a port of GPL-2 code and carries that
-licence; EEDI2 and NNEDI3 are the original GPL-2 C++ filters in `faceloop/native/`,
+perceptual (or DPID); the "edge / pixel ×2" step does MMPX, DCCI, NEDI, ICBI, EEDI2 or NNEDI3
+at ×2/×4/×8. EEDI2 and NNEDI3 are the original GPL-2 C++ filters in `faceloop/native/`,
 compiled the first time you use them (needs Xcode's command line tools, which Homebrew
-already installed). See SPEC.md for what each does and how it was checked.
+already installed). See SPEC.md for what each does and how it was checked. Kopf, EEDI3 and SwinIR were
+removed as far slower than the alternatives (SPEC.md, "Removed for speed").
 
 IRN is a heavy network on the GPU. With half precision on, the first time a
 pass uses it at a frame size it also tries the Neural Engine (via Core ML,

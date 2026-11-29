@@ -39,7 +39,7 @@ def test_falls_back_when_compiling_fails(monkeypatch):
 
 
 def test_fused_edge_methods_match_the_plain_ones(monkeypatch):
-    """ICBI and EEDI3 fused give the same values; NEDI's sums can come out
+    """ICBI, Super-xBR and 2xSaI fused give the same values; NEDI's sums can come out
     in another order, so a rare value may move one 8-bit step."""
     import pytest
     try:
@@ -50,7 +50,7 @@ def test_fused_edge_methods_match_the_plain_ones(monkeypatch):
     from faceloop.speedtest import test_frames
     from faceloop.sizes import Size
     x = test_frames(1, Size(20, 16))
-    for meth, tol in (("icbi", 0), ("eedi3", 0), ("nedi", 1e-4), ("superxbr", 0), ("2xsai", 0)):
+    for meth, tol in (("icbi", 0), ("nedi", 1e-4), ("superxbr", 0), ("2xsai", 0)):
         monkeypatch.setattr(fuse, "ENABLED", False)
         a = (upscale(x, meth, 2, True) * 255).round()
         monkeypatch.setattr(fuse, "ENABLED", True)
