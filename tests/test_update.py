@@ -131,3 +131,17 @@ def test_exec_keeps_the_command_without_browser_or_new_key(monkeypatch):
     gui._exec_self()
     assert seen["exe"] == sys.executable
     assert seen["args"] == ["/v/bin/python", "-m", "faceloop", "gui", "--lan", "--no-browser"]
+
+
+def test_children_and_restarts_survive_a_closed_stdin():
+    """Started with nohup over ssh, faceloop's stdin is the dead ssh terminal
+    after logout; Pythons it starts must still start, and a restart in
+    place must not inherit it."""
+    code = ("import os, sys; os.close(0)\n"
+            "from faceloop.gui import _run, _sane_std_fds\n"
+            "r = _run([sys.executable, '-c', 'import sys; print(sys.stdin is not None)'], capture_output=True, text=True)\n"
+            "print(r.returncode, r.stdout.strip())\n"
+            "_sane_std_fds(); os.fstat(0); print('ok')\n")
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120,
+                       cwd=str(gui.REPO))
+    assert r.stdout.split() == ["0", "True", "ok"], r.stderr[-500:]
