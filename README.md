@@ -264,7 +264,15 @@ A recipe is a JSON file with three parts:
   Engine. A recipe file without it means `"fp32"`; new recipes in the GUI
   start at `"fp16"`.
   `bench ... --precision fp16` lets you compare without editing anything.
-- `light`: `"linear"` (default) or `"encoded"`.
+- `light`: `"linear"` or `"encoded"`. A recipe file without it means
+  `"linear"`; new recipes in the GUI start at `"encoded"`, which keeps the
+  colours steady over many cycles (linear light slowly brightens textured
+  areas in a loop: about 10 of 255 over 25 cycles of area ÷4 → Lanczos).
+- `colour_hold`: `true` (default) or `false`. After each AI step (model,
+  IRN, video AI) the broad colour and brightness are put back to what went
+  in; detail, edges and texture stay the model's. Without it the models
+  drift (waifu2x darkens, IRN turns pink). Only AI recipes' folder names
+  change with it; off adds `drift` to the name.
 - `output`: default `{"format": "webp", "quality": 95, "sharp_yuv": true}`;
   `"png"` also works.
 

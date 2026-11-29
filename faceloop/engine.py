@@ -24,6 +24,7 @@ from typing import Callable
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 from . import __version__
 from .colour import Transfer, curves_from_icc, quantize
@@ -53,6 +54,34 @@ def total_ram_bytes() -> int:
 
 
 # ------------------------------------------------------------- steps
+HOLD_GRID = 8   # colour hold compares the frames averaged over blocks of about 1/8 of their width
+
+
+def hold_colour(y: torch.Tensor, x: torch.Tensor, ctx) -> torch.Tensor:
+    """AI steps drift: each pass shifts the colour or brightness a little
+    (waifu2x darkens about 0.2 of 255 per pass, IRN's enlarge tints pink),
+    and a loop piles it up. This keeps the output's coarse colour (block
+    averages) equal to the input's and leaves everything finer than that
+    (detail, edges, texture, noise) as the model made it. The averages are
+    taken the way the recipe's resizes blend (linear light or the stored
+    values): measured over 25 cycles, holding them any other way fights the
+    resizes and can drift more than no hold at all.
+    y: the step's output, x: its input (encoded 0..1, any sizes)."""
+    if not ctx.colour_hold:
+        return y
+    tr = ctx.transfer
+    lin = ctx.light == "linear"
+    X, Y = (tr.decode(x), tr.decode(y)) if lin else (x, y)
+    hy, wy = Y.shape[-2:]
+    cw = max(1, min(X.shape[-1], wy) // HOLD_GRID)
+    ch = max(1, round(cw * hy / wy))
+    lo_x = ctx.resizer.resize(X, cw, ch, "area")
+    lo_y = ctx.resizer.resize(Y, cw, ch, "area")
+    corr = F.interpolate(lo_x - lo_y, size=(hy, wy), mode="bilinear", align_corners=False)
+    out = (Y + corr).clamp(0, 1)
+    return tr.encode(out) if lin else out
+
+
 @dataclass
 class StepContext:
     src: Size
@@ -63,6 +92,7 @@ class StepContext:
     models: object | None  # faceloop.models.ModelManager
     loop: Size | None = None  # size after the lead-in
     precision: str = "fp32"   # AI models: "fp32" | "fp16"
+    colour_hold: bool = True  # AI steps keep the input's coarse colour (see hold_colour)
     check: Callable[[], None] | None = None  # called before every step; may raise to stop
     cycle: int = 1            # which cycle is running (1-based; 0 in the lead-in)
     frame0: int = 0           # sequence position of the batch's first frame
@@ -214,7 +244,7 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
         if ctx.models is None:
             raise RecipeError("model step used but no models are available")
         model = ctx.models.get(step["model"], x.device, ctx.precision)
-        x = model(x).clamp(0, 1)
+        x = hold_colour(model(x).clamp(0, 1), x, ctx)
         t = _target(step, ctx.src, cur, ctx.loop)
         if t is not None:
             x = _kernel(x, t, "area", ctx)
@@ -240,15 +270,16 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
         from .recipe import VSR_DEFAULT
         net = ctx.models.get_vsr(step.get("model", VSR_DEFAULT), x.device, ctx.precision)
         names = ctx.batch_names if ctx.batch_names is not None and len(ctx.batch_names) == x.shape[0] else None
-        x = run_vsr(net, x, names, ctx.frame0, step.get("direction", "both"), int(step.get("memory", 1)),
-                    float(step.get("flow", 1.0)), step.get("order", "normal"), ctx.cycle, ctx.check).clamp(0, 1)
+        x = hold_colour(run_vsr(net, x, names, ctx.frame0, step.get("direction", "both"), int(step.get("memory", 1)),
+                                float(step.get("flow", 1.0)), step.get("order", "normal"), ctx.cycle,
+                                ctx.check).clamp(0, 1), x, ctx)
         t = _target(step, ctx.src, cur, ctx.loop)
         if t is not None:
             x = _kernel(x, t, "area", ctx)
     elif op == "irn":
         from .recipe import irn_id
         m = ctx.models.get_irn(irn_id(step), x.device, ctx.precision)
-        x = (m.down(x) if step["direction"] == "down" else m.up(x)).clamp(0, 1)
+        x = hold_colour((m.down(x) if step["direction"] == "down" else m.up(x)).clamp(0, 1), x, ctx)
         t = _target(step, ctx.src, cur, ctx.loop)
         if t is not None:
             x = _kernel(x, t, "area", ctx)
@@ -1073,7 +1104,8 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
                      for k in set(recipe.pattern) if any(recipe.cycle_at(i) == k for i in range(1, recipe.iterations + 1))}
 
     ctx = StepContext(src=src, transfer=transfer, light=recipe.light, rounding=recipe.rounding,
-                      resizer=KernelResizer(), models=models, precision=recipe.precision)
+                      resizer=KernelResizer(), models=models, precision=recipe.precision,
+                      colour_hold=recipe.colour_hold)
 
     def _stop_check():  # Stop takes effect between steps, not only between cycles
         if controls.stop_requested:
