@@ -44,6 +44,12 @@ cd ~/videointerleavingscaling && .venv/bin/python -m faceloop update
 (`--no-pull` just restarts; it prints each step and returns when faceloop is
 back up.)
 
+To start faceloop over ssh so it keeps running after you log out:
+
+```bash
+nohup .venv/bin/python -m faceloop gui --lan --no-browser < /dev/null >> state/gui-terminal.txt 2>&1 & disown
+```
+
 **Speed test:** `.venv/bin/python -m faceloop speedtest` times every scaler
 (and every downloaded model) the way a pass runs it, on the GPU and the CPU,
 at an 810×1080 source and a 162×216 loop size, and writes

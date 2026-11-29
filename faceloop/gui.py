@@ -44,6 +44,36 @@ WEB = Path(__file__).with_name("web")
 BOOT_ID = uuid.uuid4().hex[:8]   # changes at every start; the page reloads when it does
 
 
+def _run(cmd, **kw):
+    """subprocess.run with an empty stdin: a faceloop started with nohup over
+    ssh keeps the closed ssh terminal as its stdin after you log out, and a
+    Python started from it then fails ("can't initialize sys standard
+    streams: Bad file descriptor")."""
+    kw.setdefault("stdin", subprocess.DEVNULL)
+    return subprocess.run(cmd, **kw)
+
+
+def _sane_std_fds() -> None:
+    """Point stdin at /dev/null, and stdout/stderr too if they're gone, so a
+    process restarted in place (or started from this one) doesn't inherit
+    a dead ssh terminal."""
+    def point_at_null(fd, mode):
+        try:
+            nul = os.open(os.devnull, mode)   # may itself get fd when fd is closed
+            if nul != fd:
+                os.dup2(nul, fd)
+                os.close(nul)
+        except OSError:
+            pass
+    point_at_null(0, os.O_RDONLY)
+    for fd in (1, 2):
+        try:
+            os.fstat(fd)
+            os.write(fd, b"")
+        except OSError:
+            point_at_null(fd, os.O_WRONLY)
+
+
 def _exec_self() -> None:
     """Replace this process with a fresh faceloop GUI started the same way
     (same port, --lan, device), without opening a browser tab or making a
@@ -58,6 +88,7 @@ def _exec_self() -> None:
             f.flush()
         except Exception:  # noqa: BLE001
             pass
+    _sane_std_fds()
     os.execv(sys.executable, args)
 
 
@@ -200,7 +231,7 @@ def environment() -> str:
     from . import __version__
     rows = [f"faceloop {__version__}"]
     try:
-        commit = subprocess.run(["git", "-C", str(REPO), "log", "-1", "--format=%h %s"],
+        commit = _run(["git", "-C", str(REPO), "log", "-1", "--format=%h %s"],
                                 capture_output=True, text=True, timeout=5).stdout.strip()
         if commit:
             rows.append(f"git: {commit}")
@@ -210,7 +241,7 @@ def environment() -> str:
     rows.append(f"system: {'macOS ' + mac if mac else platform.platform()}, {platform.machine()}, "
                 f"Python {sys.version.split()[0]}")
     try:
-        chip = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True,
+        chip = _run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True,
                               text=True, timeout=5).stdout.strip()
         if chip:
             rows.append(f"chip: {chip}, {os.cpu_count()} cores")
@@ -505,7 +536,7 @@ class App:
             changed: list[str] = []
             if git:
                 def run(*cmd):
-                    return subprocess.run(["git", "-C", str(REPO), *cmd], capture_output=True, text=True, timeout=120)
+                    return _run(["git", "-C", str(REPO), *cmd], capture_output=True, text=True, timeout=120)
                 old = run("rev-parse", "HEAD").stdout.strip()
                 r = run("pull", "--ff-only")
                 if r.returncode:
@@ -522,12 +553,12 @@ class App:
                                    "this folder isn't a git checkout; restarting without updating")
             if "requirements.txt" in changed:
                 self._restart_step("updating", "requirements changed; installing...")
-                r = subprocess.run([__import__("sys").executable, "-m", "pip", "install", "-q", "-r",
+                r = _run([__import__("sys").executable, "-m", "pip", "install", "-q", "-r",
                                     str(REPO / "requirements.txt")], capture_output=True, text=True, timeout=1800)
                 if r.returncode:
                     raise RuntimeError("installing the requirements failed, so nothing was restarted:\n"
                                        + (r.stderr or r.stdout).strip()[-3000:])
-            r = subprocess.run([__import__("sys").executable, "-c", "import faceloop.gui, faceloop.engine, faceloop.recipe"],
+            r = _run([__import__("sys").executable, "-c", "import faceloop.gui, faceloop.engine, faceloop.recipe"],
                                cwd=str(REPO), capture_output=True, text=True, timeout=300)
             if r.returncode:
                 raise RuntimeError("the new code doesn't start, so this one keeps running "
@@ -669,7 +700,7 @@ class App:
         if platform.system() != "Darwin":
             raise ValueError("the folder picker needs macOS; type the path instead")
         prompt = (body or {}).get("prompt", "Choose a folder").replace('"', "")
-        r = subprocess.run(["osascript", "-e", f'POSIX path of (choose folder with prompt "{prompt}")'],
+        r = _run(["osascript", "-e", f'POSIX path of (choose folder with prompt "{prompt}")'],
                            capture_output=True, text=True)
         if r.returncode != 0:
             return {"path": None}
@@ -869,7 +900,7 @@ class App:
             raise ValueError("not in an output folder")
         if platform.system() != "Darwin":
             raise ValueError(f"Show in Finder needs macOS; it's here: {p}")
-        subprocess.run(["open", "-R", str(p)], check=False)
+        _run(["open", "-R", str(p)], check=False)
         return {"ok": True}
 
     # ---------------------------------------------------------- viewing
