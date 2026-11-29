@@ -368,6 +368,28 @@ def cmd_update(args):
     return 1
 
 
+def cmd_speedtest(args):
+    import json
+    from . import speedtest
+    from .engine import pick_device
+    from .models import ModelManager
+    from .throttle import cap_gpu_memory
+    if pick_device(None).type == "mps":
+        cap_gpu_memory(4.0)
+    only = set(args.only.split(",")) if args.only else None
+    devices = args.devices.split(",") if args.devices else ([args.device] if args.device else None)
+    rep = speedtest.run(devices, frames=args.frames, only=only, models=ModelManager(), budget=args.budget)
+    out = Path(args.out) if args.out else speedtest.default_path()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(rep, indent=1))
+    lines = speedtest.compare(rep)
+    if lines:
+        print("\nfaster device per case:")
+        print("\n".join("  " + x for x in lines))
+    print(f"\nreport: {out}")
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="faceloop")
     p.add_argument("--device", default=None, help="mps / cpu (default: best available)")
@@ -399,9 +421,15 @@ def main(argv=None):
     u.add_argument("--port", type=int, default=8765)
     u.add_argument("--no-pull", action="store_true", help="just restart")
     u.add_argument("--timeout", type=float, default=3600, help="seconds to wait (a running pass finishes its step first)")
+    t = sub.add_parser("speedtest", help="time every scaler on each device; writes a JSON report to state/")
+    t.add_argument("--only", default=None, help="comma list of kinds: resize,xbr,edi,chroma,video,model,irn,vsr")
+    t.add_argument("--devices", default=None, help="comma list, e.g. mps,cpu (default: both)")
+    t.add_argument("--frames", type=int, default=8)
+    t.add_argument("--budget", type=float, default=3.0, help="seconds of repeats per case")
+    t.add_argument("--out", default=None)
     args = p.parse_args(argv)
     return {"models": cmd_models, "selftest": cmd_selftest, "bench": cmd_bench, "run": cmd_run, "gui": cmd_gui,
-            "update": cmd_update}[args.cmd](args)
+            "update": cmd_update, "speedtest": cmd_speedtest}[args.cmd](args)
 
 
 if __name__ == "__main__":

@@ -44,6 +44,12 @@ cd ~/videointerleavingscaling && .venv/bin/python -m faceloop update
 (`--no-pull` just restarts; it prints each step and returns when faceloop is
 back up.)
 
+**Speed test:** `.venv/bin/python -m faceloop speedtest` times every scaler
+(and every downloaded model) the way a pass runs it, on the GPU and the CPU,
+at an 810×1080 source and a 162×216 loop size, and writes
+`state/speedtest-<mac>-<date>.json`. `--only edi,xbr` limits it to some kinds
+(`resize`, `xbr`, `edi`, `chroma`, `video`, `model`, `irn`, `vsr`).
+
 - Anyone with the link can run and delete passes: use it on a network you
   trust (it's plain http, not encrypted).
 - From another device, type folder paths: Choose… and Finder would open
@@ -241,6 +247,8 @@ A recipe is a JSON file with three parts:
 - There's no automatic resize between cycles. If no cycle has a step with a
   fixed size, so the frames would keep growing, the first cycle
   automatically starts with the lead-in; Build shows it as a dashed row.
+- `lead_in` may be empty (`[]`, or "no lead-in" in Build): the loop then runs
+  at the source size, and `"loop"` widths mean the source width.
 - `finish`: a list of steps run on a copy at each save (e.g. one bicubic
   resize). Area lands them exactly on the source size; `[]` means just area.
 - `land_on_source`: `true` (default) or `false`: save at whatever size the

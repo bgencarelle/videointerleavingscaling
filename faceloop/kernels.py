@@ -488,18 +488,22 @@ def _ewa(self, x: torch.Tensor, width: int, height: int, method: str, antialias:
     plan = self._cache.get(key)
     if plan is None:
         iy, ix, wgt = ewa_plan(h, w, height, width, method, antialias)
-        plan = (iy.to(x.device), ix.to(x.device), wgt.to(x.device, x.dtype))
+        live = [a for a in range(iy.shape[1]) if bool((wgt[:, :, a] != 0).any())]   # on the CPU, once
+        plan = (iy.to(x.device), ix.to(x.device), wgt.to(x.device, x.dtype), live)
         self._cache[key] = plan
-    iy, ix, wgt = plan
+    iy, ix, wgt, live = plan
     out = torch.zeros((n, c, height, width), dtype=x.dtype, device=x.device)
-    for a in range(iy.shape[1]):
+    # one tap row at a time, all its column taps at once (no per-tap launches
+    # or GPU syncs); in slices of frames so the gathered copy stays small
+    per = max(1, int(self.EWA_BYTES // max(1, c * height * width * ix.shape[1] * x.element_size())))
+    for a in live:
         rows = x[:, :, iy[:, a]]                             # (n, c, height, w)
-        for b in range(ix.shape[1]):
-            wab = wgt[:, :, a, b]
-            if not bool((wab != 0).any()):
-                continue
-            out += rows[..., ix[:, b]] * wab
+        wa = wgt[:, :, a, :]                                 # (height, width, kx)
+        for i in range(0, n, per):
+            g = rows[i:i + per][..., ix]                     # (k, c, height, width, kx)
+            out[i:i + per] += torch.einsum("nchwk,hwk->nchw", g, wa)
     return out
 
 
 KernelResizer._ewa = _ewa
+KernelResizer.EWA_BYTES = 256 * 1024 ** 2
