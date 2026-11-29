@@ -830,9 +830,12 @@ def _sim(steps: list[dict], cur: Size, src: Size, loop: Size | None, biggest: in
 def plan_sizes(recipe: Recipe, src: Size, models=None) -> dict:
     """Every step's output size, for showing in the GUI before a run.
 
-    Returns {"loop", "lead_in", "cycles", "cycle_starts", "finish", "stable"}.
-    Cycles are shown from where they start once the pattern has settled (the
-    first cycle of a run starts from the loop size instead). A row is
+    Returns {"loop", "lead_in", "cycles", "cycle_starts", "cycle_later", "finish", "stable"}.
+    Cycles are shown from their first run in the pattern, which depends only
+    on the steps before it, so a size picked in a cycle can't move the base
+    its own menu is measured from. Where later runs of a cycle start
+    somewhere else (a cycle that doesn't end at the size it started from),
+    "cycle_later" has that start. A row is
     {"width", "height", "from", "raw", "scale", "error", "note"}."""
     from .sizes import aspect_error
     scale_of = _scale_lookup(models)
@@ -860,11 +863,20 @@ def plan_sizes(recipe: Recipe, src: Size, models=None) -> dict:
     sim = simulate_pattern(recipe, src, models, cycles=eff)
     loop = sim["loop"]
     lead, _ = run(recipe.lead_in, src, None, None, "")
+    first: dict = {}          # where each cycle starts the first time it runs
+    cur = loop
+    for k in recipe.pattern:
+        if k not in recipe.cycles:
+            continue
+        first.setdefault(k, cur)
+        for st in eff[k]:
+            cur, _, _ = step_size(st, cur, src, loop, scale_of)
+    later = {k: v for k, v in sim["starts"].items() if k in first and v != first[k]}
     cycles, cycle_auto = {}, {}
     for k in dict.fromkeys(recipe.pattern):
         if k not in recipe.cycles:
             continue
-        rows, _ = run(eff[k], sim["starts"].get(k, loop), loop, None, "")
+        rows, _ = run(eff[k], first[k], loop, None, "")
         n_auto = len(recipe.lead_in) if k in auto else 0
         for r in rows[:n_auto]:
             r["note"] = "lead-in, added automatically so the sizes don't keep growing"
@@ -877,7 +889,8 @@ def plan_sizes(recipe: Recipe, src: Size, models=None) -> dict:
                 r["choices"] = width_choices(r, src)
     return {"loop": loop, "lead_in": lead, "cycles": cycles, "cycle_auto": cycle_auto, "finish": fin,
             "saved": [saved.width, saved.height],
-            "cycle_starts": {k: [v.width, v.height] for k, v in sim["starts"].items()},
+            "cycle_starts": {k: [v.width, v.height] for k, v in first.items()},
+            "cycle_later": {k: [v.width, v.height] for k, v in later.items()},
             "auto": sorted(auto), "stable": sim["stable"], "too_big": sim["too_big"]}
 
 

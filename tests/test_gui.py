@@ -87,7 +87,8 @@ def test_page_and_preview(server):
     assert [(r["width"], r["height"]) for r in a] == [(12, 16), (24, 32), (24, 32)]   # xbr x2, then its area resize
     b = p["sizes"]["cycles"]["B"]
     assert [(r["width"], r["height"]) for r in b] == [(24, 32), (8, 11)]  # no landing between cycles
-    assert p["sizes"]["cycle_starts"] == {"A": [8, 11], "B": [24, 32]}  # A starts where B ended
+    assert p["sizes"]["cycle_starts"] == {"A": [24, 32], "B": [24, 32]}  # first runs: A from the loop size
+    assert p["sizes"]["cycle_later"] == {"A": [8, 11]}                     # later runs start where B ended
     assert b[1]["error"] > 0  # 8 wide can't keep 3:4 exactly
     bad = call("/api/preview", {"recipe": {**RECIPE, "pattern": ["C"]}, "source": str(src)})
     assert not bad["ok"] and "C" in bad["errors"][0]

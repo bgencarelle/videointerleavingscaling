@@ -108,3 +108,28 @@ def test_powers_of_two_always_offered():
     ch = width_choices({"from": [405, 540], "raw": None}, src)
     divs = {c["k"]: c for c in ch if c["op"] == "/" and c.get("rounded")}
     assert divs[2]["width"] == 203 and divs[4]["width"] == 101
+
+
+def test_picking_a_division_does_not_move_its_own_base():
+    """A cycle that doesn't end where it started (here: shrink, then xBR x4,
+    with no lead-in). Its sizes and menus are for its first run, from the
+    loop size, so choosing "÷4" gives ÷4 of the loop size and choosing it
+    doesn't change what ÷4 means; later runs' start is reported apart."""
+    from faceloop.engine import plan_sizes
+    from faceloop.recipe import Recipe
+    src = Size(810, 1080)
+
+    def plan(w):
+        r = Recipe.from_dict({"lead_in": [], "cycles": {"A": [{"op": "resize", "method": "spline64", "width": w},
+                                                              {"op": "xbr", "scale": 4}]},
+                              "pattern": ["A"], "iterations": 25, "save_every": 1, "finish": []})
+        return plan_sizes(r, src)
+    p = plan(405)
+    assert p["cycle_starts"]["A"] == [810, 1080]
+    quarter = next(c for c in p["cycles"]["A"][0]["choices"] if c["op"] == "/" and c["k"] == 4)
+    assert quarter["width"] == 203                       # ÷4 of 810, rounded
+    p2 = plan(quarter["width"])
+    assert p2["cycle_starts"]["A"] == [810, 1080]        # the base didn't move
+    again = next(c for c in p2["cycles"]["A"][0]["choices"] if c["op"] == "/" and c["k"] == 4)
+    assert again["width"] == quarter["width"]
+    assert p2["cycle_later"]["A"] == [812, 1084]         # later runs start where x4 left off
