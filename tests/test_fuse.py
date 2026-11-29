@@ -13,7 +13,9 @@ def test_automatic_only_on_the_mac_gpu_for_the_measured_ones(monkeypatch):
     mps, cpu = torch.device("mps"), torch.device("cpu")
     assert fuse.wanted(_icbi_round, mps) and fuse.wanted(superxbr, mps)
     assert not fuse.wanted(_icbi_round, cpu) and not fuse.wanted(superxbr, None)
+    from faceloop.pixelart import _xbr_blend, _xbr_rules
     assert not fuse.wanted(scalefx, mps) and not fuse.wanted(xbr, mps)
+    assert fuse.wanted(_xbr_rules, mps) and fuse.wanted(_xbr_blend, mps)
     f = lambda t: t + 1   # noqa: E731
     assert fuse.fused(f, cpu) is f
     monkeypatch.setattr(fuse, "ENABLED", False)

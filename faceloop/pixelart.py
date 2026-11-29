@@ -73,23 +73,14 @@ def _swz(t, order):
     return t[:, idx]
 
 
-@torch.no_grad()
-def xbr(x: torch.Tensor, scale: int) -> torch.Tensor:
-    """x: (N, 3, H, W) in 0..1 -> (N, 3, H*scale, W*scale).
-
-    The shader compares 4-direction stacks of neighbours; every one of those
-    colour distances is between two pixels a fixed offset apart, and only 8
-    offsets occur. So each offset's distance map is computed once over the
-    whole frame and sliced (100 pixel-pair distances become 8 maps), and
-    the neighbour stacks are never built."""
-    if scale not in SCALES:
-        raise ValueError(f"xBR scale must be one of {SCALES}")
-    n, c, h, w = x.shape
-    R = 4                                           # padding: pixels reach +-2, offsets +-4
-    p = F.pad(x, (R, R, R, R), mode="replicate")
-    Yw = torch.tensor(_Y, dtype=x.dtype, device=x.device).view(1, 3, 1, 1)
+def _xbr_rules(p, Yw, h: int, w: int):
+    """xBR's edge rules from the padded frame p (N,3,h+8,w+8): per pixel and
+    direction (N,4,h,w) whether and how to blend. One stage of xbr(), kept
+    apart from the blending so a fused Mac GPU kernel stays under Metal's
+    31-buffer limit."""
+    x = p
+    R = 4
     H8, W8 = h + 2 * R, w + 2 * R
-
     def at(dy, dx):
         return p[..., R + dy:R + dy + h, R + dx:R + dx + w]
 
@@ -102,7 +93,6 @@ def xbr(x: torch.Tensor, scale: int) -> torch.Tensor:
           "g": "G I C A", "hh": "H F B D", "i": "I C A G", "i4": "I4 C1 A0 G5", "i5": "I5 C4 A1 G0",
           "h5": "H5 F4 B1 D0", "f4": "F4 B1 D0 H5"}
     ST = {k: [OFF[t] for t in v.split()] for k, v in ST.items()}
-    E, Fp, B, D, H = at(0, 0), at(0, 1), at(-1, 0), at(0, -1), at(1, 0)
 
     maps: dict = {}
 
@@ -168,16 +158,18 @@ def xbr(x: torch.Tensor, scale: int) -> torch.Tensor:
     edr_u = (d_fg >= LV2_CF * d_hc).to(x.dtype) * irlv2u * edr * ((1.0 - _swz(edri, "wxyz")) * eq("e", "g"))
 
     px = (dist4("e", "hh") >= dist4("e", "f")).to(x.dtype)  # (N,4,H,W)
-    maps.clear()
-    del q, qc
+    return edri, edr, edr_l, edr_u, px
 
-    aa = 2.0 / scale
+
+def _xbr_blend(E, Fp, B, D, H, edri, edr, edr_l, edr_u, px, K, fp, Yw, aa: float):
+    """One output sub-pixel (position fp = [fy, fx] inside the source pixel)
+    of xbr(). K holds the shader's line constants (see _K)."""
+    x = E
+    Ao, Bo, Co, Ci, Ax, Bx, Cx, Ay, By, Cy, dL, dU = (K[i].view(1, 4, 1, 1) for i in range(12))
     delta = aa
-    deltaL = _vec((0.5, 1.0, 0.5, 1.0), x) * aa
-    deltaU = _vec((1.0, 0.5, 1.0, 0.5), x) * aa
-    Ao, Bo, Co, Ci = (_vec(v, x) for v in (_Ao, _Bo, _Co, _Ci))
-    Ax, Bx, Cx = (_vec(v, x) for v in (_Ax, _Bx, _Cx))
-    Ay, By, Cy = (_vec(v, x) for v in (_Ay, _By, _Cy))
+    deltaL = dL * aa
+    deltaU = dU * aa
+    fpy, fpx = fp[0], fp[1]
 
     def dist(a, bb):  # (N,3,H,W) -> (N,1,H,W)
         return ((a - bb).abs() * Yw).sum(1, keepdim=True)
@@ -185,33 +177,62 @@ def xbr(x: torch.Tensor, scale: int) -> torch.Tensor:
     def mix(a, bb, t):
         return a + (bb - a) * t
 
+    fx = Ao * fpy + Bo * fpx
+    fx_l = Ax * fpy + Bx * fpx
+    fx_u = Ay * fpy + By * fpx
+    fx45i = (0.5 + (fx - Co - Ci) / delta).clamp(0, 1) * edri
+    fx45 = (0.5 + (fx - Co) / delta).clamp(0, 1) * edr
+    fx30 = (0.5 + (fx_l - Cx) / deltaL).clamp(0, 1) * edr_l
+    fx60 = (0.5 + (fx_u - Cy) / deltaU).clamp(0, 1) * edr_u
+    mx = torch.maximum(torch.maximum(fx30, fx60), torch.maximum(fx45, fx45i))
+
+    def pick(k):
+        return mx[:, k:k + 1], px[:, k:k + 1]
+
+    m0, p0 = pick(0)
+    m1, p1 = pick(1)
+    m2, p2 = pick(2)
+    m3, p3 = pick(3)
+    r1 = mix(E, mix(H, Fp, p0), m0)
+    r2 = mix(E, mix(B, D, p2), m2)
+    res1a = mix(r1, r2, (dist(E, r2) >= dist(E, r1)).to(x.dtype))
+    r1 = mix(E, mix(Fp, B, p1), m1)
+    r2 = mix(E, mix(D, H, p3), m3)
+    res1b = mix(r1, r2, (dist(E, r2) >= dist(E, r1)).to(x.dtype))
+    return mix(res1a, res1b, (dist(E, res1b) >= dist(E, res1a)).to(x.dtype))
+
+
+_K = (_Ao, _Bo, _Co, _Ci, _Ax, _Bx, _Cx, _Ay, _By, _Cy, (0.5, 1.0, 0.5, 1.0), (1.0, 0.5, 1.0, 0.5))
+
+
+@torch.no_grad()
+def xbr(x: torch.Tensor, scale: int) -> torch.Tensor:
+    """x: (N, 3, H, W) in 0..1 -> (N, 3, H*scale, W*scale).
+
+    The shader compares 4-direction stacks of neighbours; every one of those
+    colour distances is between two pixels a fixed offset apart, and only 8
+    offsets occur. So each offset's distance map is computed once over the
+    whole frame and sliced (100 pixel-pair distances become 8 maps), and
+    the neighbour stacks are never built."""
+    if scale not in SCALES:
+        raise ValueError(f"xBR scale must be one of {SCALES}")
+    n, c, h, w = x.shape
+    R = 4                                           # padding: pixels reach +-2, offsets +-4
+    p = F.pad(x, (R, R, R, R), mode="replicate")
+    Yw = torch.tensor(_Y, dtype=x.dtype, device=x.device).view(1, 3, 1, 1)
+
+    from .fuse import fused
+    rules, blend = fused(_xbr_rules, x.device), fused(_xbr_blend, x.device)
+    edri, edr, edr_l, edr_u, px = rules(p, Yw, h, w)
+
+    def at(dy, dx):
+        return p[..., R + dy:R + dy + h, R + dx:R + dx + w]
+    E, Fp, B, D, H = at(0, 0), at(0, 1), at(-1, 0), at(0, -1), at(1, 0)
+    K = torch.tensor(_K, dtype=x.dtype, device=x.device)
+    aa = 2.0 / scale
     out = torch.empty(n, c, h * scale, w * scale, dtype=x.dtype, device=x.device)
     for v in range(scale):
-        fpy = (v + 0.5) / scale
         for u in range(scale):
-            fpx = (u + 0.5) / scale
-            fx = Ao * fpy + Bo * fpx
-            fx_l = Ax * fpy + Bx * fpx
-            fx_u = Ay * fpy + By * fpx
-            fx45i = (0.5 + (fx - Co - Ci) / delta).clamp(0, 1) * edri
-            fx45 = (0.5 + (fx - Co) / delta).clamp(0, 1) * edr
-            fx30 = (0.5 + (fx_l - Cx) / deltaL).clamp(0, 1) * edr_l
-            fx60 = (0.5 + (fx_u - Cy) / deltaU).clamp(0, 1) * edr_u
-            mx = torch.maximum(torch.maximum(fx30, fx60), torch.maximum(fx45, fx45i))
-
-            def pick(k):
-                return mx[:, k:k + 1], px[:, k:k + 1]
-
-            m0, p0 = pick(0)
-            m1, p1 = pick(1)
-            m2, p2 = pick(2)
-            m3, p3 = pick(3)
-            r1 = mix(E, mix(H, Fp, p0), m0)
-            r2 = mix(E, mix(B, D, p2), m2)
-            res1a = mix(r1, r2, (dist(E, r2) >= dist(E, r1)).to(x.dtype))
-            r1 = mix(E, mix(Fp, B, p1), m1)
-            r2 = mix(E, mix(D, H, p3), m3)
-            res1b = mix(r1, r2, (dist(E, r2) >= dist(E, r1)).to(x.dtype))
-            res = mix(res1a, res1b, (dist(E, res1b) >= dist(E, res1a)).to(x.dtype))
-            out[..., v::scale, u::scale] = res
+            fp = torch.tensor(((v + 0.5) / scale, (u + 0.5) / scale), dtype=x.dtype, device=x.device)
+            out[..., v::scale, u::scale] = blend(E, Fp, B, D, H, edri, edr, edr_l, edr_u, px, K, fp, Yw, aa)
     return out

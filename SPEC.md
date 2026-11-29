@@ -47,9 +47,11 @@ contact sheets, GUI.
   defines the loop size). Only widths that keep the aspect exactly avoid
   rounding: for 810x1080 (3:4) that means multiples of 3.
 - **Fusing:** `faceloop/fuse.py` runs ICBI's refinement round, NEDI's fill, Super-xBR, the 2xSaI
-  family and DPID's per-pixel part through `torch.compile` on the Mac GPU
-  (measured on an M1: 2x to 25x faster). xBR (doesn't compile for the Mac
-  GPU yet) and ScaleFX (no faster) stay plain, as does everything on the
+  family, DPID's per-pixel part and xBR through `torch.compile` on the Mac
+  GPU (measured on an M1: 2x to 25x faster). xBR is fused in two stages
+  (edge rules, then one blend per output sub-pixel): fused whole it needs
+  33 input buffers, and Metal allows 31 per kernel. ScaleFX (no faster)
+  stays plain, as does everything on the
   CPU. `FACELOOP_COMPILE=1` fuses every fusable function on any device, `=0`
   none. The first call at each frame size waits for compiling. Most give
   the same values; NEDI's and DPID's sums can come out in another order (a
