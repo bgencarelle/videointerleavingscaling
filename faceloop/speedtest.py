@@ -153,8 +153,9 @@ def fusable(case: dict) -> bool:
 
 def run(devices: list[str] | None = None, frames: int = 8, only: set | None = None, models=None,
         say=None, budget: float = 3.0, compile_too: bool = False) -> dict:
-    """compile_too: also time the fusable kinds with faceloop.fuse on
-    (labelled device "+fused"); the first, compiling call isn't timed."""
+    """compile_too: time the fusable cases twice, plain and with every
+    fusable function fused (device "+fused"); the first, compiling call
+    isn't timed. Without it the cases run as passes would (automatic)."""
     devs = [pick_device(d) for d in devices] if devices else list(
         dict.fromkeys([pick_device(None), torch.device("cpu")]))
     from .gui import environment
@@ -164,7 +165,7 @@ def run(devices: list[str] | None = None, frames: int = 8, only: set | None = No
     from . import fuse
     say = say or (lambda m: print(m, flush=True))   # each line at once, also into a log file
     say(f"{len(todo)} cases x {len(devs)} device(s), {frames} frames each")
-    runs = [(d, False) for d in devs] + ([(d, True) for d in devs] if compile_too else [])
+    runs = ([(d, False) for d in devs] + [(d, True) for d in devs]) if compile_too else [(d, None) for d in devs]
     was = fuse.ENABLED
     try:
         for dev, fz in runs:
@@ -184,7 +185,7 @@ def run(devices: list[str] | None = None, frames: int = 8, only: set | None = No
     finally:
         fuse.set_enabled(was)
     if compile_too:
-        report["fuse_failed"] = sorted(f.__name__ for f in fuse._broken)
+        report["fuse_failed"] = dict(fuse.ERRORS)
     return report
 
 

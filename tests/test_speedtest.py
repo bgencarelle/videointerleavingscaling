@@ -31,4 +31,4 @@ def test_compile_comparison_labels_fused_runs(monkeypatch):
     assert {r["kind"] for r in fz} == {"edi", "xbr", "resize"}
     assert {r["step"].get("method") for r in fz if r["kind"] == "resize"} == {"dpid"}
     assert not any(r["step"].get("method") in ("mmpx", "scale2x", "hqx", "nnedi3", "dcci") for r in fz)
-    assert True in seen and False in seen and fuse.ENABLED is False
+    assert True in seen and False in seen and fuse.ENABLED is None
