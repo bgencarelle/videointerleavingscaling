@@ -5,9 +5,21 @@ import torch
 from faceloop import fuse
 
 
-def test_off_by_default_returns_the_function():
+def test_automatic_only_on_the_mac_gpu_for_the_measured_ones(monkeypatch):
+    monkeypatch.setattr(fuse, "ENABLED", None)
+    from faceloop.edi import _icbi_round
+    from faceloop.retro import scalefx, superxbr
+    from faceloop.pixelart import xbr
+    mps, cpu = torch.device("mps"), torch.device("cpu")
+    assert fuse.wanted(_icbi_round, mps) and fuse.wanted(superxbr, mps)
+    assert not fuse.wanted(_icbi_round, cpu) and not fuse.wanted(superxbr, None)
+    assert not fuse.wanted(scalefx, mps) and not fuse.wanted(xbr, mps)
     f = lambda t: t + 1   # noqa: E731
-    assert fuse.fused(f) is f or not fuse.ENABLED
+    assert fuse.fused(f, cpu) is f
+    monkeypatch.setattr(fuse, "ENABLED", False)
+    assert not fuse.wanted(_icbi_round, mps)
+    monkeypatch.setattr(fuse, "ENABLED", True)
+    assert fuse.wanted(scalefx, cpu)
 
 
 def test_falls_back_when_compiling_fails(monkeypatch):
@@ -21,8 +33,9 @@ def test_falls_back_when_compiling_fails(monkeypatch):
     monkeypatch.setattr(fuse, "ENABLED", True)
     run = fuse.fused(g)
     assert torch.equal(run(torch.ones(2)), torch.full((2,), 2.0))
-    assert g in fuse._broken and fuse.fused(g) is g
+    assert g in fuse._broken and fuse.fused(g) is g and "no compiler" in fuse.ERRORS["g"]
     fuse._broken.discard(g)
+    fuse.ERRORS.pop("g", None)
 
 
 def test_fused_edge_methods_match_the_plain_ones(monkeypatch):

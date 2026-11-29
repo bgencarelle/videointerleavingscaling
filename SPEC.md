@@ -46,13 +46,16 @@ contact sheets, GUI.
   `"source"`, or `"loop"` (`"loop"` isn't allowed in the lead-in, which
   defines the loop size). Only widths that keep the aspect exactly avoid
   rounding: for 810x1080 (3:4) that means multiples of 3.
-- **Fusing (optional):** `faceloop/fuse.py` can run ICBI's refinement round,
-  EEDI3's path-search and vertical-check steps, NEDI's fill, xBR, Super-xBR,
-  ScaleFX, the 2xSaI family and DPID's per-pixel part through
-  `torch.compile` (`FACELOOP_COMPILE=1`; off by default). Most give the
-  same values; NEDI's and DPID's sums can come out in another order (a rare
-  value one 8-bit step off). A function that fails to compile falls back
-  to the plain version, noted once in the log.
+- **Fusing:** `faceloop/fuse.py` runs ICBI's refinement round, EEDI3's
+  path-search and vertical-check steps, NEDI's fill, Super-xBR, the 2xSaI
+  family and DPID's per-pixel part through `torch.compile` on the Mac GPU
+  (measured on an M1: 2x to 25x faster). xBR (doesn't compile for the Mac
+  GPU yet) and ScaleFX (no faster) stay plain, as does everything on the
+  CPU. `FACELOOP_COMPILE=1` fuses every fusable function on any device, `=0`
+  none. The first call at each frame size waits for compiling. Most give
+  the same values; NEDI's and DPID's sums can come out in another order (a
+  rare value one 8-bit step off). A function that fails to compile falls
+  back to the plain version, noted once in the log.
 - **No lead-in:** an empty lead-in is allowed; the loop size is then the
   source size (slug `src_...`).
 - **Steps with their own size:** model, xBR, edi, vsr and IRN steps run at
