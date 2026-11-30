@@ -24,6 +24,10 @@ Step kinds
 {"op": "resize", "method": "lanczos", "width": 320}
     plain kernel; optional "antialias": false, "fixed_point": true,
     "phase_bits": 4, "coef_bits": 6
+    optional "gradual": {"by": "px", "amount": 10, "round": true}: get there
+    in small steps with the same filter (each step 10 px narrower or wider;
+    by "pct": that percent of the width each time; by "steps": that many
+    resizes), rounding to 8 bits after each one unless round is false
 {"op": "resize", "method": "dpid", "width": 54, "lambda": 1.0}
     detail-preserving downscaling (Weber et al. 2016); lambda 0 = box filter
 {"op": "model", "model": "<model id>", "width": 160}
@@ -38,6 +42,18 @@ Step kinds
 {"op": "chroma", "mode": "420", "matrix": "601"}
     colour resolution reduced like a video codec (422, 420, 411, 410=YUV9),
     colour back with nearest; size unchanged, so no width
+{"op": "compress", "format": "jpeg", "quality": 30, "subsampling": "420"}
+    save in memory in a lossy format and read back (see compress.py): jpeg,
+    gif (colours, dither), rgb16 (depth), or an old video codec (each frame
+    a keyframe; quality where the codec has one). Block grids shift a few
+    pixels each cycle; the size doesn't change, so no width
+{"op": "rotate", "angle": 90}
+    turn the frames (90, 180 or 270 degrees, counter-clockwise; lossless).
+    The steps after it work on the turned picture, so anything with a
+    direction (fields, squash, pixel-art rules, codec colour, AI) acts the
+    other way. A width after a quarter turn is the turned frame's width.
+    The lead-in, each cycle and the finish start the way the source stands
+    and are turned back at their end if their turns don't add up to 0
 
 `width` is pixels, or "source" (source width), or "loop" (the loop size;
 not allowed in the lead-in, which defines it). The GUI offers only widths
@@ -88,6 +104,26 @@ REMOVED = {"kopf": "Kopf was removed (thousands of times slower than the rest); 
 
 
 
+def turn_whole_pass(d: dict) -> dict:
+    """Recipes from when turning was a setting for the whole pass ("rotate")
+    get a turn step at the start of each part instead (each part turns the
+    frames back at its end by itself)."""
+    a = int(d.get("rotate", 0) or 0) % 360
+    d = {k: v for k, v in d.items() if k != "rotate"}
+    if not a:
+        return d
+    turn = {"op": "rotate", "angle": a}
+
+    def add(steps):
+        return [dict(turn)] + list(steps) if steps else steps
+    for k in ("lead_in", "finish"):
+        if k in d:
+            d[k] = add(d[k])
+    if "cycles" in d:
+        d["cycles"] = {k: add(v) for k, v in d["cycles"].items()}
+    return d
+
+
 class RecipeError(ValueError):
     pass
 
@@ -108,8 +144,6 @@ class Recipe:
     name: str = ""                  # optional label, shown in the slug
     land_on_source: bool = True     # finish ends with an area resize to the source size
     colour_hold: bool = True        # AI steps keep the input's coarse colour (no drift across cycles)
-    rotate: int = 0                 # turn the frames this many degrees (counter-clockwise) for the
-                                    # whole pass and back when saving: same recipe, decay in another direction
 
     # ------------------------------------------------------------------ io
     @classmethod
@@ -118,11 +152,12 @@ class Recipe:
         etc. step with a "width") are converted: that step, then an area
         resize to that width (what the landing was)."""
         d = {**d, **{k: use_twins(split_landing(d[k])) for k in ("lead_in", "finish") if k in d}}
+        d = turn_whole_pass(d)
         if "cycles" in d:
             d["cycles"] = {k: use_twins(split_landing(v)) for k, v in d["cycles"].items()}
         known = {"lead_in", "cycles", "pattern", "iterations", "save_every", "finish",
                  "rounding", "light", "precision", "output", "name", "land_on_source",
-                 "colour_hold", "rotate"}
+                 "colour_hold"}
         extra = set(d) - known - {"version", "code", "slug", "engine", "source"}
         if extra:
             raise RecipeError(f"unknown recipe keys: {sorted(extra)}")
@@ -144,7 +179,6 @@ class Recipe:
             name=d.get("name", ""),
             land_on_source=bool(d.get("land_on_source", True)),
             colour_hold=bool(d.get("colour_hold", True)),
-            rotate=int(d.get("rotate", 0)) % 360,
         )
         r.validate()
         return r
@@ -166,7 +200,6 @@ class Recipe:
             "finish": copy.deepcopy(self.finish),
             "land_on_source": self.land_on_source,
             "colour_hold": self.colour_hold,
-            "rotate": self.rotate,
             "rounding": self.rounding,
             "light": self.light,
             "precision": self.precision,
@@ -220,8 +253,6 @@ class Recipe:
         if fmt not in ("webp", "png"):
             raise RecipeError("output format must be 'webp' or 'png'")
         from .kernels import METHODS
-        if self.rotate not in (0, 90, 180, 270):
-            raise RecipeError("rotate must be 0, 90, 180 or 270")
         for where, s in self.all_steps():
             for key in ("method", "model", "down"):
                 if s.get(key) in REMOVED:
@@ -253,6 +284,22 @@ class Recipe:
                         raise RecipeError(f"{where}: DPID lambda must be a number from 0 to 10")
                 if w is None:
                     raise RecipeError(f"{where}: resize needs a width")
+                g = s.get("gradual")
+                if g is not None:
+                    from .sizes import GRADUAL_BY
+                    a = g.get("amount") if isinstance(g, dict) else None
+                    if not isinstance(g, dict) or g.get("by") not in GRADUAL_BY or set(g) - {"by", "amount", "round"}:
+                        raise RecipeError(f"{where}: gradual needs by (px, pct or steps) and an amount")
+                    if not isinstance(a, (int, float)) or isinstance(a, bool):
+                        raise RecipeError(f"{where}: gradual amount must be a number")
+                    if g["by"] == "px" and not (isinstance(a, int) and a >= 1):
+                        raise RecipeError(f"{where}: gradual px steps must be a whole number of pixels, 1 or more")
+                    if g["by"] == "pct" and not 0.5 <= a <= 50:
+                        raise RecipeError(f"{where}: gradual percent steps must be 0.5 to 50")
+                    if g["by"] == "steps" and not (isinstance(a, int) and 2 <= a <= 1000):
+                        raise RecipeError(f"{where}: gradual steps must be a whole number from 2 to 1000")
+                    if not isinstance(g.get("round", True), bool):
+                        raise RecipeError(f"{where}: gradual round is true or false")
             elif op == "model":
                 m = s.get("model")
                 if not m:
@@ -321,6 +368,14 @@ class Recipe:
                         raise RecipeError(f"{where}: unknown stretch method {s.get('up')!r}")
                 else:
                     raise RecipeError(f"{where}: video mode must be fields or squash")
+            elif op == "compress":
+                from .compress import validate as compress_validate
+                compress_validate(s, where)
+            elif op == "rotate":
+                if s.get("angle") not in (90, 180, 270):
+                    raise RecipeError(f"{where}: a turn is 90, 180 or 270 degrees")
+                if w is not None:
+                    raise RecipeError(f"{where}: a turn keeps the picture, so it takes no width")
             elif op == "chroma":
                 from .chroma import MATRICES, MODES
                 if s.get("mode", "420") not in MODES:
@@ -351,7 +406,6 @@ class Recipe:
             **({"precision": self.precision} if self.precision != "fp32" and self.model_ids() else {}),
             # only matters with AI steps; recipes without any keep their old codes
             **({"colour_hold": self.colour_hold} if self.uses_ai() else {}),
-            **({"rotate": self.rotate} if self.rotate else {}),
         }
 
     def uses_ai(self) -> bool:
@@ -384,8 +438,6 @@ class Recipe:
             flags.append("h16")
         if not self.colour_hold and self.uses_ai():
             flags.append("drift")
-        if self.rotate:
-            flags.append(f"rot{self.rotate}")
         prefix = _clean(self.name) + "_" if self.name else ""
         tail = ("_" + "_".join(flags)) if flags else ""
         fixed = len(prefix) + len(lead) + len(fin) + len(tail) + 2
@@ -439,6 +491,10 @@ def _step_slug(s: dict) -> str:
             m += "NA"
         if s.get("fixed_point"):
             m += "FP"
+        if s.get("gradual"):
+            g = s["gradual"]
+            m += "inc" + f"{g['amount']:g}".replace(".", "p") + {"px": "px", "pct": "pc", "steps": "st"}[g["by"]]
+            m += "" if g.get("round", True) else "f"
         return f"{m}{ws}"
     if s.get("op") == "model":
         return f"{model_short(s['model'])}@{ws}" if ws else model_short(s["model"])
@@ -470,6 +526,11 @@ def _step_slug(s: dict) -> str:
         d, u = s.get("down", "area"), s.get("up", "bicubic")
         return (f"sq{s.get('axis', 'x')}{round(s['factor'] * 100)}"
                 f"{KERNEL_SHORT.get(d, d)}{KERNEL_SHORT.get(u, u)}")
+    if s.get("op") == "rotate":
+        return f"t{s['angle']}"
+    if s.get("op") == "compress":
+        from .compress import slug as compress_slug
+        return compress_slug(s)
     if s.get("op") == "chroma":
         mx = "" if s.get("matrix", "601") == "601" else s["matrix"]
         return f"c{s.get('mode', '420')}{mx}"

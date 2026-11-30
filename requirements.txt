@@ -4,4 +4,5 @@ spandrel>=0.4.1
 safetensors
 numpy>=1.26
 pillow>=10.4
+av>=12              # old video codecs for the compression step
 coremltools>=9.0; sys_platform == "darwin"  # IRN on the Neural Engine

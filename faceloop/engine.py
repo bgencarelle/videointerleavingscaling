@@ -31,7 +31,7 @@ from .colour import Transfer, curves_from_icc, quantize
 from .imageio import list_frames, load_frame, probe, save_frame, webp_backend
 from .kernels import KernelResizer
 from .recipe import Recipe, RecipeError
-from .sizes import Size, size_for
+from .sizes import Size, gradual_sizes, gradual_text, size_for
 from .throttle import THROTTLE
 
 
@@ -99,6 +99,11 @@ class StepContext:
     cycle: int = 1            # which cycle is running (1-based; 0 in the lead-in)
     frame0: int = 0           # sequence position of the batch's first frame
     batch_names: list | None = None   # the batch's file names, set only while a cycle runs on it
+    turn: int = 0             # degrees the frames are turned by rotate steps in the running part
+
+
+def _swap(s: Size | None) -> Size | None:
+    return Size(s.height, s.width) if s is not None else None
 
 
 def _target(step: dict, src: Size, cur: Size, loop: Size | None = None) -> Size | None:
@@ -229,6 +234,12 @@ def _free_gpu(device):
 def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
     cur = Size(x.shape[-1], x.shape[-2])
     op = step["op"]
+    if op == "rotate":   # lossless; sizes after it are for the turned frame
+        a = int(step["angle"]) % 360
+        ctx.turn = (ctx.turn + a) % 360
+        return torch.rot90(x, a // 90, dims=(-2, -1)).contiguous()
+    # turned a quarter: "source", "loop" and widths are the turned frame's
+    src, loop = (ctx.src, ctx.loop) if ctx.turn % 180 == 0 else (_swap(ctx.src), _swap(ctx.loop))
     if op == "resize":
         if step["method"] == "dpid":
             kw = {"lam": step.get("lambda", 1.0)}
@@ -238,23 +249,31 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
             kw = {k: step[k] for k in ("antialias", "fixed_point", "phase_bits", "coef_bits", "sigma") if k in step}
             # a step's input is always whole 8-bit values when rounding in sRGB
             kw["_whole8"] = ctx.rounding == "srgb"
-        t = _target(step, ctx.src, cur, ctx.loop)
-        big = max(cur.width * cur.height, t.width * t.height if t is not None else 0)
+        t = _target(step, src, cur, loop)
         kind = step["method"] if step["method"] in WORK_COPIES else "resize"
-        x = _in_pieces(lambda p: _kernel(p, t, step["method"], ctx, **kw), x, big, kind)
+        g = step.get("gradual")
+        sizes = gradual_sizes(cur, t, g["by"], g["amount"]) if g else [t]
+        each = not g or g.get("round", True)   # round to 8 bits after every in-between resize
+        for k, sz in enumerate(sizes):
+            kk = kw if k == 0 or each else {**kw, "_whole8": False}
+            big = max(cur.width * cur.height, sz.width * sz.height)
+            x = _in_pieces(lambda p, sz=sz, kk=kk: _kernel(p, sz, step["method"], ctx, **kk), x, big, kind)
+            cur = sz
+            if each and k < len(sizes) - 1:
+                x = quantize(x, ctx.rounding, ctx.transfer)
     elif op == "model":
         if ctx.models is None:
             raise RecipeError("model step used but no models are available")
         model = ctx.models.get(step["model"], x.device, ctx.precision)
         x = hold_colour(model(x).clamp_(0, 1), x, ctx)   # in place: finish frames can be huge
-        t = _target(step, ctx.src, cur, ctx.loop)
+        t = _target(step, src, cur, loop)
         if t is not None:
             x = _kernel(x, t, "area", ctx)
     elif op == "xbr":
         from .pixelart import xbr
         sc = int(step["scale"])
         x = _in_pieces(lambda p: xbr(p, sc).clamp(0, 1), x, cur.width * cur.height * sc * sc, "xbr")
-        t = _target(step, ctx.src, cur, ctx.loop)
+        t = _target(step, src, cur, loop)
         if t is not None:
             x = _kernel(x, t, "area", ctx)
     elif op == "edi":
@@ -264,7 +283,7 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
         ekw = {"quality": step["quality"]} if meth == "nnedi3" and "quality" in step else {}
         x = _edi_pieces(lambda p: upscale(p, meth, sc, center, check=ctx.check, **ekw).clamp(0, 1), x, sc,
                         "edi_" + meth)
-        t = _target(step, ctx.src, cur, ctx.loop)
+        t = _target(step, src, cur, loop)
         if t is not None:
             x = _kernel(x, t, "area", ctx)
     elif op == "vsr":
@@ -275,14 +294,14 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
         x = hold_colour(run_vsr(net, x, names, ctx.frame0, step.get("direction", "both"), int(step.get("memory", 1)),
                                 float(step.get("flow", 1.0)), step.get("order", "normal"), ctx.cycle,
                                 ctx.check).clamp(0, 1), x, ctx)
-        t = _target(step, ctx.src, cur, ctx.loop)
+        t = _target(step, src, cur, loop)
         if t is not None:
             x = _kernel(x, t, "area", ctx)
     elif op == "irn":
         from .recipe import irn_id
         m = ctx.models.get_irn(irn_id(step), x.device, ctx.precision)
         x = hold_colour((m.down(x) if step["direction"] == "down" else m.up(x)).clamp(0, 1), x, ctx)
-        t = _target(step, ctx.src, cur, ctx.loop)
+        t = _target(step, src, cur, loop)
         if t is not None:
             x = _kernel(x, t, "area", ctx)
     elif op == "video":
@@ -295,6 +314,9 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
             x = _in_pieces(lambda p: squash(p, rs, step.get("axis", "x"), float(step["factor"]),
                                             step.get("down", "area"), step.get("up", "bicubic")),
                            x, cur.width * cur.height, "resize")
+    elif op == "compress":
+        from .compress import compress
+        x = compress(x, step, ctx.cycle)
     elif op == "chroma":
         from .chroma import subsample
         x = _in_pieces(lambda p: subsample(p, step.get("mode", "420"), step.get("matrix", "601")),
@@ -306,13 +328,20 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
 
 def run_steps(x: torch.Tensor, steps: list[dict], ctx: StepContext, land: Size | None,
               capture: Callable[[int, torch.Tensor], None] | None = None) -> torch.Tensor:
-    """Run steps; then area-land on `land` if the last step didn't end there."""
-    for i, step in enumerate(steps):
-        if ctx.check is not None:
-            ctx.check()
-        x = apply_step(x, step, ctx)
-        if capture:
-            capture(i, x)
+    """Run steps; then area-land on `land` if the last step didn't end there.
+    Frames turned by rotate steps are turned back at the end (before landing)."""
+    ctx.turn = 0
+    try:
+        for i, step in enumerate(steps):
+            if ctx.check is not None:
+                ctx.check()
+            x = apply_step(x, step, ctx)
+            if capture:
+                capture(i, x)
+        if ctx.turn:
+            x = torch.rot90(x, -(ctx.turn // 90), dims=(-2, -1)).contiguous()
+    finally:
+        ctx.turn = 0
     if land is not None and (x.shape[-1], x.shape[-2]) != (land.width, land.height):
         x = quantize(_kernel(x, land, "area", ctx), ctx.rounding, ctx.transfer)
         if capture:
@@ -751,8 +780,12 @@ def _scale_lookup(models):
     return scale_of
 
 
-def step_size(st: dict, cur: Size, src: Size, loop: Size | None, scale_of) -> tuple[Size, list | None, bool]:
-    """(size after the step, raw model/xBR output size or None, scale known?)"""
+def step_size(st: dict, cur: Size, src: Size, loop: Size | None, scale_of,
+              turned: bool = False) -> tuple[Size, list | None, bool]:
+    """(size after the step, raw model/xBR output size or None, scale known?)
+    turned: the frames are a quarter turn away from how the source stands."""
+    if turned:
+        src, loop = _swap(src), _swap(loop)
     w = st.get("width")
     tgt = src if w == "source" else (loop if w == "loop" else (size_for(int(w), src) if isinstance(w, int) else None))
     op = st.get("op")
@@ -767,9 +800,25 @@ def step_size(st: dict, cur: Size, src: Size, loop: Size | None, scale_of) -> tu
             return (tgt or cur), None, False
         raw = [cur.width * k, cur.height * k]
         return (tgt or Size(*raw)), raw, True
-    if op in ("chroma", "video"):
+    if op in ("chroma", "video", "compress"):
         return cur, None, True
+    if op == "rotate":
+        return (cur if int(st["angle"]) % 180 == 0 else _swap(cur)), None, True
     return (tgt or cur), None, True
+
+
+def walk_steps(steps: list[dict], cur: Size, src: Size, loop: Size | None, scale_of) -> tuple[list, Size]:
+    """Follow the size through steps, and which way the frames face.
+    Returns ([(step, size before, size after, raw, scale known, turned after)],
+    end size): the end is after the automatic turn back (see run_steps)."""
+    rows, turned = [], False
+    for st in steps:
+        before = cur
+        cur, raw, ok = step_size(st, cur, src, loop, scale_of, turned)
+        if st.get("op") == "rotate" and int(st["angle"]) % 180:
+            turned = not turned
+        rows.append((st, before, cur, raw, ok, turned))
+    return rows, (_swap(cur) if turned else cur)
 
 
 MAX_GROWTH = 16  # a pattern may not make frames bigger than 16x the source's pixels
@@ -786,10 +835,10 @@ def simulate_pattern(recipe: Recipe, src: Size, models=None, rounds: int = 3, cy
     known = True
     cur = src
     biggest = src.width * src.height
-    for st in recipe.lead_in:
-        cur, raw, ok = step_size(st, cur, src, None, scale_of)
+    rows, cur = walk_steps(recipe.lead_in, cur, src, None, scale_of)
+    for _, _, after, raw, ok, _ in rows:
         known &= ok
-        biggest = max(biggest, cur.width * cur.height, raw[0] * raw[1] if raw else 0)
+        biggest = max(biggest, after.width * after.height, raw[0] * raw[1] if raw else 0)
     loop = cur
     ends, starts = [], {}
     cyc_big = loop.width * loop.height  # biggest size inside the cycles only
@@ -797,10 +846,10 @@ def simulate_pattern(recipe: Recipe, src: Size, models=None, rounds: int = 3, cy
         for k in recipe.pattern:
             if r == rounds - 1 and k not in starts:
                 starts[k] = cur
-            for st in cycles[k]:
-                cur, raw, ok = step_size(st, cur, src, loop, scale_of)
+            rows, cur = walk_steps(cycles[k], cur, src, loop, scale_of)
+            for _, _, after, raw, ok, _ in rows:
                 known &= ok
-                cyc_big = max(cyc_big, cur.width * cur.height, raw[0] * raw[1] if raw else 0)
+                cyc_big = max(cyc_big, after.width * after.height, raw[0] * raw[1] if raw else 0)
         ends.append(cur)
     lead_big = biggest
     biggest = max(biggest, cyc_big)
@@ -842,12 +891,6 @@ def check_pattern(recipe: Recipe, src: Size, models=None) -> tuple[dict, set]:
     return cycles, auto
 
 
-def work_size(recipe: Recipe, src: Size) -> Size:
-    """The frame size a pass works at: the source's, turned if the recipe
-    rotates the frames a quarter turn."""
-    return Size(src.height, src.width) if recipe.rotate in (90, 270) else src
-
-
 def describe_plan(recipe: Recipe, src: Size, models=None, cycles: dict | None = None,
                   auto: set | None = None) -> list[str]:
     """What a pass will do, step by step with sizes, for the log: the
@@ -861,15 +904,21 @@ def describe_plan(recipe: Recipe, src: Size, models=None, cycles: dict | None = 
 
     def walk(steps, cur, loop):
         parts = []
-        for st in steps:
+        rows, end = walk_steps(steps, cur, src, loop, scale_of)
+        for st, before, after, _, _, turned in rows:
             name = step_label(st).split("->")[0]
             if st.get("op") == "resize":
                 name = f"resize {name}"
+                if st.get("gradual"):
+                    g = st["gradual"]
+                    n = len(gradual_sizes(before, after, g["by"], g["amount"]))
+                    name += f" in {n} resizes" + ("" if g.get("round", True) else " (rounded once)")
             elif st.get("op") == "model" and scale_of(st):
                 name = f"{name} x{scale_of(st)}"
-            cur, _, _ = step_size(st, cur, src, loop, scale_of)
-            parts.append(f"{name} -> {cur.width}x{cur.height}")
-        return parts, cur
+            parts.append(f"{name} -> {after.width}x{after.height}")
+        if sum(int(st.get("angle", 0)) for st in steps if st.get("op") == "rotate") % 360:
+            parts.append(f"turned back -> {end.width}x{end.height}")
+        return parts, end
 
     lines = []
     lead, loop = walk(recipe.lead_in, src, None)
@@ -895,8 +944,6 @@ def describe_plan(recipe: Recipe, src: Size, models=None, cycles: dict | None = 
         sets.append("AI colour hold " + ("on" if recipe.colour_hold else "off"))
     if recipe.model_ids():
         sets.append("AI " + ("half precision" if recipe.precision == "fp16" else "full precision"))
-    if recipe.rotate:
-        sets.append(f"frames turned {recipe.rotate} degrees for the pass and back when saved")
     lines.append("  settings: " + ", ".join(sets))
     return lines
 
@@ -925,20 +972,23 @@ def finish_biggest(recipe: Recipe, src: Size, models=None, sim: dict | None = No
     sim = sim or simulate_pattern(recipe, src, models, cycles=cycles)
     starts = [sim["end"]]
     for k, cur in sim["starts"].items():   # where each cycle ends: a save can follow any of them
-        for st in cycles.get(k, []):
-            cur, _, _ = step_size(st, cur, src, sim["loop"], scale_of)
-        starts.append(cur)
+        starts.append(walk_steps(cycles.get(k, []), cur, src, sim["loop"], scale_of)[1])
     best = (0, 0)
     for cur in starts:
-        for st in recipe.finish:
-            cur, _, _ = step_size(st, cur, src, sim["loop"], scale_of)
-            if cur.width * cur.height > best[0] * best[1]:
-                best = (cur.width, cur.height)
+        for _, _, after, _, _, _ in walk_steps(recipe.finish, cur, src, sim["loop"], scale_of)[0]:
+            if after.width * after.height > best[0] * best[1]:
+                best = (after.width, after.height)
     return best
 
 
 def _sim(steps: list[dict], cur: Size, src: Size, loop: Size | None, biggest: int) -> tuple[Size, int]:
+    turned, src0, loop0 = False, src, loop
     for s in steps:
+        if s.get("op") == "rotate":
+            if int(s["angle"]) % 180:
+                turned, cur = not turned, _swap(cur)
+                src, loop = (_swap(src0), _swap(loop0)) if turned else (src0, loop0)
+            continue
         w = s.get("width")
         if w == "source":
             tgt = src
@@ -957,7 +1007,7 @@ def _sim(steps: list[dict], cur: Size, src: Size, loop: Size | None, biggest: in
         elif tgt is not None:
             cur = tgt
         biggest = max(biggest, cur.width * cur.height)
-    return cur, biggest
+    return (_swap(cur) if turned else cur), biggest
 
 
 def plan_sizes(recipe: Recipe, src: Size, models=None) -> dict:
@@ -975,15 +1025,16 @@ def plan_sizes(recipe: Recipe, src: Size, models=None) -> dict:
 
     def run(steps, cur, loop, land, land_label):
         rows = []
-        for st in steps:
-            before = cur
-            cur, raw, ok = step_size(st, cur, src, loop, scale_of)
-            rows.append({"width": cur.width, "height": cur.height, "from": [before.width, before.height],
+        walked, cur = walk_steps(steps, cur, src, loop, scale_of)
+        for st, before, after, raw, ok, turned in walked:
+            rows.append({"width": after.width, "height": after.height, "from": [before.width, before.height],
                          "raw": raw, "scale": (int(st["scale"]) if st.get("op") == "irn"
                                                else scale_of(st) if st.get("op") in ("model", "xbr", "edi", "vsr")
                                                else None),
-                         "dir": st.get("direction"),
-                         "error": round(aspect_error(cur, src), 3),
+                         "dir": st.get("direction"), "turned": turned,
+                         "increments": (len(gradual_sizes(before, after, st["gradual"]["by"], st["gradual"]["amount"]))
+                                        if st.get("op") == "resize" and st.get("gradual") else None),
+                         "error": round(aspect_error(after, _swap(src) if turned else src), 3),
                          "note": "" if ok else "scale unknown until loaded"})
         if land is not None and cur != land:
             rows.append({"width": land.width, "height": land.height, "from": [cur.width, cur.height],
@@ -1002,8 +1053,7 @@ def plan_sizes(recipe: Recipe, src: Size, models=None) -> dict:
         if k not in recipe.cycles:
             continue
         first.setdefault(k, cur)
-        for st in eff[k]:
-            cur, _, _ = step_size(st, cur, src, loop, scale_of)
+        cur = walk_steps(eff[k], cur, src, loop, scale_of)[1]
     later = {k: v for k, v in sim["starts"].items() if k in first and v != first[k]}
     cycles, cycle_auto = {}, {}
     for k in dict.fromkeys(recipe.pattern):
@@ -1019,7 +1069,7 @@ def plan_sizes(recipe: Recipe, src: Size, models=None) -> dict:
     for rows in [lead, fin, *cycles.values()]:
         for r in rows:
             if r["note"] != "area lands on the source size":
-                r["choices"] = width_choices(r, src)
+                r["choices"] = width_choices(r, _swap(src) if r.get("turned") else src)
     return {"loop": loop, "lead_in": lead, "cycles": cycles, "cycle_auto": cycle_auto, "finish": fin,
             "saved": [saved.width, saved.height],
             "cycle_starts": {k: [v.width, v.height] for k, v in first.items()},
@@ -1144,6 +1194,10 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
     gan = models.gan_ids() if models is not None else set()
     known = models.known_ids() if models is not None else None
     recipe.validate(known)
+    from .compress import check as compress_check
+    for _, st in recipe.all_steps():
+        if st.get("op") == "compress":
+            compress_check(st["format"])
 
     frames = list_frames(source)
     if not frames:
@@ -1151,8 +1205,7 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
     if frame_limit:
         frames = frames[:frame_limit]
     w0, h0, icc = probe(frames[0])
-    src = work_size(recipe, Size(w0, h0))   # the frames as the pass sees them (turned, if rotate)
-    turns = recipe.rotate // 90
+    src = Size(w0, h0)
     curves, warn = curves_from_icc(icc)
     transfer = Transfer(curves)
 
@@ -1316,8 +1369,6 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
             for p, a in zip(frames[i:i + step], arrs):
                 if a.shape[:2] != (h0, w0):
                     raise RecipeError(f"{p.name} is {a.shape[1]}x{a.shape[0]}, expected {w0}x{h0}")
-            if turns:
-                arrs = [np.ascontiguousarray(np.rot90(a, turns)) for a in arrs]
             t1 = time.time()
             x = lead_in_chunked(arrs, recipe, ctx, chunk, device, lock)
             _sync(x.device)
@@ -1410,8 +1461,6 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
                         t1 = time.time()
                         u8 = finish_chunked(x[c:c + chunk], recipe, ctx, chunk, lock)
                         tm["finish"] += time.time() - t1
-                        if turns:   # back the way the source frames stand
-                            u8 = np.ascontiguousarray(np.rot90(u8, -turns, axes=(1, 2)))
                         saved_size = Size(u8.shape[2], u8.shape[1])
                         cf = []
                         for p, img in zip(frames[i + c:i + c + u8.shape[0]], u8):
@@ -1534,6 +1583,8 @@ def _describe_step(s: dict) -> str:
             extra.append("no-AA")
         if s.get("fixed_point"):
             extra.append("fixed-point")
+        if s.get("gradual"):
+            extra.append(gradual_text(s["gradual"]))
         return f"{s['method']}{'(' + ','.join(extra) + ')' if extra else ''}->{w}"
     if s["op"] == "model":
         return f"{s['model']}->{w if w else 'native'}"
@@ -1543,6 +1594,11 @@ def _describe_step(s: dict) -> str:
         return f"{s['method']} x{s['scale']}->{w if w else 'native'}"
     if s["op"] == "chroma":
         return f"chroma {s.get('mode', '420')} ({s.get('matrix', '601')})"
+    if s["op"] == "rotate":
+        return f"turn {s['angle']}"
+    if s["op"] == "compress":
+        from .compress import describe
+        return describe(s)
     if s["op"] == "vsr":
         mem = s.get("memory", 1)
         how = ("each frame alone" if mem == 1 else

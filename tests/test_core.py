@@ -530,16 +530,17 @@ def test_dpid_step_in_a_pass(tmp_path):
 
 
 @pytest.mark.parametrize("rot", [90, 180, 270])
-def test_rotate_turns_the_pass_and_back(tmp_path, rot):
-    """rotate: the pass runs on turned frames and saves them turned back, at
-    the source's size and orientation, in a folder of its own."""
+def test_turn_step_runs_turned_and_saves_upright(tmp_path, rot):
+    """A turn step: the steps after it work on the turned frames, the part
+    turns them back at its end, and saves come out the source's size and way up."""
     src, _icc = _make_source(tmp_path)
     base = dict(lead_in=[{"op": "resize", "method": "area", "width": 24}],
                 cycles={"A": [{"op": "xbr", "scale": 2}, {"op": "resize", "method": "area", "width": "loop"}]},
                 pattern=["A"], iterations=2, save_every=2)
+    turned_c = {"A": [{"op": "rotate", "angle": rot}] + base["cycles"]["A"]}
     plain = run_pass(_recipe(**base), src, tmp_path / "a", device=torch.device("cpu"))
-    turned = run_pass(_recipe(**base, rotate=rot), src, tmp_path / "b", device=torch.device("cpu"))
-    assert turned.folder.name != plain.folder.name and f"rot{rot}" in turned.folder.name
+    turned = run_pass(_recipe(**{**base, "cycles": turned_c}), src, tmp_path / "b", device=torch.device("cpu"))
+    assert turned.folder.name != plain.folder.name and f"t{rot}" in turned.folder.name
     fa = sorted((plain.folder / "c0002").glob("*.webp"))
     fb = sorted((turned.folder / "c0002").glob("*.webp"))
     assert len(fa) == len(fb) and Image.open(fb[0]).size == Image.open(fa[0]).size
@@ -547,3 +548,93 @@ def test_rotate_turns_the_pass_and_back(tmp_path, rot):
         a = np.asarray(Image.open(fa[0]).convert("RGB"), np.float32)
         b = np.asarray(Image.open(fb[0]).convert("RGB"), np.float32)
         assert np.abs(a - b).mean() < 2.0
+
+
+def test_turn_step_sizes_follow_the_turned_frame():
+    """After a quarter turn a width is the turned frame's, "loop" is the loop
+    turned; the part ends turned back, and the plan says so."""
+    from faceloop.engine import StepContext, apply_step, describe_plan, plan_sizes, run_steps
+    from faceloop.colour import Transfer
+    from faceloop.kernels import KernelResizer
+    src = Size(48, 32)
+    r = _recipe(lead_in=[{"op": "resize", "method": "area", "width": 24}],
+                cycles={"A": [{"op": "rotate", "angle": 90}, {"op": "resize", "method": "area", "width": 8},
+                              {"op": "resize", "method": "bicubic", "width": "loop"}]},
+                pattern=["A"], finish=[])
+    p = plan_sizes(r, src)
+    rows = p["cycles"]["A"]
+    assert [(x["width"], x["height"]) for x in rows] == [(16, 24), (8, 12), (16, 24)]
+    assert all(x["error"] == 0 for x in rows) and rows[1]["turned"]
+    assert p["stable"] and p["saved"] == [48, 32]
+    assert any("turned back -> 24x16" in line for line in describe_plan(r, src))
+    ctx = StepContext(src=src, transfer=Transfer(), light="encoded", rounding="srgb",
+                      resizer=KernelResizer(), models=None, loop=Size(24, 16))
+    x = torch.rand(1, 3, 16, 24)
+    y = run_steps(x, r.cycles["A"], ctx, None)
+    assert tuple(y.shape[-2:]) == (16, 24) and ctx.turn == 0
+    # a turn and nothing else gives the frames back untouched, turned or not
+    assert torch.equal(run_steps(x, [{"op": "rotate", "angle": 270}], ctx, None), x)
+    assert torch.equal(apply_step(x, {"op": "rotate", "angle": 90}, ctx), torch.rot90(x, 1, (-2, -1)))
+
+
+def test_old_pass_wide_rotate_becomes_turn_steps():
+    r = _recipe(rotate=90)
+    assert r.lead_in[0] == {"op": "rotate", "angle": 90} and r.finish[0] == {"op": "rotate", "angle": 90}
+    assert all(v[0] == {"op": "rotate", "angle": 90} for v in r.cycles.values())
+    assert "rotate" not in r.to_dict()
+    for bad in ({"op": "rotate", "angle": 45}, {"op": "rotate", "angle": 90, "width": 10}):
+        with pytest.raises(RecipeError):
+            _recipe(finish=[bad])
+
+
+def test_gradual_sizes():
+    from faceloop.sizes import gradual_sizes
+    s = gradual_sizes(Size(400, 600), Size(40, 60), "px", 10)
+    assert s[0] == Size(390, 585) and s[-1] == Size(40, 60) and len(s) == 36
+    assert all(b.width == a.width - 10 and b.height == a.height - 15 for a, b in zip(s, s[1:]))
+    up = gradual_sizes(Size(40, 60), Size(400, 600), "steps", 9)
+    assert len(up) == 9 and up[0] == Size(80, 120) and up[-1] == Size(400, 600)
+    pc = gradual_sizes(Size(400, 600), Size(40, 60), "pct", 10)
+    assert pc[0] == Size(360, 540) and pc[-1] == Size(40, 60)
+    assert all(b.width < a.width for a, b in zip(pc, pc[1:]))
+    assert gradual_sizes(Size(40, 60), Size(40, 60), "px", 10) == [Size(40, 60)]
+    # only the height changes: the height leads
+    assert gradual_sizes(Size(40, 60), Size(40, 30), "px", 10) == [Size(40, 50), Size(40, 40), Size(40, 30)]
+
+
+def test_gradual_resize_step():
+    from faceloop.engine import StepContext, apply_step, plan_sizes
+    from faceloop.colour import Transfer
+    ctx = StepContext(src=Size(40, 60), transfer=Transfer(), light="encoded", rounding="srgb",
+                      resizer=KernelResizer(), models=None, loop=Size(8, 12))
+    x = (torch.rand(1, 3, 60, 40) * 255).round() / 255
+    one = apply_step(x, {"op": "resize", "method": "bicubic", "width": 8}, ctx)
+    g = {"op": "resize", "method": "bicubic", "width": 8, "gradual": {"by": "px", "amount": 4}}
+    many = apply_step(x, g, ctx)
+    flt = apply_step(x, {**g, "gradual": {"by": "px", "amount": 4, "round": False}}, ctx)
+    assert one.shape == many.shape == flt.shape == (1, 3, 12, 8)
+    assert (one - many).abs().max() > 1 / 255 and not torch.equal(many, flt)
+    assert torch.equal(many, (many * 255).round() / 255)
+    r = _recipe(lead_in=[{"op": "resize", "method": "area", "width": 16, "gradual": {"by": "steps", "amount": 4}}],
+                cycles={"A": [{"op": "resize", "method": "bicubic", "width": 8, "gradual": {"by": "pct", "amount": 12.5,
+                                                                                            "round": False}},
+                              {"op": "resize", "method": "bicubic", "width": "loop"}]}, pattern=["A"])
+    assert "inc4st" in r.slug() and "inc12p5pcf" in r.slug()
+    p = plan_sizes(r, Size(40, 60))
+    assert p["lead_in"][0]["increments"] == 4 and p["cycles"]["A"][1]["increments"] is None
+    for bad in ({"by": "px", "amount": 0}, {"by": "pct", "amount": 80}, {"by": "steps", "amount": 1},
+                {"by": "km", "amount": 3}, {"by": "px", "amount": 2.5}):
+        with pytest.raises(RecipeError):
+            _recipe(finish=[{"op": "resize", "method": "area", "width": "source", "gradual": bad}])
+
+
+@pytest.mark.parametrize("light", ["linear", "encoded"])
+def test_gradual_in_a_pass(tmp_path, light):
+    src, _ = _make_source(tmp_path)
+    r = _recipe(lead_in=[{"op": "resize", "method": "dpid", "width": 16, "gradual": {"by": "px", "amount": 4}}],
+                cycles={"A": [{"op": "resize", "method": "nearest", "width": 8, "gradual": {"by": "steps", "amount": 3,
+                                                                                            "round": False}},
+                              {"op": "resize", "method": "lanczos", "width": "loop", "gradual": {"by": "pct", "amount": 20}}]},
+                pattern=["A"], iterations=2, save_every=2, light=light)
+    res = run_pass(r, src, tmp_path / "out", device=torch.device("cpu"))
+    assert len(list((res.folder / "c0002").glob("*.webp"))) == 8

@@ -1,0 +1,303 @@
+"""Lossy compression as a step: each frame is saved in memory in an old (or
+not so old) format and read back, the way a real file would be. Every frame
+is done on its own (video codecs make every frame a keyframe), so a batch
+gives the same result however it is split.
+
+The picture never moves: frames are padded (edge pixels repeated) to the
+size a format needs and cropped back. With the grid shifting, the padding
+at the top left changes from cycle to cycle, so the block edges fall on
+other lines each cycle instead of digging into the same ones.
+
+Formats
+  jpeg            quality 1-100, colour 444 / 422 / 420
+  gif             a palette of 2-256 colours, with or without dithering
+  rgb16           16-bit colour: 555 (Mac "thousands") or 565
+  video codecs    (need PyAV) mpeg1 (Video CD), h261, h263 (video calls),
+                  flv (Sorenson Spark, early Flash), rv10 / rv20 (RealVideo),
+                  with a quality 1-100; cinepak, msvideo1, roq (id RoQ),
+                  svq1 (Sorenson Video, QuickTime), dv_pal (4:2:0),
+                  dv_ntsc (4:1:1): these have no quality setting in ffmpeg
+"""
+from __future__ import annotations
+
+import io
+import os
+from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
+
+import numpy as np
+import torch
+
+# format -> (ffmpeg encoder, pixel multiple, tile size or None, container for muxing or None, takes quality)
+VIDEO = {
+    "mpeg1": ("mpeg1video", 16, None, None, True),
+    "h261": ("h261", 16, (176, 144), None, True),
+    "h263": ("h263", 16, (176, 144), None, True),
+    "flv": ("flv", 16, None, None, True),
+    "rv10": ("rv10", 16, None, "rm", True),
+    "rv20": ("rv20", 16, None, "rm", True),
+    "cinepak": ("cinepak", 4, None, None, False),
+    "msvideo1": ("msvideo1", 4, None, None, False),
+    "roq": ("roqvideo", 16, None, None, False),
+    "svq1": ("svq1", 16, None, None, False),
+    "dv_pal": ("dvvideo", 16, (720, 576), None, False),
+    "dv_ntsc": ("dvvideo", 16, (720, 480), None, False),
+}
+FORMATS = ("jpeg", "gif", "rgb16") + tuple(VIDEO)
+SUBSAMPLING = {"444": 0, "422": 1, "420": 2}
+GRID_SHIFT = ("jpeg",) + tuple(VIDEO)
+
+
+def needs_av(fmt: str) -> bool:
+    return fmt in VIDEO
+
+
+def have_av() -> bool:
+    try:
+        import av  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+_AVAILABLE: tuple | None = None
+
+
+def available() -> tuple:
+    """The formats this machine can run (video codecs need PyAV, with the
+    encoder and decoder in its ffmpeg)."""
+    global _AVAILABLE
+    if _AVAILABLE is None:
+        ok = ["jpeg", "gif", "rgb16"]
+        try:
+            import av
+            for fmt, (name, *_rest) in VIDEO.items():
+                try:
+                    av.codec.Codec(name, "w")
+                    av.codec.Codec(name, "r")
+                    ok.append(fmt)
+                except Exception:
+                    pass
+        except ImportError:
+            pass
+        _AVAILABLE = tuple(ok)
+    return _AVAILABLE
+
+
+def check(fmt: str) -> None:
+    if fmt not in available():
+        from .recipe import RecipeError
+        raise RecipeError(f"{fmt} compression isn't available here: it needs PyAV (use Update, or pip install av)"
+                          if not have_av() else f"this PyAV's ffmpeg has no {fmt} codec")
+
+
+def block_size(step: dict) -> int:
+    if step["format"] == "jpeg":
+        return 8 if step.get("subsampling", "420") == "444" else 16
+    return 16
+
+
+def grid_offset(step: dict, cycle: int) -> tuple[int, int]:
+    """How far the block grid moves this cycle (x, y). 0 in the lead-in and
+    the finish (cycle 0); steps the two directions by different amounts so
+    the offsets don't just walk along a diagonal."""
+    if step["format"] not in GRID_SHIFT or cycle <= 0:
+        return 0, 0
+    b = block_size(step)
+    return (cycle * 5) % b, (cycle * 3) % b
+
+
+def _qscale(quality) -> int:
+    """quality 1..100 -> MPEG-style quantiser 31 (worst) .. 2 (best)."""
+    q = min(100, max(1, int(quality)))
+    return int(round(31 - (q - 1) * 29 / 99))
+
+
+def _pad(a: np.ndarray, top: int, left: int, h: int, w: int) -> np.ndarray:
+    """Edge-repeat a (H, W, 3) frame so it starts `top`, `left` in and is h x w."""
+    H, W = a.shape[:2]
+    return np.pad(a, ((top, h - H - top), (left, w - W - left), (0, 0)), mode="edge")
+
+
+def _jpeg(a: np.ndarray, step: dict) -> np.ndarray:
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.fromarray(a).save(buf, "JPEG", quality=int(step.get("quality", 50)),
+                            subsampling=SUBSAMPLING[step.get("subsampling", "420")])
+    buf.seek(0)
+    with Image.open(buf) as im:
+        return np.asarray(im.convert("RGB"))
+
+
+def _gif(a: np.ndarray, step: dict) -> np.ndarray:
+    from PIL import Image
+    im = Image.fromarray(a)
+    dither = Image.Dither.FLOYDSTEINBERG if step.get("dither", True) else Image.Dither.NONE
+    q = im.quantize(colors=int(step.get("colours", 256)), method=Image.Quantize.MEDIANCUT, dither=dither)
+    buf = io.BytesIO()
+    q.save(buf, "GIF")
+    buf.seek(0)
+    with Image.open(buf) as g:
+        return np.asarray(g.convert("RGB"))
+
+
+def _rgb16(a: np.ndarray, step: dict) -> np.ndarray:
+    bits = (5, 6, 5) if step.get("depth", "555") == "565" else (5, 5, 5)
+    out = np.empty_like(a)
+    for c, b in enumerate(bits):
+        levels = (1 << b) - 1
+        v = np.floor(a[..., c].astype(np.float32) * levels / 255 + 0.5)   # nearest level
+        out[..., c] = np.floor(v * 255 / levels + 0.5).astype(np.uint8)    # back, as a display would
+    return out
+
+
+def _video_one(a: np.ndarray, fmt: str, quality) -> np.ndarray:
+    import av
+    name, _, _, container, takes_q = VIDEO[fmt]
+    h, w = a.shape[:2]
+    opts = {}
+    if takes_q:
+        q = _qscale(quality)
+        opts = {"qmin": str(q), "qmax": str(q)}
+    pix = {"dv_pal": "yuv420p", "dv_ntsc": "yuv411p"}.get(fmt)
+    frame = av.VideoFrame.from_ndarray(np.ascontiguousarray(a), format="rgb24")
+    if container:   # these decoders need what the container carries
+        buf = io.BytesIO()
+        with av.open(buf, "w", format=container) as oc:
+            s = oc.add_stream(name, rate=25)
+            s.width, s.height = w, h
+            s.pix_fmt = pix or s.codec_context.codec.video_formats[0].name
+            s.codec_context.options = opts
+            for p in s.encode(frame):
+                oc.mux(p)
+            for p in s.encode(None):
+                oc.mux(p)
+        buf.seek(0)
+        with av.open(buf, "r") as ic:
+            return next(ic.decode(video=0)).to_ndarray(format="rgb24")
+    c = av.CodecContext.create(name, "w")
+    c.width, c.height = w, h
+    c.pix_fmt = pix or c.codec.video_formats[0].name
+    c.time_base = Fraction(1, 25)
+    c.framerate = 25
+    c.options = opts
+    packets = list(c.encode(frame.reformat(format=c.pix_fmt))) + list(c.encode(None))
+    d = av.CodecContext.create(name, "r")
+    d.width, d.height = w, h
+    out = []
+    for p in packets:
+        out += d.decode(p)
+    if not out:
+        out += d.decode(None)
+    return out[0].to_ndarray(format="rgb24")
+
+
+def _video(a: np.ndarray, step: dict) -> np.ndarray:
+    fmt = step["format"]
+    _, mult, tile, _, _ = VIDEO[fmt]
+    if tile is None:
+        return _video_one(a, fmt, step.get("quality", 50))
+    tw, th = tile
+    H, W = a.shape[:2]
+    rows, cols = -(-H // th), -(-W // tw)
+    big = _pad(a, 0, 0, rows * th, cols * tw)
+    out = np.empty_like(big)
+    for r in range(rows):
+        for c in range(cols):
+            out[r * th:(r + 1) * th, c * tw:(c + 1) * tw] = _video_one(
+                big[r * th:(r + 1) * th, c * tw:(c + 1) * tw], fmt, step.get("quality", 50))
+    return out
+
+
+def compress_frame(a: np.ndarray, step: dict, cycle: int = 0) -> np.ndarray:
+    """One (H, W, 3) uint8 frame through the format and back."""
+    fmt = step["format"]
+    if fmt == "gif":
+        return _gif(a, step)
+    if fmt == "rgb16":
+        return _rgb16(a, step)
+    H, W = a.shape[:2]
+    dx, dy = grid_offset(step, cycle)
+    mult = 8 if fmt == "jpeg" else VIDEO[fmt][1]
+    ph, pw = -(-(H + dy) // mult) * mult, -(-(W + dx) // mult) * mult
+    padded = _pad(a, dy, dx, ph, pw)
+    y = _jpeg(padded, step) if fmt == "jpeg" else _video(padded, step)
+    return np.ascontiguousarray(y[dy:dy + H, dx:dx + W])
+
+
+_POOL: ThreadPoolExecutor | None = None
+
+
+def compress(x: torch.Tensor, step: dict, cycle: int = 0) -> torch.Tensor:
+    """(N, 3, H, W) encoded floats in 0..1 -> the same after the format."""
+    global _POOL
+    check(step["format"])
+    if _POOL is None:
+        _POOL = ThreadPoolExecutor(max_workers=max(1, min(8, os.cpu_count() or 1)))
+    u8 = (x.detach().clamp(0, 1) * 255).round().to(torch.uint8).permute(0, 2, 3, 1).cpu().numpy()
+    outs = list(_POOL.map(lambda a: compress_frame(a, step, cycle), list(u8)))
+    y = torch.from_numpy(np.stack(outs)).permute(0, 3, 1, 2).to(x.device, torch.float32) / 255.0
+    return y
+
+
+NAMES = {"jpeg": "JPEG", "gif": "GIF palette", "rgb16": "16-bit colour", "mpeg1": "MPEG-1", "h261": "H.261",
+         "h263": "H.263", "flv": "Sorenson Spark", "rv10": "RealVideo 1", "rv20": "RealVideo 2",
+         "cinepak": "Cinepak", "msvideo1": "MS Video 1", "roq": "RoQ", "svq1": "Sorenson Video",
+         "dv_pal": "DV PAL", "dv_ntsc": "DV NTSC"}
+
+
+def describe(s: dict) -> str:
+    """A compression step in words, for labels and the log."""
+    f = s["format"]
+    if f == "jpeg":
+        return f"JPEG q{s.get('quality', 50)} {s.get('subsampling', '420')}"
+    if f == "gif":
+        return f"GIF {s.get('colours', 256)} colours" + ("" if s.get("dither", True) else " no dither")
+    if f == "rgb16":
+        return f"16-bit {s.get('depth', '555')}"
+    return NAMES[f] + (f" q{s.get('quality', 50)}" if VIDEO[f][4] else "")
+
+
+def slug(s: dict) -> str:
+    f = s["format"]
+    short = {"jpeg": "jpg", "gif": "gif", "rgb16": "r16", "mpeg1": "m1v", "h261": "h261", "h263": "h263",
+             "flv": "spark", "rv10": "rv1", "rv20": "rv2", "cinepak": "cvid", "msvideo1": "msv1", "roq": "roq",
+             "svq1": "svq1", "dv_pal": "dvp", "dv_ntsc": "dvn"}[f]
+    if f == "jpeg":
+        return f"{short}{s.get('quality', 50)}{s.get('subsampling', '420')}"
+    if f == "gif":
+        return f"{short}{s.get('colours', 256)}" + ("" if s.get("dither", True) else "nd")
+    if f == "rgb16":
+        return f"{short}{s.get('depth', '555')}"
+    return short + (str(s.get("quality", 50)) if VIDEO[f][4] else "")
+
+
+def validate(s: dict, where: str) -> None:
+    from .recipe import RecipeError
+    f = s.get("format")
+    if f not in FORMATS:
+        raise RecipeError(f"{where}: compression format must be one of {', '.join(FORMATS)}")
+    allowed = {"op", "format"}
+    if f == "jpeg" or (f in VIDEO and VIDEO[f][4]):
+        allowed.add("quality")
+        q = s.get("quality", 50)
+        if not isinstance(q, int) or isinstance(q, bool) or not 1 <= q <= 100:
+            raise RecipeError(f"{where}: compression quality must be a whole number from 1 to 100")
+    if f == "jpeg":
+        allowed.add("subsampling")
+        if s.get("subsampling", "420") not in SUBSAMPLING:
+            raise RecipeError(f"{where}: JPEG colour must be 444, 422 or 420")
+    if f == "gif":
+        allowed |= {"colours", "dither"}
+        c = s.get("colours", 256)
+        if not isinstance(c, int) or isinstance(c, bool) or not 2 <= c <= 256:
+            raise RecipeError(f"{where}: GIF colours must be 2 to 256")
+        if not isinstance(s.get("dither", True), bool):
+            raise RecipeError(f"{where}: GIF dither is true or false")
+    if f == "rgb16":
+        allowed.add("depth")
+        if s.get("depth", "555") not in ("555", "565"):
+            raise RecipeError(f"{where}: 16-bit colour depth must be 555 or 565")
+    extra = set(s) - allowed
+    if extra:
+        raise RecipeError(f"{where}: {NAMES[f]} compression doesn't take {', '.join(sorted(extra))}")

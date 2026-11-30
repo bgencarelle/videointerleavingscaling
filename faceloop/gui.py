@@ -30,7 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from .engine import Controls, Progress, StopRequested, pick_device, plan_sizes, run_pass, source_identity, work_size
+from .engine import Controls, Progress, StopRequested, pick_device, plan_sizes, run_pass, source_identity
 from .imageio import list_frames, probe
 from .models import ModelManager
 from .recipe import Recipe, RecipeError
@@ -495,7 +495,9 @@ class App:
                          "description": v.description, "downloaded": self.models.is_downloaded(v.id),
                          "bytes": self.models.disk_bytes(v.id), "manual": manual,
                          "download": self.downloads.get(v.id)})
-        return {"models": rows, "device": str(self.device), "weights": str(self.models.weights_dir)}
+        from .compress import available
+        return {"models": rows, "device": str(self.device), "weights": str(self.models.weights_dir),
+                "compress": list(available())}
 
     # ---------------------------------------------------------- models tab
     def _busy(self) -> str | None:
@@ -738,14 +740,14 @@ class App:
         if src:
             try:
                 info = self.source_info(src)
-                p = plan_sizes(r, work_size(r, Size(info["width"], info["height"])), self.models)
+                p = plan_sizes(r, Size(info["width"], info["height"]), self.models)
                 out["sizes"] = {"loop": [p["loop"].width, p["loop"].height], "lead_in": p["lead_in"],
                                 "cycles": p["cycles"], "finish": p["finish"], "cycle_starts": p["cycle_starts"], "cycle_later": p["cycle_later"],
                                 "cycle_auto": p["cycle_auto"], "saved": p["saved"],
                                 "src": [info["width"], info["height"]]}
                 try:
                     from .engine import check_pattern
-                    check_pattern(r, work_size(r, Size(info["width"], info["height"])), self.models)
+                    check_pattern(r, Size(info["width"], info["height"]), self.models)
                 except RecipeError as e:
                     out["ok"] = False
                     out["errors"].append(str(e))
