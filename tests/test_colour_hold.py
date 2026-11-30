@@ -39,12 +39,14 @@ def test_hold_keeps_colour_and_detail():
         assert checker(on) > 0.6 * checker(off)            # its fine detail stays
 
 
-def test_hold_is_part_of_the_recipe_code_only_with_ai_steps():
+def test_hold_is_part_of_the_recipe_code():
     base = {"lead_in": [{"op": "resize", "method": "area", "width": 32}], "pattern": ["A"], "iterations": 1,
             "save_every": 1, "finish": []}
-    plain = {**base, "cycles": {"A": [{"op": "resize", "method": "area", "width": 16}]}}
+    turns = {**base, "cycles": {"A": [{"op": "rotate", "angle": 180}]}}
     ai = {**base, "cycles": {"A": [{"op": "model", "model": "w2x-photo"}]}}
-    assert Recipe.from_dict(plain).code() == Recipe.from_dict({**plain, "colour_hold": False}).code()
+    plain = {**base, "cycles": {"A": [{"op": "resize", "method": "area", "width": 16}]}}
+    assert Recipe.from_dict(turns).code() == Recipe.from_dict({**turns, "colour_hold": False}).code()
+    assert Recipe.from_dict(plain).code() != Recipe.from_dict({**plain, "colour_hold": False}).code()
     on, off = Recipe.from_dict(ai), Recipe.from_dict({**ai, "colour_hold": False})
     assert on.code() != off.code() and on.colour_hold and not off.colour_hold
     assert "drift" in off.slug() and "drift" not in on.slug()
@@ -73,7 +75,7 @@ def test_log_spells_out_the_recipe_and_warns_about_a_huge_finish():
     text = "\n".join(describe_plan(r, Size(810, 1080), mm))
     assert "resize bicubic -> 101x135" in text and "realesr-animevideov3 x4 -> 404x540" in text
     assert "xBR x2 -> 808x1080" in text and "12928x17280" in text and "resize area -> 810x1080" in text
-    assert "added automatically" in text and "AI colour hold on" in text
+    assert "added automatically" in text and "colour hold on" in text
     assert "12928x17280" in (finish_warning(r, Size(810, 1080), mm) or "")
     small = Recipe.from_dict({**r.to_dict(), "finish": []})
     assert finish_warning(small, Size(810, 1080), mm) is None
@@ -94,3 +96,27 @@ def test_big_frames_convert_in_bands_with_the_same_values(monkeypatch):
     # maths treats a block's leftover elements differently); 8-bit results can't
     assert all((a - b).abs().max() < 3e-7 for a, b in zip(ref[:2], got[:2]))
     assert all(torch.equal(a, b) for a, b in zip(ref[2:], got[2:]))
+
+
+def test_hold_keeps_sub_level_drift_from_piling_up():
+    """hq2x darkens about 0.37 of 255 a pass: less than rounding shows on
+    any one pixel, so the correction has to go in as whole levels on a share
+    of pixels; 30 cycles stay put. Chroma subsampling, which rounding pulls
+    back by itself, isn't pushed off either."""
+    from faceloop.engine import apply_step
+    g = torch.Generator().manual_seed(0)
+    x0 = ((torch.rand(1, 3, 40, 30, generator=g) * 0.5 + 0.25) * 255).round() / 255
+    x0[..., 10:30, 8:22] = 0.85
+    for steps in ([{"op": "edi", "method": "hqx", "scale": 2}, {"op": "resize", "method": "area", "width": "loop"}],
+                  [{"op": "chroma", "mode": "420"}]):
+        drift = {}
+        for hold in (True, False):
+            ctx = _ctx("encoded", hold)
+            ctx.loop = Size(30, 40)
+            y = x0
+            for c in range(30):
+                ctx.cycle = c + 1
+                for st in steps:
+                    y = apply_step(y, st, ctx)
+            drift[hold] = (y - x0).mean((0, 2, 3)).abs().max().item() * 255
+        assert drift[True] < 0.3, (steps, drift)

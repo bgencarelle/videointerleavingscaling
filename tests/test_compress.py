@@ -83,3 +83,28 @@ def test_in_a_pass(tmp_path):
 
 def test_video_formats_listed():
     assert set(VIDEO) <= set(FORMATS)
+
+
+def test_video_codecs_hold_colour_in_a_loop():
+    """Codec colour conversions drift a little each pass (Cinepak goes green,
+    MPEG-1 darkens); in cycles the colour hold keeps the broad colour."""
+    from faceloop.colour import Transfer
+    from faceloop.engine import StepContext, apply_step
+    from faceloop.kernels import KernelResizer
+    from faceloop.sizes import Size
+    fmt = "cinepak" if "cinepak" in available() else None
+    if fmt is None:
+        pytest.skip("no PyAV here")
+    x0 = torch.from_numpy(_frame(64, 48)).permute(2, 0, 1)[None].float() / 255
+    drift = {}
+    for hold, light in ((True, "encoded"), (True, "linear"), (False, "encoded")):
+        ctx = StepContext(src=Size(48, 64), transfer=Transfer(), light=light, rounding="srgb",
+                          resizer=KernelResizer(), models=None, colour_hold=hold)
+        ctx.cycle = 1
+        x = x0
+        for _ in range(15):
+            x = apply_step(x, {"op": "compress", "format": fmt}, ctx)
+        drift[hold, light] = (x - x0).mean((0, 2, 3)).abs().max().item() * 255
+    assert drift[True, "encoded"] < 1.5 and drift[True, "linear"] < 1.5 < drift[False, "encoded"]
+    r = _recipe({"op": "compress", "format": "cinepak"})
+    assert r.holds_colour()
