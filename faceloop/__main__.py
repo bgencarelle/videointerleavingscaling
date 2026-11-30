@@ -378,6 +378,14 @@ def cmd_speedtest(args):
     from .throttle import cap_gpu_memory
     if pick_device(None).type == "mps":
         cap_gpu_memory(4.0)
+    if args.engines:
+        rows = speedtest.engines(ModelManager(), args.models.split(",") if args.models else None)
+        out = Path(args.out) if args.out else speedtest.default_path().with_name(
+            speedtest.default_path().name.replace("speedtest-", "engines-"))
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(rows, indent=1))
+        print(f"\nreport: {out}")
+        return 0
     only = set(args.only.split(",")) if args.only else None
     devices = args.devices.split(",") if args.devices else ([args.device] if args.device else None)
     rep = speedtest.run(devices, frames=args.frames, only=only, models=ModelManager(), budget=args.budget,
@@ -431,6 +439,9 @@ def main(argv=None):
     t.add_argument("--budget", type=float, default=3.0, help="seconds of repeats per case")
     t.add_argument("--out", default=None)
     t.add_argument("--compile", action="store_true", help="also time the edge methods fused with torch.compile")
+    t.add_argument("--engines", action="store_true",
+                   help="only GPU against Neural Engine, in half precision, for a model of each kind")
+    t.add_argument("--models", default=None, help="with --engines: comma list of model ids instead")
     args = p.parse_args(argv)
     return {"models": cmd_models, "selftest": cmd_selftest, "bench": cmd_bench, "run": cmd_run, "gui": cmd_gui,
             "update": cmd_update, "speedtest": cmd_speedtest}[args.cmd](args)

@@ -178,7 +178,7 @@ class NcnnGraph(torch.nn.Module):
                 if len(ins) == 2:  # crop to the size of the second input
                     ref = ins[1]
                     wo, ho = p.get(0, 0), p.get(1, 0)
-                    y = ins[0][..., ho:ho + ref.shape[-2], wo:wo + ref.shape[-1]]
+                    y = ins[0][..., ho:ho + int(ref.shape[-2]), wo:wo + int(ref.shape[-1])]
                 else:  # starts / ends / axes arrays (ncnn axes: -2 = h, -1 = w)
                     y = ins[0]
                     starts = [int(v) for v in p.get(9, [])]
@@ -186,7 +186,7 @@ class NcnnGraph(torch.nn.Module):
                     axes = [int(v) for v in p.get(11, [])]
                     for st, en, ax in zip(starts, ends, axes):
                         dim = {-2: 2, -1: 3, 1: 2, 2: 3}[ax]
-                        n = y.shape[dim]
+                        n = int(y.shape[dim])
                         en = n + en if en <= 0 else min(en, n)
                         y = y.narrow(dim, st, en - st)
             elif t == "BinaryOp":
@@ -243,7 +243,10 @@ class Waifu2x(torch.nn.Module):
     def __init__(self, root: Path, variant: str, noise: int, scale: int = 2):
         super().__init__()
         param, binf = model_files(variant, noise, scale)
-        self.graph = NcnnGraph(load_ncnn(Path(root) / param, Path(root) / binf))
+        # not "graph": a traced module's .graph is its TorchScript graph, which hides it from Core ML
+        # not "graph": on a traced module .graph is its TorchScript graph, which hid
+        # this from Core ML's converter
+        self.net = NcnnGraph(load_ncnn(Path(root) / param, Path(root) / binf))
         self.scale = scale
         self.variant = variant
         if variant == "cunet":
@@ -257,12 +260,12 @@ class Waifu2x(torch.nn.Module):
 
     @torch.no_grad()
     def forward(self, x):
-        n, c, h, w = x.shape
+        n, c, h, w = (int(v) for v in x.shape)   # plain ints: a Core ML trace bakes them in
         p, a = self.prepadding, self.align
         pb = p + ((h + a - 1) // a * a - h)
         pr = p + ((w + a - 1) // a * a - w)
         xp = F.pad(x, (p, pr, p, pb), mode="replicate")
-        y = self.graph(xp)
+        y = self.net(xp)
         y = y[..., :h * self.scale, :w * self.scale]
         # the ncnn binary writes v*255+0.5 truncated to uint8, i.e. rounded
         return y.clamp(0, 1)
@@ -285,19 +288,19 @@ class RealCUGAN(torch.nn.Module):
     def __init__(self, root: Path, kind: str, scale: int, mode: str):
         super().__init__()
         param, binf = realcugan_files(kind, scale, mode)
-        self.graph = NcnnGraph(load_ncnn(Path(root) / param, Path(root) / binf))
+        self.net = NcnnGraph(load_ncnn(Path(root) / param, Path(root) / binf))
         self.scale = scale
         self.prepadding = {2: 18, 3: 14, 4: 19}[scale]
         self.align = 4 if scale == 3 else 2
 
     @torch.no_grad()
     def forward(self, x):
-        n, c, h, w = x.shape
+        n, c, h, w = (int(v) for v in x.shape)   # plain ints: a Core ML trace bakes them in
         p, a = self.prepadding, self.align
         pb = p + ((h + a - 1) // a * a - h)
         pr = p + ((w + a - 1) // a * a - w)
         xp = _pad_reflect(x, p, pr, p, pb)
-        y = self.graph(xp)[..., :h * self.scale, :w * self.scale]
+        y = self.net(xp)[..., :h * self.scale, :w * self.scale]
         if self.scale == 4:  # the 4x net predicts a residual over nearest
             y = y + x.repeat_interleave(4, dim=2).repeat_interleave(4, dim=3)
         return y.clamp(0, 1)
@@ -307,7 +310,7 @@ def _pad_reflect(x, l, r, t, b):
     """Reflect padding (ncnn BORDER_REFLECT) that also works when the pad is
     larger than the image, by reflecting repeatedly."""
     while l or r or t or b:
-        h, w = x.shape[-2:]
+        h, w = int(x.shape[-2]), int(x.shape[-1])
         sl, sr = min(l, w - 1), min(r, w - 1)
         st, sb = min(t, h - 1), min(b, h - 1)
         if not (sl or sr or st or sb):  # 1-pixel image: replicate

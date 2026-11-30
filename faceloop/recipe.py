@@ -141,7 +141,8 @@ class Recipe:
     finish: list[dict[str, Any]] = field(default_factory=list)
     rounding: str = "srgb"          # "srgb" | "linear"
     light: str = "linear"           # kernel steps: "linear" | "encoded"
-    precision: str = "fp32"         # AI models: "fp32" | "fp16" (half; bf16 where fp16 isn't supported)
+    precision: str = "fp16"         # AI models: "fp16" (half, the fastest: GPU and Neural Engine; bf16 or
+                                    # float32 where a model needs it) | "fp32" (full)
     output: dict[str, Any] = field(default_factory=lambda: {
         "format": "webp", "quality": 95, "sharp_yuv": True})
     name: str = ""                  # optional label, shown in the slug
@@ -177,7 +178,7 @@ class Recipe:
             finish=[dict(s) for s in d["finish"]],
             rounding=d.get("rounding", "srgb"),
             light=d.get("light", "linear"),
-            precision=d.get("precision", "fp32"),
+            precision=d.get("precision", "fp16"),
             output=dict(d.get("output") or {"format": "webp", "quality": 95, "sharp_yuv": True}),
             name=d.get("name", ""),
             land_on_source=bool(d.get("land_on_source", True)),
@@ -409,7 +410,7 @@ class Recipe:
             # absent when on (the default) so old codes stay
             **({} if self.land_on_source else {"land_on_source": False}),
             # only matters when a model is used; absent for fp32 so old codes stay
-            **({"precision": self.precision} if self.precision != "fp32" and self.model_ids() else {}),
+            **({"precision": self.precision} if self.model_ids() else {}),
             # only matters with AI steps; recipes without any keep their old codes
             **({"colour_hold": self.colour_hold} if self.holds_colour() else {}),
         }
@@ -445,8 +446,8 @@ class Recipe:
             flags.append("rlin")
         if self.light == "encoded":
             flags.append("enc")
-        if self.precision == "fp16" and self.model_ids():
-            flags.append("h16")
+        if self.precision == "fp32" and self.model_ids():   # half precision is the default
+            flags.append("f32")
         if not self.colour_hold and self.holds_colour():
             flags.append("drift")
         prefix = _clean(self.name) + "_" if self.name else ""

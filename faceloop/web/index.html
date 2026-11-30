@@ -161,9 +161,9 @@
     <div class="hint">After every step the frame is rounded to 8 bits, so the loss builds up the way it would saving and reopening a file each time.</div>
     <div class="row">
       <label class="f">AI models</label>
-      <select id="precision"><option value="fp16">half precision (fp16, faster; lets IRN use the Neural Engine; bf16 where a model needs it)</option>
-        <option value="fp32">full precision (fp32, slower, no Neural Engine)</option></select></div>
-    <div class="hint">How the AI steps calculate. Half precision is faster and usually can't be told apart.</div>
+      <select id="precision"><option value="fp16">fastest: half precision (GPU and Neural Engine, each model timed; bf16 or full where a model needs it)</option>
+        <option value="fp32">full precision (fp32: slower, GPU only)</option></select></div>
+    <div class="hint">How the AI steps calculate. The fastest setting is the default: half precision, and for each model and frame size whichever of the GPU and the Neural Engine is faster (timed the first time; the log says which). It usually can't be told apart from full precision.</div>
     <div class="row">
       <label class="f">Plain resizes</label>
       <select id="light"><option value="encoded">on the stored values (colours stay steady)</option><option value="linear">in linear light (slowly brightens over many cycles)</option></select></div>
@@ -1039,7 +1039,7 @@ function loadRecipe(r) {
        cycles: Object.fromEntries(Object.entries(r.cycles || {}).map(([k, v]) => [k, splitLanding(v)]))};
   state = {name: r.name || "", lead_in: r.lead_in, cycles: r.cycles, pattern: r.pattern,
            iterations: r.iterations, save_every: r.save_every, finish: r.finish || [],
-           land_on_source: r.land_on_source !== false, rounding: r.rounding || "srgb", light: r.light || "linear", colour_hold: r.colour_hold !== false, precision: r.precision || "fp32",
+           land_on_source: r.land_on_source !== false, rounding: r.rounding || "srgb", light: r.light || "linear", colour_hold: r.colour_hold !== false, precision: r.precision || "fp16",
            output: r.output || {format: "webp", quality: 95, sharp_yuv: true}};
   render();
 }

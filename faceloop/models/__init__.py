@@ -462,6 +462,8 @@ class ModelManager:
                     sp = net.spynet
                     net.half()
                     net.spynet = sp.float()
+                    from .engines import attach_vsr
+                    attach_vsr(net, mid, self.weights_dir / info.files[0]["path"], self.weights_dir / "coreml")
                 self._loaded[key] = net
                 while len(self._loaded) > self._keep:
                     self._loaded.popitem(last=False)
