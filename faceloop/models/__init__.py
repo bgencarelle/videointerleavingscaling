@@ -134,11 +134,17 @@ class ModelRunner:
         i = 0
         while i < x.shape[0]:
             chunk = x[i:i + self.micro]
+            k = chunk.shape[0]
+            if k < self.micro:
+                # always a full chunk: the maths a frame gets mustn't depend on how many
+                # frames share it (it does, slightly, and a loop grows that into different
+                # decay: a quick try then wouldn't match the pass, nor a pass's last batch the rest)
+                chunk = torch.cat([chunk, chunk[-1:].expand(self.micro - k, *chunk.shape[1:])], 0)
             try:
                 if self.tile:
-                    y = self._run_tiled(chunk, self.tile)
+                    y = self._run_tiled(chunk, self.tile)[:k]
                 else:
-                    y = self._run(chunk)
+                    y = self._run(chunk)[:k]
             except RuntimeError as e:
                 if "out of memory" not in str(e).lower():
                     raise
@@ -153,7 +159,7 @@ class ModelRunner:
                     raise
                 continue
             outs.append(y.float())
-            i += chunk.shape[0]
+            i += k
         return torch.cat(outs, 0)
 
 

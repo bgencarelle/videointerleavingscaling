@@ -153,14 +153,16 @@ def bench(recipe, source: Path, frames: int | None = None, cycles: int | None = 
     if not allf:
         raise SystemExit(f"no frames in {source}")
     w, h, icc = probe(allf[0])
-    src = Size(w, h)
+    from .engine import work_size
+    src = work_size(recipe, Size(w, h))
     cycles_eff, _ = check_pattern(recipe, src, models)
     bs, chunk = batch_sizes(src, recipe, models=models)
     n_max = max(1, min(frames or 64, bs, len(allf)))
     n_warm = min(4, n_max)
     pick_all = [allf[int(i * (len(allf) - 1) / max(1, n_max - 1))] for i in range(n_max)] if n_max > 1 else allf[:1]
     say(f"reading {n_warm} frames")
-    arrs = [load_frame(p)[0] for p in pick_all[:n_warm]]
+    import numpy as np
+    arrs = [np.ascontiguousarray(np.rot90(load_frame(p)[0], recipe.rotate // 90)) for p in pick_all[:n_warm]]
     ctx = StepContext(src=src, transfer=Transfer(curves_from_icc(icc)[0]), light=recipe.light,
                       rounding=recipe.rounding, resizer=KernelResizer(), models=models,
                       precision=recipe.precision, colour_hold=recipe.colour_hold, check=check)
@@ -192,7 +194,7 @@ def bench(recipe, source: Path, frames: int | None = None, cycles: int | None = 
     n = int(max(n_warm, min(n_max, (budget * 0.5) / max(rough * cycles, 1e-6))))
     if n > n_warm:
         say(f"reading {n} frames")
-        arrs += [load_frame(p)[0] for p in pick_all[n_warm:n]]
+        arrs += [np.ascontiguousarray(np.rot90(load_frame(p)[0], recipe.rotate // 90)) for p in pick_all[n_warm:n]]
     check()
     t = time.time()
     x0 = lead_in_chunked(arrs[:n], recipe, ctx, chunk, device)

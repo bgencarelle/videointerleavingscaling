@@ -327,3 +327,28 @@ def test_irn_half_precision_or_safe_fallback(tmp_path):
     a, b = full.up(full.down(x)), half.up(half.down(x))
     assert b.dtype == torch.float32 and float((a - b).abs().mean()) < 2 / 255
     assert mm.precision_of("irn-x2", torch.device("cpu"), "fp16") == half.precision_label
+
+
+def test_model_results_do_not_depend_on_the_batch():
+    """A frame gets the same result whatever else shares its batch: a quick
+    try (a few frames) must match the pass (many), and a loop turns any
+    difference into different decay."""
+    from faceloop.models import ModelManager
+    mm = ModelManager()
+    mid = "realesr-animevideov3"
+    if not mm.is_downloaded(mid):
+        pytest.skip("no weights")
+    m = mm.get(mid, torch.device("cpu"), "fp32")
+    torch.manual_seed(0)
+    x = torch.rand(5, 3, 20, 16)
+    alone = torch.cat([m(x[i:i + 1]) for i in range(5)])
+    assert torch.equal(m(x), alone) and torch.equal(m(x[:3]), alone[:3])
+
+
+def test_colour_curves_do_not_depend_on_the_tensor_size():
+    from faceloop.colour import Transfer
+    tr = Transfer()
+    torch.manual_seed(1)
+    x = torch.rand(7, 3, 13, 11)
+    assert torch.equal(torch.cat([tr.decode(x[i:i + 1]) for i in range(7)]), tr.decode(x))
+    assert torch.equal(torch.cat([tr.encode(x[i:i + 1]) for i in range(7)]), tr.encode(x))

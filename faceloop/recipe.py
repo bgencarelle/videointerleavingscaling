@@ -108,6 +108,8 @@ class Recipe:
     name: str = ""                  # optional label, shown in the slug
     land_on_source: bool = True     # finish ends with an area resize to the source size
     colour_hold: bool = True        # AI steps keep the input's coarse colour (no drift across cycles)
+    rotate: int = 0                 # turn the frames this many degrees (counter-clockwise) for the
+                                    # whole pass and back when saving: same recipe, decay in another direction
 
     # ------------------------------------------------------------------ io
     @classmethod
@@ -120,7 +122,7 @@ class Recipe:
             d["cycles"] = {k: use_twins(split_landing(v)) for k, v in d["cycles"].items()}
         known = {"lead_in", "cycles", "pattern", "iterations", "save_every", "finish",
                  "rounding", "light", "precision", "output", "name", "land_on_source",
-                 "colour_hold"}
+                 "colour_hold", "rotate"}
         extra = set(d) - known - {"version", "code", "slug", "engine", "source"}
         if extra:
             raise RecipeError(f"unknown recipe keys: {sorted(extra)}")
@@ -142,6 +144,7 @@ class Recipe:
             name=d.get("name", ""),
             land_on_source=bool(d.get("land_on_source", True)),
             colour_hold=bool(d.get("colour_hold", True)),
+            rotate=int(d.get("rotate", 0)) % 360,
         )
         r.validate()
         return r
@@ -163,6 +166,7 @@ class Recipe:
             "finish": copy.deepcopy(self.finish),
             "land_on_source": self.land_on_source,
             "colour_hold": self.colour_hold,
+            "rotate": self.rotate,
             "rounding": self.rounding,
             "light": self.light,
             "precision": self.precision,
@@ -216,6 +220,8 @@ class Recipe:
         if fmt not in ("webp", "png"):
             raise RecipeError("output format must be 'webp' or 'png'")
         from .kernels import METHODS
+        if self.rotate not in (0, 90, 180, 270):
+            raise RecipeError("rotate must be 0, 90, 180 or 270")
         for where, s in self.all_steps():
             for key in ("method", "model", "down"):
                 if s.get(key) in REMOVED:
@@ -345,6 +351,7 @@ class Recipe:
             **({"precision": self.precision} if self.precision != "fp32" and self.model_ids() else {}),
             # only matters with AI steps; recipes without any keep their old codes
             **({"colour_hold": self.colour_hold} if self.uses_ai() else {}),
+            **({"rotate": self.rotate} if self.rotate else {}),
         }
 
     def uses_ai(self) -> bool:
@@ -377,6 +384,8 @@ class Recipe:
             flags.append("h16")
         if not self.colour_hold and self.uses_ai():
             flags.append("drift")
+        if self.rotate:
+            flags.append(f"rot{self.rotate}")
         prefix = _clean(self.name) + "_" if self.name else ""
         tail = ("_" + "_".join(flags)) if flags else ""
         fixed = len(prefix) + len(lead) + len(fin) + len(tail) + 2

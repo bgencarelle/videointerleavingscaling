@@ -290,8 +290,11 @@ class IRN(nn.Module):
         outs, i = [], 0
         while i < x.shape[0]:
             chunk = x[i:i + self.micro]
+            k = chunk.shape[0]
+            if k < self.micro:   # always a full chunk, so a frame's result can't depend on its batch
+                chunk = torch.cat([chunk, chunk[-1:].expand(self.micro - k, *chunk.shape[1:])], 0)
             try:
-                y = self._tiled(fn, chunk, down) if self.tile else fn(chunk)
+                y = (self._tiled(fn, chunk, down) if self.tile else fn(chunk))[:k]
             except RuntimeError as e:
                 if "out of memory" not in str(e).lower():
                     raise
@@ -306,7 +309,7 @@ class IRN(nn.Module):
                     raise
                 continue
             outs.append(y.float())
-            i += chunk.shape[0]
+            i += k
         return torch.cat(outs, 0)
 
     def down(self, x: torch.Tensor) -> torch.Tensor:
