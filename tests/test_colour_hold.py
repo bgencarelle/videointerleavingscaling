@@ -120,3 +120,21 @@ def test_hold_keeps_sub_level_drift_from_piling_up():
                     y = apply_step(y, st, ctx)
             drift[hold] = (y - x0).mean((0, 2, 3)).abs().max().item() * 255
         assert drift[True] < 0.3, (steps, drift)
+
+
+def test_lead_in_is_not_held():
+    """The lead-in runs once on source-size frames: no hold there, even
+    though the context's cycle starts at 1 (the hold's copies of huge
+    frames ran a Mac out of GPU memory)."""
+    from faceloop.engine import run_lead_in
+    x = torch.rand(1, 3, 24, 32)
+    lead = [{"op": "resize", "method": "nearest", "width": 16}, {"op": "edi", "method": "hqx", "scale": 2}]
+    r = Recipe.from_dict({"lead_in": lead, "cycles": {"A": [{"op": "resize", "method": "area", "width": "loop"}]},
+                          "pattern": ["A"], "iterations": 1, "save_every": 1, "finish": []})
+    outs = []
+    for hold in (True, False):
+        ctx = _ctx("encoded", hold)
+        ctx.loop = None
+        outs.append(run_lead_in(x.clone(), r, ctx))
+        assert ctx.cycle == 1
+    assert torch.equal(outs[0], outs[1])
