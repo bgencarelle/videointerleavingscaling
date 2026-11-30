@@ -1059,10 +1059,14 @@ def plan_sizes(recipe: Recipe, src: Size, models=None) -> dict:
                                                else scale_of(st) if st.get("op") in ("model", "xbr", "edi", "vsr")
                                                else None),
                          "dir": st.get("direction"), "turned": turned,
+                         "orient": st.get("op") if st.get("op") in ORIENT_OPS else None,
                          "increments": (len(gradual_sizes(before, after, st["gradual"]["by"], st["gradual"]["amount"]))
                                         if st.get("op") == "resize" and st.get("gradual") else None),
                          "error": round(aspect_error(after, _swap(src) if turned else src), 3),
                          "note": "" if ok else "scale unknown until loaded"})
+        if rows and orient_net(steps):
+            back = f"then turned / mirrored back to {cur.width}×{cur.height} (automatic)"
+            rows[-1]["note"] = (rows[-1]["note"] + "; " if rows[-1]["note"] else "") + back
         if land is not None and cur != land:
             rows.append({"width": land.width, "height": land.height, "from": [cur.width, cur.height],
                          "raw": None, "scale": None, "error": round(aspect_error(land, src), 3),
@@ -1289,8 +1293,9 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
     save_pts = set(recipe.save_points())
     contact_idx = set(contact_indices(len(frames), ident["root"]))
     contact_names = {frames[i].name for i in contact_idx}
-    last_of_cycle = {k: max(i for i in range(1, recipe.iterations + 1) if recipe.cycle_at(i) == k)
-                     for k in set(recipe.pattern) if any(recipe.cycle_at(i) == k for i in range(1, recipe.iterations + 1))}
+    from .contact import capture_runs
+    sheet_runs_ = capture_runs(recipe)   # cycle runs the contact sheets show (see contact.py)
+    per_run = getattr(on_contact, "per_run", False)
 
     ctx = StepContext(src=src, transfer=transfer, light=recipe.light, rounding=recipe.rounding,
                       resizer=KernelResizer(), models=models, precision=recipe.precision,
@@ -1407,7 +1412,7 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
         cname = recipe.cycle_at(ci)
         ctx.cycle = ci
         work.release_before(ci - 1)
-        want_all = ci == last_of_cycle.get(cname) and on_contact is not None
+        want_all = ci in sheet_runs_ and on_contact is not None
 
         def read(i):
             return loader.submit(work.read, ci - 1, i, min(n, i + bs))
@@ -1423,10 +1428,12 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
             want = [k for k, p in enumerate(names) if p.name in contact_names] if want_all else []
             capture = None
             if want:
-                def capture(step_i, t, _c=cname, _w=want, _b=names):
-                    on_contact(_c, step_i, [_b[k].name for k in _w], to_uint8(t[_w]))
+                def capture(step_i, t, _c=cname, _w=want, _b=names, _r=ci):
+                    on_contact(_c, step_i, [_b[k].name for k in _w], to_uint8(t[_w]),
+                               **({"run": _r} if per_run else {}))
             t1 = time.time()
-            x = _cycle_throttled(x, cycles[cname], ctx, lock, capture, want, cname, names, on_contact, i)
+            x = _cycle_throttled(x, cycles[cname], ctx, lock, capture, want, cname, names,
+                                 (lambda *a, _r=ci: on_contact(*a, run=_r)) if per_run else on_contact, i)
             _sync(x.device)          # so the GPU's time counts as steps, not as the write after it
             tm["steps"] += time.time() - t1
             yield i, x
@@ -1460,8 +1467,8 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
             work.set_loop(ctx.loop)
         work.complete(ci, persist=ci in save_pts)
         completed = ci
-        if recorder is not None and ci > 0 and ci == last_of_cycle.get(recipe.cycle_at(ci)):
-            recorder.build()
+        if recorder is not None and ci in save_pts:
+            recorder.build(ci)
 
     try:
         for ci in range(resume_stage, recipe.iterations + 1):

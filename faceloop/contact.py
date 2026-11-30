@@ -1,13 +1,21 @@
 """Contact sheets: what each step of a cycle does, on the same frames.
 
-For the last run of each cycle in a pass (last A, last B, ...), the cycle's
-input and the result of every step are kept for a few fixed random frames
-(the same frames for every pass of a source). They are stored as small PNGs
-under <pass>/.contact/ while batches run, and composed into
-<pass>/contact_<cycle>.png: one row per frame, one column per step.
+Every saved loop (c25, c50, ...) gets its own set of sheets: for each cycle
+of the pattern, its last run up to that save (for c25 with pattern A, B:
+A from cycle 25, B from cycle 24). For those runs the cycle's input and
+the result of every step are kept for a few fixed random frames (the same
+frames for every pass of a source), stored as small PNGs under
+<pass>/.contact/r<run>_<cycle>/ while batches run, and composed into
+<pass>/contact/c<save>_<cycle>.png at each save. Old passes have
+<pass>/contact_<cycle>.png instead (last runs only). A sheet has one
+column per step and two rows per frame:
+the whole frame, and the middle of it enlarged (the same part of the
+picture in every column).
 
-Every image is scaled to the same row height with nearest, so tiny sizes
-show their real pixels.
+Every image is scaled to the same row height with nearest. Whole frames
+are usually shrunk to fit the row, which hides most of what a step does
+to the pixels; the enlarged middle shows a quarter of the width, so a
+small frame's real pixels show as blocks and a big frame is near 1:1.
 """
 from __future__ import annotations
 
@@ -19,7 +27,9 @@ from PIL import Image, ImageDraw, ImageFont
 
 ROW_H = 240
 PAD = 6
-LABEL_H = 34
+LABEL_H = 40
+TITLE_H = 24
+DETAIL = 0.25     # the enlarged middle: this share of the width and height
 NAME_W = 110
 BG = (24, 24, 24)
 FG = (230, 230, 230)
@@ -80,8 +90,51 @@ def step_label(s: dict) -> str:
     return op or "?"
 
 
+def sheet_label(s: dict) -> str:
+    """A step's column heading: what it does; the size is on each picture."""
+    return step_label(s).split("->")[0].strip()
+
+
+def _wrap(text: str, width: int, font, draw) -> list[str]:
+    """Up to two lines that fit `width` pixels; the second is cut with ... ."""
+    words, lines, cur = text.split(" "), [], ""
+    for w in words:
+        t = (cur + " " + w).strip()
+        if draw.textlength(t, font=font) <= width or not cur:
+            cur = t
+        else:
+            lines.append(cur)
+            cur = w
+    lines.append(cur)
+    if len(lines) > 2:
+        lines = [lines[0], " ".join(lines[1:])]
+    if draw.textlength(lines[-1], font=font) > width:
+        while lines[-1] and draw.textlength(lines[-1] + "...", font=font) > width:
+            lines[-1] = lines[-1][:-1]
+        lines[-1] += "..."
+    return lines
+
+
+def sheet_runs(recipe) -> dict[int, dict[str, int]]:
+    """{save point: {cycle name: the run (cycle number) its sheet shows}}:
+    each cycle's last run up to that save."""
+    out, last = {}, {}
+    saves = set(recipe.save_points())
+    for i in range(1, recipe.iterations + 1):
+        last[recipe.cycle_at(i)] = i
+        if i in saves:
+            out[i] = dict(last)
+    return out
+
+
+def capture_runs(recipe) -> set[int]:
+    """The cycle runs whose steps are captured for sheets."""
+    return {r for per in sheet_runs(recipe).values() for r in per.values()}
+
+
 class ContactRecorder:
     """Pass to run_pass(on_contact=...). Keeps captures on disk across batches."""
+    per_run = True   # run_pass passes run=<cycle number> with each capture
 
     def __init__(self, folder: Path, recipe):
         self.folder = Path(folder)
@@ -91,27 +144,32 @@ class ContactRecorder:
         self.auto: set = set()
         self.n_lead = 0
 
-    def __call__(self, cycle: str, step_i: int, names: list[str], imgs: np.ndarray):
-        d = self.dir / cycle
+    def __call__(self, cycle: str, step_i: int, names: list[str], imgs: np.ndarray, run: int = 0):
+        d = self.dir / f"r{run:04d}_{cycle}"
         d.mkdir(parents=True, exist_ok=True)
         for name, img in zip(names, imgs):
             Image.fromarray(img).save(d / f"{name}__{step_i + 1:02d}.png", compress_level=1)
 
     def labels(self, cycle: str) -> list[str]:
         steps = self.cycles[cycle]
-        labels = [step_label(s) for s in steps]
+        labels = [sheet_label(s) for s in steps]
         if cycle in self.auto:
             labels = ["(lead-in) " + lab for lab in labels[:self.n_lead]] + labels[self.n_lead:]
         return ["cycle start"] + labels
 
-    def build(self) -> list[Path]:
+    def build(self, save: int) -> list[Path]:
+        """The sheets of saved loop `save`, one per cycle of the pattern."""
         out = []
-        if not self.dir.is_dir():
-            return out
-        for cdir in sorted(p for p in self.dir.iterdir() if p.is_dir()):
-            sheet = build_sheet(cdir, self.labels(cdir.name) if cdir.name in self.recipe.cycles else None)
+        for cyc, run in sorted(sheet_runs(self.recipe).get(save, {}).items()):
+            cdir = self.dir / f"r{run:04d}_{cyc}"
+            if not cdir.is_dir():
+                continue
+            title = (f"saved loop c{save}  ·  cycle {cyc}, as it ran in cycle {run}"
+                     + ("" if run == save else f" (its last run before c{save})"))
+            sheet = build_sheet(cdir, self.labels(cyc) if cyc in self.recipe.cycles else None, title)
             if sheet is not None:
-                path = self.folder / f"contact_{cdir.name}.png"
+                path = self.folder / "contact" / f"c{save:04d}_{cyc}.png"
+                path.parent.mkdir(exist_ok=True)
                 tmp = path.with_name("." + path.name + ".tmp")
                 sheet.save(tmp, "PNG", compress_level=3)
                 tmp.replace(path)
@@ -119,7 +177,15 @@ class ContactRecorder:
         return out
 
 
-def build_sheet(cdir: Path, labels: list[str] | None) -> Image.Image | None:
+def _detail(im: Image.Image) -> Image.Image:
+    """The middle DETAIL of the frame (same share of the picture at any size)."""
+    w, h = im.size
+    cw, ch = max(1, round(w * DETAIL)), max(1, round(h * DETAIL))
+    left, top = (w - cw) // 2, (h - ch) // 2
+    return im.crop((left, top, left + cw, top + ch))
+
+
+def build_sheet(cdir: Path, labels: list[str] | None, title: str = "") -> Image.Image | None:
     files = {}
     for p in cdir.glob("*.png"):
         m = re.match(r"(.+)__(\d+)\.png$", p.name)
@@ -129,7 +195,7 @@ def build_sheet(cdir: Path, labels: list[str] | None) -> Image.Image | None:
         return None
     names = sorted(files)
     cols = sorted({k for v in files.values() for k in v})
-    # column widths from the first frame that has each column
+    # column widths from the frames that have each column
     widths = {}
     for c in cols:
         for n in names:
@@ -137,27 +203,36 @@ def build_sheet(cdir: Path, labels: list[str] | None) -> Image.Image | None:
                 with Image.open(files[n][c]) as im:
                     widths[c] = max(widths.get(c, 0), round(im.width * ROW_H / im.height))
     W = NAME_W + sum(widths[c] + PAD for c in cols) + PAD
-    H = LABEL_H + len(names) * (ROW_H + PAD) + PAD
+    top = TITLE_H if title else 0
+    H = top + LABEL_H + len(names) * 2 * (ROW_H + PAD) + PAD
     sheet = Image.new("RGB", (W, H), BG)
     draw = ImageDraw.Draw(sheet)
     f_lab, f_small = _font(13), _font(11)
+    if title:
+        draw.text((6, 4), title, fill=FG, font=_font(15))
     x = NAME_W
     for c in cols:
         lab = labels[c] if labels and c < len(labels) else f"step {c}"
-        draw.text((x + 2, 4), lab[:40], fill=FG, font=f_lab)
+        for k, line in enumerate(_wrap(lab, widths[c], f_lab, draw)):
+            draw.text((x + 2, top + 3 + k * 16), line, fill=FG, font=f_lab)
         x += widths[c] + PAD
     for r, n in enumerate(names):
-        y = LABEL_H + r * (ROW_H + PAD)
-        draw.text((6, y + 4), n[:16], fill=DIM, font=f_small)
-        x = NAME_W
-        for c in cols:
-            p = files[n].get(c)
-            if p is not None:
-                with Image.open(p) as im:
-                    size_txt = f"{im.width}x{im.height}"
-                    w = round(im.width * ROW_H / im.height)
-                    sheet.paste(im.convert("RGB").resize((w, ROW_H), Image.NEAREST), (x, y))
-                draw.text((x + 3, y + ROW_H - 15), size_txt, fill=FG, font=f_small,
-                          stroke_width=2, stroke_fill=(0, 0, 0))
-            x += widths[c] + PAD
+        for part in (0, 1):
+            y = top + LABEL_H + (2 * r + part) * (ROW_H + PAD)
+            draw.text((6, y + 4), n[:16] if part == 0 else "middle, enlarged", fill=DIM, font=f_small)
+            x = NAME_W
+            for c in cols:
+                p = files[n].get(c)
+                if p is not None:
+                    with Image.open(p) as im:
+                        im = im.convert("RGB")
+                        size_txt = f"{im.width}x{im.height}"
+                        if part:
+                            im = _detail(im)
+                        w = round(im.width * ROW_H / im.height)
+                        sheet.paste(im.resize((w, ROW_H), Image.NEAREST), (x, y))
+                    if part == 0:
+                        draw.text((x + 3, y + ROW_H - 15), size_txt, fill=FG, font=f_small,
+                                  stroke_width=2, stroke_fill=(0, 0, 0))
+                x += widths[c] + PAD
     return sheet

@@ -1138,7 +1138,8 @@ class App:
                 "iterations": info.get("iterations"), "saves": saves,
                 "save_dirs": [str(folder / f"c{n:04d}") for n in saves],
                 "chained_from": info.get("source", {}).get("chained_from"),
-                "contact": [str(p) for p in sorted(folder.glob("contact_*.png"))],
+                "contact": [str(p) for p in sorted(folder.glob("contact_*.png"))],   # passes before sheets per save
+                "sheets": _sheets_by_save(folder),
                 "sample": sample, "recipe": {k: info.get(k) for k in
                                              ("name", "lead_in", "cycles", "pattern", "iterations",
                                               "save_every", "finish", "land_on_source", "rounding",
@@ -1193,6 +1194,16 @@ class App:
         if p.suffix.lower() not in (".png", ".webp", ".jpg", ".jpeg"):
             return False
         return any(p.is_relative_to(r) for r in self.allowed_roots())
+
+
+def _sheets_by_save(folder: Path) -> dict:
+    """{"25": [sheet paths], ...}: each saved loop's contact sheets."""
+    out: dict = {}
+    d = folder / "contact"
+    if d.is_dir():
+        for p in sorted(d.glob("c*_*.png")):
+            out.setdefault(str(int(p.name[1:5])), []).append(str(p))
+    return out
 
 
 def _read_notes(folder: Path) -> dict:
