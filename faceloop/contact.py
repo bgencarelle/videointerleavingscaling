@@ -62,6 +62,8 @@ def step_label(s: dict) -> str:
         return f"chroma {s.get('mode', '420')}"
     if op == "rotate":
         return f"turn {s['angle']}°"
+    if op == "mirror":
+        return "mirror " + ("↔" if s.get("axis", "x") == "x" else "↕")
     if op == "compress":
         from .compress import describe
         return describe(s)

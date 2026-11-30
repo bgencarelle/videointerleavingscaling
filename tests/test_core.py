@@ -566,7 +566,7 @@ def test_turn_step_sizes_follow_the_turned_frame():
     assert [(x["width"], x["height"]) for x in rows] == [(16, 24), (8, 12), (16, 24)]
     assert all(x["error"] == 0 for x in rows) and rows[1]["turned"]
     assert p["stable"] and p["saved"] == [48, 32]
-    assert any("turned back -> 24x16" in line for line in describe_plan(r, src))
+    assert any("turned / mirrored back -> 24x16" in line for line in describe_plan(r, src))
     ctx = StepContext(src=src, transfer=Transfer(), light="encoded", rounding="srgb",
                       resizer=KernelResizer(), models=None, loop=Size(24, 16))
     x = torch.rand(1, 3, 16, 24)
@@ -638,3 +638,33 @@ def test_gradual_in_a_pass(tmp_path, light):
                 pattern=["A"], iterations=2, save_every=2, light=light)
     res = run_pass(r, src, tmp_path / "out", device=torch.device("cpu"))
     assert len(list((res.folder / "c0002").glob("*.webp"))) == 8
+
+
+def test_mirror_step():
+    from faceloop.engine import StepContext, apply_step, orient_net, plan_sizes, run_steps
+    from faceloop.colour import Transfer
+    ctx = StepContext(src=Size(24, 16), transfer=Transfer(), light="encoded", rounding="srgb",
+                      resizer=KernelResizer(), models=None, loop=Size(24, 16))
+    x = torch.rand(1, 3, 16, 24)
+    mx, my = {"op": "mirror", "axis": "x"}, {"op": "mirror", "axis": "y"}
+    assert torch.equal(apply_step(x, mx, ctx), torch.flip(x, (-1,)))
+    # a part that doesn't flip back is flipped back at its end, however it mixes turns and mirrors
+    for steps in ([mx], [my], [mx, {"op": "rotate", "angle": 90}], [{"op": "rotate", "angle": 90}, my],
+                  [mx, my, {"op": "rotate", "angle": 180}]):
+        assert torch.equal(run_steps(x, steps, ctx, None), x)
+    assert not orient_net([mx, mx]) and not orient_net([mx, my, {"op": "rotate", "angle": 180}])
+    assert orient_net([mx, {"op": "rotate", "angle": 90}])
+    # nearest leans one way; mirrored around it, it leans the other
+    near = {"op": "resize", "method": "nearest", "width": 17}
+    a = run_steps(x, [near, {"op": "resize", "method": "nearest", "width": "loop"}], ctx, None)
+    b = run_steps(x, [mx, near, {"op": "resize", "method": "nearest", "width": "loop"}], ctx, None)
+    assert a.shape == b.shape == x.shape
+    r = _recipe(cycles={"A": [mx, {"op": "rotate", "angle": 90}, {"op": "resize", "method": "area", "width": 8},
+                              {"op": "resize", "method": "bicubic", "width": "loop"}]}, pattern=["A"], finish=[],
+                lead_in=[{"op": "resize", "method": "area", "width": 24}])
+    assert "mx" in r.slug()
+    rows = plan_sizes(r, Size(48, 32))["cycles"]["A"]
+    assert [(q["width"], q["height"]) for q in rows] == [(24, 16), (16, 24), (8, 12), (16, 24)]
+    for bad in ({"op": "mirror", "axis": "z"}, {"op": "mirror", "width": 8}):
+        with pytest.raises(RecipeError):
+            _recipe(finish=[bad])

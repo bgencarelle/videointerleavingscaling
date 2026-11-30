@@ -54,6 +54,9 @@ Step kinds
     other way. A width after a quarter turn is the turned frame's width.
     The lead-in, each cycle and the finish start the way the source stands
     and are turned back at their end if their turns don't add up to 0
+{"op": "mirror", "axis": "x"}
+    flip the frames left-right ("x") or top-bottom ("y"); lossless. Like
+    turns, a part that doesn't flip them back is flipped back at its end
 
 `width` is pixels, or "source" (source width), or "loop" (the loop size;
 not allowed in the lead-in, which defines it). The GUI offers only widths
@@ -371,6 +374,9 @@ class Recipe:
             elif op == "compress":
                 from .compress import validate as compress_validate
                 compress_validate(s, where)
+            elif op == "mirror":
+                if s.get("axis", "x") not in ("x", "y") or set(s) - {"op", "axis"}:
+                    raise RecipeError(f"{where}: a mirror takes only an axis: x (left-right) or y (top-bottom)")
             elif op == "rotate":
                 if s.get("angle") not in (90, 180, 270):
                     raise RecipeError(f"{where}: a turn is 90, 180 or 270 degrees")
@@ -528,6 +534,8 @@ def _step_slug(s: dict) -> str:
                 f"{KERNEL_SHORT.get(d, d)}{KERNEL_SHORT.get(u, u)}")
     if s.get("op") == "rotate":
         return f"t{s['angle']}"
+    if s.get("op") == "mirror":
+        return f"m{s.get('axis', 'x')}"
     if s.get("op") == "compress":
         from .compress import slug as compress_slug
         return compress_slug(s)
