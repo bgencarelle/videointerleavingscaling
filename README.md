@@ -277,6 +277,12 @@ A recipe is a JSON file with three parts:
   `"linear"`; new recipes in the GUI start at `"encoded"`, which keeps the
   colours steady over many cycles (linear light slowly brightens textured
   areas in a loop: about 10 of 255 over 25 cycles of area ÷4 → Lanczos).
+- `rotate`: `0` (default), `90`, `180` or `270`. The frames are turned that
+  many degrees (counter-clockwise) for the whole pass and turned back when
+  saved, so the same recipe decays in another direction (interlace lines,
+  sideways colour smear, the edge methods' creep, the AI's grain) while the
+  saved copies still line up with the source. With 90/270 the recipe's
+  widths are of the turned frame.
 - `colour_hold`: `true` (default) or `false`. After each AI step (model,
   IRN, video AI) the broad colour and brightness are put back to what went
   in; detail, edges and texture stay the model's. Without it the models

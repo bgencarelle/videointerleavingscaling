@@ -435,3 +435,33 @@ upscalers by family, IRN, BasicVSR, and NNEDI3, a small neural net), and
 **colour & video effect** (colour resolution, interlace, squash & stretch).
 Recipes are unchanged underneath: xBR is still `{"op": "xbr"}`, NNEDI3 an
 `edi` method, IRN and BasicVSR their own ops.
+
+## Grouped by look
+
+The resize filters and the edge & pixel-art upscalers are grouped in Build by
+how they look, measured enlarging x2 (area halving first) on three photos and
+a hard-edged chart: fine detail kept (mean |high-pass| against the original)
+and overshoot at a hard edge (the halo that reads as sharpening, as % of the
+step). Each method's hint shows its two numbers.
+
+| Group | Detail | Halo | Members |
+|---|---|---|---|
+| hard pixels | blocks | 0 | Nearest, Area; Scale2x/3x, MMPX |
+| soft, no halos | 21-33 | 0-4% | B-spline, Gaussian, Bilinear, Mitchell |
+| clean, no halos | 42-61 | 0 | Hermite; Super-xBR, hqx, Super Eagle, xBR, ScaleFX |
+| crisp, light halos | 41-69 | 5-15% | wavelet 5/3, EWA Robidoux (both), Bicubic, Lanczos 2 lobes, Magic Kernel Sharp; 2xSaI, EEDI2, Super 2xSaI, DCCI, NEDI |
+| sharpening, strong halos | 36-62 | 17-21% | Lanczos 3/4/8, EWA Lanczos, DCT, FFT, wavelet 9/7; ICBI |
+
+Shrinking, the filters differ mostly in aliasing rather than halos. AI models
+stay grouped by family (measured: Real-ESRGAN x4plus and the anime-video model
+21% halo; waifu2x photo 17%; waifu2x denoise 12.5%).
+
+## Same result in any batch
+
+A frame's result doesn't depend on which frames share its batch, so a quick
+try matches the pass and a pass's last (smaller) batch matches the rest:
+AI models (and IRN) always run full chunks, padding a short one with copies
+of its last frame, and on the CPU the colour curves run in float64 (the CPU's
+vector maths gave a block's leftover elements a slightly different pow()).
+Before, with an AI step in the cycle, 13-23% of values differed after 30
+cycles between a batch of 4 and one frame at a time.

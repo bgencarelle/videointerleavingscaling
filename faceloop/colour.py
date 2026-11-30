@@ -257,6 +257,11 @@ class Transfer:
         return banded(lambda t: self._apply_all(t, fn), x)
 
     def _apply_all(self, x: torch.Tensor, fn: str) -> torch.Tensor:
+        if x.device.type == "cpu" and x.dtype == torch.float32:
+            # the CPU's vector maths gives a block's leftover elements a slightly
+            # different pow(), so the last bit depended on the tensor's size (a
+            # frame's result on its batch); in float64 that can't reach float32
+            return self._apply_all(x.double(), fn).float()
         if self.same:
             return getattr(self.curves[0], fn)(x)
         return torch.cat([getattr(c, fn)(x[:, i:i + 1]) for i, c in enumerate(self.curves)], dim=1)

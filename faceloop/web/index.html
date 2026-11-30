@@ -169,6 +169,11 @@
       <select id="light"><option value="encoded">on the stored values (colours stay steady)</option><option value="linear">in linear light (slowly brightens over many cycles)</option></select></div>
     <div class="hint">Stored values blend the file's numbers directly, like most apps, and keep the colours steady however many cycles run. Linear light blends like real light (bright edges stay bright), but in a loop textured areas slowly get brighter.</div>
     <div class="row">
+      <label class="f">Turn frames</label>
+      <select id="rotate"><option value="0">no</option><option value="90">90° for the pass, back when saved</option>
+        <option value="180">180° for the pass, back when saved</option><option value="270">270° for the pass, back when saved</option></select></div>
+    <div class="hint">The same recipe with its decay running in another direction: interlace lines, sideways colour smear, the edge methods' creep and the AI's grain all follow the frame. Saved copies come out the way the source stands, so masks still fit. With 90° or 270°, sizes here are for the turned frame.</div>
+    <div class="row">
       <label class="f">AI colour</label>
       <label><input type="checkbox" id="hold"> hold the colours steady after AI steps</label></div>
     <div class="hint">AI models shift colour a little on every pass (waifu2x darkens, IRN turns pink), and a loop piles that up. This keeps each AI step's broad colour and brightness at what went in, and leaves its detail, edges and texture as the model made them.</div>
@@ -330,14 +335,17 @@ const fileUrl = p => "/api/file?path=" + encodeURIComponent(p);
 const thumbUrl = (p, w) => "/api/thumb?w=" + w + "&path=" + encodeURIComponent(p);
 
 // ------------------------------------------------------------------ state
-// Lanczos is one entry here, with a lobes choice next to it (lanczos2/4/8 underneath)
+// Grouped by how they look, measured enlarging x2 (fine detail kept, and overshoot at a
+// hard edge: the halo that reads as sharpening). Lanczos is one entry with a lobes choice
+// (2 lobes measures as "crisp", 3/4/8 as "sharpening"); when shrinking, the filters differ
+// mostly in aliasing instead.
 const KERNEL_GROUPS = [
-  ["blocky / exact", ["nearest", "area"]],
-  ["soft", ["bilinear", "bspline", "hermite", "gaussian", "mitchell"]],
-  ["sharp", ["bicubic", "lanczos", "magic"]],
-  ["round (EWA)", ["ewa_lanczos", "ewa_robidoux", "ewa_robidouxsharp"]],
-  ["frequency", ["dct", "fft", "wavelet53", "wavelet97"]],
-  ["detail-keeping shrinks", ["dpid", "perceptual"]],
+  ["hard pixels", ["nearest", "area"]],
+  ["soft, no halos", ["bspline", "gaussian", "bilinear", "mitchell"]],
+  ["clean, no halos", ["hermite"]],
+  ["crisp, light halos", ["wavelet53", "ewa_robidoux", "bicubic", "ewa_robidouxsharp", "magic"]],
+  ["sharpening, strong halos", ["lanczos", "ewa_lanczos", "dct", "fft", "wavelet97"]],
+  ["shrinking only, keeps detail", ["dpid", "perceptual"]],
 ];
 const KERNELS = KERNEL_GROUPS.flatMap(g => g[1]);
 const LANCZOS = {2: "lanczos2", 3: "lanczos", 4: "lanczos4", 8: "lanczos8"};
@@ -353,10 +361,12 @@ const NO_AA = ["nearest", "area", "dpid", "perceptual", "wavelet53", "wavelet97"
 const NO_FP = m => m.startsWith("ewa_") || ["dct", "fft", "wavelet53", "wavelet97"].includes(m);
 // the "edge & pixel-art upscaler" step type; xBR is its own op underneath
 // (recipes: {"op": "xbr"}), NNEDI3 (a small neural net) is listed under AI
+// grouped by how they look, measured the same way as the resize filters
 const EDI_GROUPS = [
-  ["edge-directed", [["dcci", "DCCI"], ["nedi", "NEDI"], ["icbi", "ICBI"], ["eedi2", "EEDI2"]]],
-  ["pixel art (emulators)", [["xbr", "xBR"], ["superxbr", "Super-xBR"], ["mmpx", "MMPX"], ["scale2x", "Scale2x / EPX"], ["scale3x", "Scale3x"],
-    ["2xsai", "2xSaI"], ["super2xsai", "Super 2xSaI"], ["supereagle", "Super Eagle"], ["hqx", "hqx (hq2x/3x/4x)"], ["scalefx", "ScaleFX"]]],
+  ["hard pixels", [["scale2x", "Scale2x / EPX"], ["scale3x", "Scale3x"], ["mmpx", "MMPX"]]],
+  ["clean lines, no halos", [["superxbr", "Super-xBR"], ["hqx", "hqx (hq2x/3x/4x)"], ["supereagle", "Super Eagle"], ["xbr", "xBR"], ["scalefx", "ScaleFX"]]],
+  ["crisp, light halos", [["2xsai", "2xSaI"], ["eedi2", "EEDI2"], ["super2xsai", "Super 2xSaI"], ["dcci", "DCCI"], ["nedi", "NEDI"]]],
+  ["sharpening, strong halos", [["icbi", "ICBI"]]],
 ];
 // the four step types, and which one a step belongs to
 const KINDS = [["resize", "resize"], ["edge", "edge & pixel-art upscaler"], ["ai", "AI"], ["fx", "colour & video effect"]];
@@ -429,15 +439,22 @@ const HINT = {
   video: {fields: "Keeps one field (every other line) and rebuilds the rest, like interlaced video.",
     squash: "Squeezes one axis with one filter and stretches it back with another, like anamorphic or low-resolution video."},
 };
+const MEASURED = {"nearest":[94,0.1],"area":[94,0.1],"bilinear":[30,0.1],"bicubic":[41,11.3],"lanczos":[44,16.9],"lanczos2":[41,13.0],"lanczos4":[45,17.5],"lanczos8":[48,19.2],"mitchell":[33,4.1],"bspline":[21,0.1],"hermite":[49,0.1],"gaussian":[28,0.1],"magic":[44,14.7],"ewa_lanczos":[36,16.9],"ewa_robidoux":[37,9.7],"ewa_robidouxsharp":[42,14.7],"dct":[53,19.2],"fft":[62,19.7],"wavelet53":[43,5.2],"wavelet97":[52,20.9],"dcci":[44,14.1],"nedi":[45,13.0],"icbi":[44,18.6],"eedi2":[42,8.0],"nnedi3":[44,12.5],"mmpx":[94,0.1],"scale2x":[94,0.1],"scale3x":[78,0.1],"2xsai":[41,6.9],"super2xsai":[69,13.0],"supereagle":[56,0.1],"hqx":[43,0.1],"superxbr":[42,0.1],"scalefx":[61,0.1],"xbr":[57,0.1]};   // [fine detail %, halo %] enlarging x2 (see KERNEL_GROUPS)
+function measuredText(m) {
+  const v = MEASURED[m];
+  if (!v || ["nearest", "area", "scale2x", "scale3x", "mmpx"].includes(m)) return "";
+  return ` <span style="opacity:.7">(measured enlarging ×2: ${v[0]}% of the fine detail, ${v[1] < 1 ? "no" : v[1] + "%"} halo)</span>`;
+}
 function stepHint(s) {
   let h = HINT.op[s.op] || "";
   let sub = "";
-  if (s.op === "resize") sub = HINT.resize[s.method];
-  else if (s.op === "edi") sub = HINT.edi[s.method];
+  if (s.op === "resize") sub = HINT.resize[s.method] && HINT.resize[s.method] + measuredText(s.method);
+  else if (s.op === "edi") sub = HINT.edi[s.method] && HINT.edi[s.method] + measuredText(s.method);
+  else if (s.op === "xbr") sub = HINT.edi.xbr + measuredText("xbr");
   else if (s.op === "chroma") sub = HINT.chroma[s.mode || "420"];
   else if (s.op === "video") sub = HINT.video[s.mode || "fields"];
   else if (s.op === "model") { const m = MODELS.find(x => x.id === s.model); sub = m && m.description; }
-  if (sub && (["resize", "chroma", "video"].includes(s.op) || s.method === "nnedi3")) return sub;   // the method says it all
+  if (sub && (["resize", "chroma", "video", "xbr"].includes(s.op) || s.method === "nnedi3")) return sub;   // the method says it all
   return sub ? `${sub} <span style="opacity:.7">· ${h}</span>` : h;
 }
 const CHROMA = [["420", "4:2:0"], ["422", "4:2:2"], ["411", "4:1:1 (DV)"], ["410", "4:1:0 (YUV9)"]];
@@ -449,14 +466,14 @@ let state = {
   pattern: ["A"], iterations: 200, save_every: 25,
   finish: [{op: "resize", method: "bicubic", width: "source"}],
   land_on_source: true,
-  rounding: "srgb", light: "encoded", colour_hold: true, precision: "fp16", output: {format: "webp", quality: 95, sharp_yuv: true},
+  rounding: "srgb", light: "encoded", colour_hold: true, rotate: 0, precision: "fp16", output: {format: "webp", quality: 95, sharp_yuv: true},
 };
 let preview = null;
 
 function recipe() {
   return {name: state.name, lead_in: state.lead_in, cycles: state.cycles, pattern: state.pattern,
           iterations: state.iterations, save_every: state.save_every, finish: state.finish,
-          land_on_source: state.land_on_source, rounding: state.rounding, light: state.light, colour_hold: state.colour_hold, precision: state.precision, output: state.output};
+          land_on_source: state.land_on_source, rounding: state.rounding, light: state.light, colour_hold: state.colour_hold, rotate: state.rotate, precision: state.precision, output: state.output};
 }
 
 function defaultStep(op) {
@@ -746,6 +763,7 @@ function render() {
   $("#rounding").value = state.rounding;
   $("#light").value = state.light;
   $("#hold").checked = state.colour_hold !== false;
+  $("#rotate").value = String(state.rotate || 0);
   $("#precision").value = state.precision;
   $("#format").value = state.output.format;
   $("#land").value = state.land_on_source === false ? "0" : "1";
@@ -859,6 +877,7 @@ function bind() {
   $("#rounding").onchange = e => { state.rounding = e.target.value; changed(); };
   $("#light").onchange = e => { state.light = e.target.value; changed(); };
   $("#hold").onchange = e => { state.colour_hold = e.target.checked; changed(); };
+  $("#rotate").onchange = e => { state.rotate = +e.target.value; changed(); };
   $("#precision").onchange = e => { state.precision = e.target.value; changed(); };
   $("#land").onchange = e => { state.land_on_source = e.target.value === "1"; changed(); };
   $("#format").onchange = e => { state.output = e.target.value === "png" ? {format: "png"} : {format: "webp", quality: 95, sharp_yuv: true}; changed(); };
@@ -925,7 +944,7 @@ function loadRecipe(r) {
        cycles: Object.fromEntries(Object.entries(r.cycles || {}).map(([k, v]) => [k, splitLanding(v)]))};
   state = {name: r.name || "", lead_in: r.lead_in, cycles: r.cycles, pattern: r.pattern,
            iterations: r.iterations, save_every: r.save_every, finish: r.finish || [],
-           land_on_source: r.land_on_source !== false, rounding: r.rounding || "srgb", light: r.light || "linear", colour_hold: r.colour_hold !== false, precision: r.precision || "fp32",
+           land_on_source: r.land_on_source !== false, rounding: r.rounding || "srgb", light: r.light || "linear", colour_hold: r.colour_hold !== false, rotate: r.rotate || 0, precision: r.precision || "fp32",
            output: r.output || {format: "webp", quality: 95, sharp_yuv: true}};
   render();
 }

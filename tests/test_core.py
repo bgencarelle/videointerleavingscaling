@@ -527,3 +527,23 @@ def test_dpid_step_in_a_pass(tmp_path):
     assert len(list((res.folder / "c0002").glob("*.webp"))) == 8
     with pytest.raises(RecipeError):
         _recipe(cycles={"A": [{"op": "resize", "method": "dpid", "width": 8, "lambda": -1}]}, pattern=["A"])
+
+
+@pytest.mark.parametrize("rot", [90, 180, 270])
+def test_rotate_turns_the_pass_and_back(tmp_path, rot):
+    """rotate: the pass runs on turned frames and saves them turned back, at
+    the source's size and orientation, in a folder of its own."""
+    src, _icc = _make_source(tmp_path)
+    base = dict(lead_in=[{"op": "resize", "method": "area", "width": 24}],
+                cycles={"A": [{"op": "xbr", "scale": 2}, {"op": "resize", "method": "area", "width": "loop"}]},
+                pattern=["A"], iterations=2, save_every=2)
+    plain = run_pass(_recipe(**base), src, tmp_path / "a", device=torch.device("cpu"))
+    turned = run_pass(_recipe(**base, rotate=rot), src, tmp_path / "b", device=torch.device("cpu"))
+    assert turned.folder.name != plain.folder.name and f"rot{rot}" in turned.folder.name
+    fa = sorted((plain.folder / "c0002").glob("*.webp"))
+    fb = sorted((turned.folder / "c0002").glob("*.webp"))
+    assert len(fa) == len(fb) and Image.open(fb[0]).size == Image.open(fa[0]).size
+    if rot == 180:   # 180 keeps every size; xBR and area are symmetric: the same picture
+        a = np.asarray(Image.open(fa[0]).convert("RGB"), np.float32)
+        b = np.asarray(Image.open(fb[0]).convert("RGB"), np.float32)
+        assert np.abs(a - b).mean() < 2.0

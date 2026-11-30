@@ -842,6 +842,12 @@ def check_pattern(recipe: Recipe, src: Size, models=None) -> tuple[dict, set]:
     return cycles, auto
 
 
+def work_size(recipe: Recipe, src: Size) -> Size:
+    """The frame size a pass works at: the source's, turned if the recipe
+    rotates the frames a quarter turn."""
+    return Size(src.height, src.width) if recipe.rotate in (90, 270) else src
+
+
 def describe_plan(recipe: Recipe, src: Size, models=None, cycles: dict | None = None,
                   auto: set | None = None) -> list[str]:
     """What a pass will do, step by step with sizes, for the log: the
@@ -889,6 +895,8 @@ def describe_plan(recipe: Recipe, src: Size, models=None, cycles: dict | None = 
         sets.append("AI colour hold " + ("on" if recipe.colour_hold else "off"))
     if recipe.model_ids():
         sets.append("AI " + ("half precision" if recipe.precision == "fp16" else "full precision"))
+    if recipe.rotate:
+        sets.append(f"frames turned {recipe.rotate} degrees for the pass and back when saved")
     lines.append("  settings: " + ", ".join(sets))
     return lines
 
@@ -1143,7 +1151,8 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
     if frame_limit:
         frames = frames[:frame_limit]
     w0, h0, icc = probe(frames[0])
-    src = Size(w0, h0)
+    src = work_size(recipe, Size(w0, h0))   # the frames as the pass sees them (turned, if rotate)
+    turns = recipe.rotate // 90
     curves, warn = curves_from_icc(icc)
     transfer = Transfer(curves)
 
@@ -1305,8 +1314,10 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
             nxt = read(i + step)
             tm["read"] += time.time() - t1
             for p, a in zip(frames[i:i + step], arrs):
-                if a.shape[:2] != (src.height, src.width):
-                    raise RecipeError(f"{p.name} is {a.shape[1]}x{a.shape[0]}, expected {src}")
+                if a.shape[:2] != (h0, w0):
+                    raise RecipeError(f"{p.name} is {a.shape[1]}x{a.shape[0]}, expected {w0}x{h0}")
+            if turns:
+                arrs = [np.ascontiguousarray(np.rot90(a, turns)) for a in arrs]
             t1 = time.time()
             x = lead_in_chunked(arrs, recipe, ctx, chunk, device, lock)
             _sync(x.device)
@@ -1399,6 +1410,8 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
                         t1 = time.time()
                         u8 = finish_chunked(x[c:c + chunk], recipe, ctx, chunk, lock)
                         tm["finish"] += time.time() - t1
+                        if turns:   # back the way the source frames stand
+                            u8 = np.ascontiguousarray(np.rot90(u8, -turns, axes=(1, 2)))
                         saved_size = Size(u8.shape[2], u8.shape[1])
                         cf = []
                         for p, img in zip(frames[i + c:i + c + u8.shape[0]], u8):
