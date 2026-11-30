@@ -170,8 +170,8 @@
     <div class="hint">Stored values blend the file's numbers directly, like most apps, and keep the colours steady however many cycles run. Linear light blends like real light (bright edges stay bright), but in a loop textured areas slowly get brighter.</div>
     <div class="row">
       <label class="f">AI colour</label>
-      <label><input type="checkbox" id="hold"> hold the colours steady after AI steps</label></div>
-    <div class="hint">AI models shift colour a little on every pass (waifu2x darkens, IRN turns pink), and a loop piles that up. This keeps each AI step's broad colour and brightness at what went in, and leaves its detail, edges and texture as the model made them.</div>
+      <label><input type="checkbox" id="hold"> hold the colours steady in the cycles</label></div>
+    <div class="hint">Every kind of step shifts colour a little on each pass, and a loop piles that up: AI models (waifu2x darkens, IRN turns pink), old video codecs (Cinepak turns green, MPEG-1 darkens), and classic filters in combination (nearest shrink then bicubic grow lifts the darks; Super Eagle and hq2x darken). This keeps each cycle step's broad colour and brightness at what went in, and leaves its detail, edges, blocks, noise and texture as the step made them. The lead-in and finish run once, so they're left alone.</div>
    </section>
 
    <section>
