@@ -106,6 +106,6 @@ def test_in_a_pass(tmp_path):
         Image.fromarray(rng.integers(0, 256, (24, 32, 3)).astype(np.uint8)).save(src / f"f{i}.png")
     rec = Recipe.from_dict({**BASE, "cycles": {
         "A": [{"op": "video", "mode": "fields", "field": "alternate", "rebuild": "cubic"}],
-        "B": [{"op": "video", "mode": "squash", "axis": "y", "factor": 0.5, "down": "dpid", "up": "catrom"}]}})
+        "B": [{"op": "video", "mode": "squash", "axis": "y", "factor": 0.5, "down": "dpid", "up": "bicubic"}]}})
     res = run_pass(rec, src, tmp_path / "out", device=torch.device("cpu"), contact=False)
     assert len(list((res.folder / "c0004").glob("*.webp"))) == 2

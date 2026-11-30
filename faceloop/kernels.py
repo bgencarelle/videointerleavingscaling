@@ -15,14 +15,12 @@ bilinear   triangle filter
 bicubic    Keys cubic, a = -0.5 (same as Pillow)
 lanczos    Lanczos-3; lanczos2 / lanczos4 / lanczos8 with that many lobes
 mitchell   Mitchell-Netravali BC-spline (B = C = 1/3)
-catrom     Catmull-Rom (B = 0, C = 1/2)
 bspline    cubic B-spline (B = 1, C = 0): very soft
 hermite    Hermite (B = C = 0)
-spline16/36/64   the Panorama Tools / AviSynth splines
 gaussian   exp(-x^2 / 2 sigma^2), sigma in input pixels (default 0.5)
 magic      Magic Kernel Sharp 2021 (Costella): the magic kernel convolved
            with the Sharp 2021 taps [-1, 6, -35, 204, -35, 6, -1] / 144
-ewa_lanczos, ewa_lanczossharp, ewa_robidoux, ewa_robidouxsharp
+ewa_lanczos, ewa_robidoux, ewa_robidouxsharp
            elliptical weighted averages (round, 2-D filters, as mpv and
            ImageMagick's distort resize use): jinc-windowed jinc (3 lobes;
            "sharp" with mpv's blur 0.9812505644269356), and ImageMagick's
@@ -60,9 +58,10 @@ from functools import lru_cache
 
 import torch
 
-SEPARABLE = ("bilinear", "bicubic", "lanczos", "lanczos2", "lanczos4", "lanczos8", "mitchell", "catrom", "bspline",
-             "hermite", "spline16", "spline36", "spline64", "gaussian", "magic")
-EWA = ("ewa_lanczos", "ewa_lanczossharp", "ewa_robidoux", "ewa_robidouxsharp")
+SEPARABLE = ("bilinear", "bicubic", "lanczos", "lanczos2", "lanczos4", "lanczos8", "mitchell", "bspline",
+             "hermite", "gaussian", "magic")
+EWA = ("ewa_lanczos", "ewa_robidoux", "ewa_robidouxsharp")
+# dropped as twins of another filter; recipes naming one get the twin (recipe.TWINS)
 FREQUENCY = ("dct", "fft", "wavelet53", "wavelet97")
 METHODS = ("nearest", "area") + SEPARABLE + EWA + FREQUENCY
 
@@ -111,43 +110,10 @@ def _bc(B, C):
     return f
 
 
-def _spline16(x):
-    x = abs(x)
-    if x < 1.0:
-        return ((x - 9 / 5) * x - 1 / 5) * x + 1
-    if x < 2.0:
-        x -= 1
-        return ((-1 / 3 * x + 4 / 5) * x - 7 / 15) * x
-    return 0.0
 
 
-def _spline36(x):
-    x = abs(x)
-    if x < 1.0:
-        return ((13 / 11 * x - 453 / 209) * x - 3 / 209) * x + 1
-    if x < 2.0:
-        x -= 1
-        return ((-6 / 11 * x + 270 / 209) * x - 156 / 209) * x
-    if x < 3.0:
-        x -= 2
-        return ((1 / 11 * x - 45 / 209) * x + 26 / 209) * x
-    return 0.0
 
 
-def _spline64(x):
-    x = abs(x)
-    if x < 1.0:
-        return ((49 / 41 * x - 6387 / 2911) * x - 3 / 2911) * x + 1
-    if x < 2.0:
-        x -= 1
-        return ((-24 / 41 * x + 4032 / 2911) * x - 2328 / 2911) * x
-    if x < 3.0:
-        x -= 2
-        return ((6 / 41 * x - 1008 / 2911) * x + 582 / 2911) * x
-    if x < 4.0:
-        x -= 3
-        return ((-1 / 41 * x + 168 / 2911) * x - 97 / 2911) * x
-    return 0.0
 
 
 def _magic(x):
@@ -174,12 +140,8 @@ _FILTERS = {
     "lanczos4": (_lanczos_n(4), 4.0),
     "lanczos8": (_lanczos_n(8), 8.0),
     "mitchell": (_bc(1 / 3, 1 / 3), 2.0),
-    "catrom": (_bc(0.0, 0.5), 2.0),
     "bspline": (_bc(1.0, 0.0), 2.0),
     "hermite": (_bc(0.0, 0.0), 1.0),
-    "spline16": (_spline16, 2.0),
-    "spline36": (_spline36, 3.0),
-    "spline64": (_spline64, 4.0),
     "magic": (_magic_sharp, 4.5),
 }
 
@@ -427,7 +389,6 @@ JINC_ZERO1 = 1.2196698912665045   # first zero of jinc(x) = 2 J1(pi x) / (pi x)
 JINC_ZERO3 = 3.2383154841662362   # third zero: mpv's ewa_lanczos radius
 _EWA_FILTERS = {  # name -> (radius, blur)
     "ewa_lanczos": (JINC_ZERO3, 1.0),
-    "ewa_lanczossharp": (JINC_ZERO3, 0.9812505644269356),
     "ewa_robidoux": (2.0, 1.0),
     "ewa_robidouxsharp": (2.0, 1.0),
 }

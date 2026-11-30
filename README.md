@@ -216,12 +216,15 @@ A recipe is a JSON file with three parts:
 }
 ```
 
-- `method`: `nearest`, `area`, `bilinear`, `bicubic`, `lanczos`; also
-  `lanczos2`/`lanczos4`/`lanczos8`, `mitchell`, `catrom`, `bspline`,
-  `hermite`, `spline16`/`spline36`/`spline64`, `gaussian` (with `"sigma"`),
-  `magic` (Magic Kernel Sharp); round filters `ewa_lanczos`,
-  `ewa_lanczossharp`, `ewa_robidoux`, `ewa_robidouxsharp`; frequency-domain
-  `dct`, `fft` (edges wrap around), `wavelet53`, `wavelet97` (JPEG 2000)
+- `method`: `nearest`, `area`, `bilinear`, `bicubic` (= Catmull-Rom),
+  `lanczos` (3 lobes) and `lanczos2`/`lanczos4`/`lanczos8`, `mitchell`,
+  `bspline`, `hermite`, `gaussian` (with `"sigma"`), `magic` (Magic Kernel
+  Sharp); round filters `ewa_lanczos`, `ewa_robidoux`, `ewa_robidouxsharp`;
+  frequency-domain `dct`, `fft` (edges wrap around), `wavelet53`,
+  `wavelet97` (JPEG 2000). `catrom`, `spline16`/`spline36`/`spline64` and
+  `ewa_lanczossharp` were dropped as twins of another filter; recipes that
+  name one get the twin (Catmull-Rom is Bicubic exactly, Spline16 ~ Bicubic,
+  Spline36 ~ Lanczos, Spline64 ~ Lanczos 4, EWA Lanczos sharp ~ EWA Lanczos).
   - `"antialias": false`: shrink without prefiltering
   - `"fixed_point": true`: low-precision maths like old hardware scalers
 - `{"op": "xbr", "scale": 2}`: xBR pixel-art upscale (2, 3 or 4).

@@ -22,7 +22,7 @@ def test_rows_sum_to_one(name):
         assert torch.allclose(W.sum(1), torch.ones(n_out, dtype=torch.float64))
 
 
-@pytest.mark.parametrize("name", ["catrom", "mitchell", "bspline", "spline16", "spline36", "spline64", "lanczos4"])
+@pytest.mark.parametrize("name", ["mitchell", "bspline", "lanczos4"])
 def test_linear_ramps_survive_enlarging(name):
     x = torch.arange(32, dtype=torch.float32).view(1, 1, 1, 32).expand(1, 3, 4, 32) / 64
     y = KernelResizer().resize(x, 96, 4, name)

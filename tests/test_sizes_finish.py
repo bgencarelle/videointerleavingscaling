@@ -120,7 +120,7 @@ def test_picking_a_division_does_not_move_its_own_base():
     src = Size(810, 1080)
 
     def plan(w):
-        r = Recipe.from_dict({"lead_in": [], "cycles": {"A": [{"op": "resize", "method": "spline64", "width": w},
+        r = Recipe.from_dict({"lead_in": [], "cycles": {"A": [{"op": "resize", "method": "lanczos4", "width": w},
                                                               {"op": "xbr", "scale": 4}]},
                               "pattern": ["A"], "iterations": 25, "save_every": 1, "finish": []})
         return plan_sizes(r, src)
