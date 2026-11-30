@@ -391,6 +391,7 @@ const HINT = {
     chroma: "Lowers the colour resolution like a video codec; brightness stays sharp, the size doesn't change.",
     video: "Old video effects: interlacing, or squeezing one axis and stretching it back.",
     compress: "Saves each frame in memory in a lossy format and reads it back, like a real file. Block edges move a few pixels each cycle, so they spread over the frame instead of digging into the same lines; the picture itself doesn't move.",
+    mirror: "Flips the frames (lossless). The steps after it work on the mirrored picture, so anything that leans one way (nearest's choices, pixel-art rules, the edge methods' creep, interlace fields, AI grain) leans the other way. If this part doesn't flip them back itself, it does so automatically at its end, so saved frames stand like the source and masks still fit.",
     rotate: "Turns the frames (lossless). The steps after it work on the turned picture, so interlace lines, sideways colour smear, pixel-art creep and AI grain run the other way. Sizes after a quarter turn are the turned frame's. If this part doesn't turn them back itself, it does so automatically at its end, so saved frames stand like the source and masks still fit.",
   },
   resize: {
@@ -501,6 +502,7 @@ function defaultStep(op) {
   if (op === "edi") return {op, method: "dcci", scale: 2};
   if (op === "chroma") return {op, mode: "420"};
   if (op === "rotate") return {op, angle: 90};
+  if (op === "mirror") return {op, axis: "x"};
   if (op === "compress") return {op, format: "jpeg", quality: 30, subsampling: "420"};
   if (op === "video") return {op, mode: "fields", field: "alternate", rebuild: "linear"};
   if (op === "vsr") return {op, model: "basicvsr-reds4"};
@@ -564,11 +566,11 @@ function stepHTML(s, i, n) {
          opt("nnedi3", "NNEDI3 · small neural net from deinterlacing, x2/x4/x8", cur === "nnedi3") + "</optgroup>";
     opSel += `<select class="model" data-k="ai">${h}</select>`;
   } else if (kind === "fx") {
-    const cur = s.op === "chroma" ? "chroma" : s.op === "rotate" ? "rotate" : s.op === "compress" ? "compress" : s.mode;
+    const cur = s.op === "chroma" ? "chroma" : s.op === "rotate" ? "rotate" : s.op === "compress" ? "compress" : s.op === "mirror" ? "mirror" : s.mode;
     opSel += `<select data-k="fx">${opt("chroma", "colour resolution (like video codecs)", cur === "chroma")}
       ${opt("fields", "interlace: keep one field", cur === "fields")}${opt("squash", "squash & stretch", cur === "squash")}
       ${opt("compress", "compression (JPEG, GIF, 90s video)", cur === "compress")}
-      ${opt("rotate", "turn the frames", cur === "rotate")}</select>`;
+      ${opt("rotate", "turn the frames", cur === "rotate")}${opt("mirror", "mirror the frames", cur === "mirror")}</select>`;
   }
   let f = "";
   const w = `<select data-k="wmode">${widthOptions(s, CHOICES.get(s))}</select>`;
@@ -654,6 +656,8 @@ function stepHTML(s, i, n) {
       <label class="muted"><input type="checkbox" data-k="dither" ${s.dither === false ? "" : "checked"}> dither</label>`;
     if (s.format === "rgb16") f += `
       <select data-k="depth">${[["555", "5-5-5 (Mac 'thousands')"], ["565", "5-6-5 (PC high colour)"]].map(([v, t]) => opt(v, t, (s.depth || "555") === v)).join("")}</select>`;
+  } else if (s.op === "mirror") {
+    f = `<select data-k="axis">${[["x", "left ↔ right"], ["y", "top ↕ bottom"]].map(([v, t]) => opt(v, t, (s.axis || "x") === v)).join("")}</select>`;
   } else if (s.op === "rotate") {
     f = `<select data-k="angle">${[[90, "90° counter-clockwise"], [180, "180°"], [270, "90° clockwise"]].map(([v, t]) => `<option value="${v}" ${s.angle === v ? "selected" : ""}>${t}</option>`).join("")}</select>`;
   } else if (s.op === "chroma") {
@@ -695,7 +699,7 @@ function renderSteps(el, list, empty = "no steps") {
       }
       if (k === "fx") {
         const v = inp.value;
-        list[i] = v === "chroma" ? defaultStep("chroma") : v === "fields" ? defaultStep("video") : v === "rotate" ? defaultStep("rotate") : v === "compress" ? defaultStep("compress")
+        list[i] = v === "chroma" ? defaultStep("chroma") : v === "fields" ? defaultStep("video") : v === "rotate" ? defaultStep("rotate") : v === "compress" ? defaultStep("compress") : v === "mirror" ? defaultStep("mirror")
           : {op: "video", mode: "squash", axis: "x", factor: 0.5, down: "area", up: "bicubic"};
         render(); return;
       }

@@ -100,10 +100,33 @@ class StepContext:
     frame0: int = 0           # sequence position of the batch's first frame
     batch_names: list | None = None   # the batch's file names, set only while a cycle runs on it
     turn: int = 0             # degrees the frames are turned by rotate steps in the running part
+    undo: list = field(default_factory=list)   # rotate / mirror steps run in this part, to undo at its end
 
 
 def _swap(s: Size | None) -> Size | None:
     return Size(s.height, s.width) if s is not None else None
+
+
+ORIENT_OPS = ("rotate", "mirror")
+
+
+def _orient(x: torch.Tensor, step: dict, back: bool = False) -> torch.Tensor:
+    """A turn or mirror (lossless), or with back=True its undoing."""
+    if step["op"] == "mirror":
+        return torch.flip(x, dims=(-1,) if step.get("axis", "x") == "x" else (-2,)).contiguous()
+    k = (int(step["angle"]) % 360) // 90
+    return torch.rot90(x, -k if back else k, dims=(-2, -1)).contiguous()
+
+
+def orient_net(steps: list[dict]) -> bool:
+    """Whether the turns and mirrors in `steps` leave the frames other than
+    upright (so the part undoes them at its end)."""
+    probe = torch.arange(6).view(1, 1, 2, 3)
+    t = probe
+    for st in steps:
+        if st.get("op") in ORIENT_OPS:
+            t = _orient(t, st)
+    return t.shape != probe.shape or not torch.equal(t, probe)
 
 
 def _target(step: dict, src: Size, cur: Size, loop: Size | None = None) -> Size | None:
@@ -234,10 +257,11 @@ def _free_gpu(device):
 def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
     cur = Size(x.shape[-1], x.shape[-2])
     op = step["op"]
-    if op == "rotate":   # lossless; sizes after it are for the turned frame
-        a = int(step["angle"]) % 360
-        ctx.turn = (ctx.turn + a) % 360
-        return torch.rot90(x, a // 90, dims=(-2, -1)).contiguous()
+    if op in ORIENT_OPS:   # lossless; sizes after a quarter turn are for the turned frame
+        if op == "rotate":
+            ctx.turn = (ctx.turn + int(step["angle"])) % 360
+        ctx.undo.append(step)
+        return _orient(x, step)
     # turned a quarter: "source", "loop" and widths are the turned frame's
     src, loop = (ctx.src, ctx.loop) if ctx.turn % 180 == 0 else (_swap(ctx.src), _swap(ctx.loop))
     if op == "resize":
@@ -330,7 +354,7 @@ def run_steps(x: torch.Tensor, steps: list[dict], ctx: StepContext, land: Size |
               capture: Callable[[int, torch.Tensor], None] | None = None) -> torch.Tensor:
     """Run steps; then area-land on `land` if the last step didn't end there.
     Frames turned by rotate steps are turned back at the end (before landing)."""
-    ctx.turn = 0
+    ctx.turn, ctx.undo = 0, []
     try:
         for i, step in enumerate(steps):
             if ctx.check is not None:
@@ -338,10 +362,11 @@ def run_steps(x: torch.Tensor, steps: list[dict], ctx: StepContext, land: Size |
             x = apply_step(x, step, ctx)
             if capture:
                 capture(i, x)
-        if ctx.turn:
-            x = torch.rot90(x, -(ctx.turn // 90), dims=(-2, -1)).contiguous()
+        if orient_net(ctx.undo):
+            for st in reversed(ctx.undo):
+                x = _orient(x, st, back=True)
     finally:
-        ctx.turn = 0
+        ctx.turn, ctx.undo = 0, []
     if land is not None and (x.shape[-1], x.shape[-2]) != (land.width, land.height):
         x = quantize(_kernel(x, land, "area", ctx), ctx.rounding, ctx.transfer)
         if capture:
@@ -800,7 +825,7 @@ def step_size(st: dict, cur: Size, src: Size, loop: Size | None, scale_of,
             return (tgt or cur), None, False
         raw = [cur.width * k, cur.height * k]
         return (tgt or Size(*raw)), raw, True
-    if op in ("chroma", "video", "compress"):
+    if op in ("chroma", "video", "compress", "mirror"):
         return cur, None, True
     if op == "rotate":
         return (cur if int(st["angle"]) % 180 == 0 else _swap(cur)), None, True
@@ -916,8 +941,8 @@ def describe_plan(recipe: Recipe, src: Size, models=None, cycles: dict | None = 
             elif st.get("op") == "model" and scale_of(st):
                 name = f"{name} x{scale_of(st)}"
             parts.append(f"{name} -> {after.width}x{after.height}")
-        if sum(int(st.get("angle", 0)) for st in steps if st.get("op") == "rotate") % 360:
-            parts.append(f"turned back -> {end.width}x{end.height}")
+        if orient_net(steps):
+            parts.append(f"turned / mirrored back -> {end.width}x{end.height}")
         return parts, end
 
     lines = []
@@ -984,6 +1009,8 @@ def finish_biggest(recipe: Recipe, src: Size, models=None, sim: dict | None = No
 def _sim(steps: list[dict], cur: Size, src: Size, loop: Size | None, biggest: int) -> tuple[Size, int]:
     turned, src0, loop0 = False, src, loop
     for s in steps:
+        if s.get("op") == "mirror":
+            continue
         if s.get("op") == "rotate":
             if int(s["angle"]) % 180:
                 turned, cur = not turned, _swap(cur)
@@ -1596,6 +1623,8 @@ def _describe_step(s: dict) -> str:
         return f"chroma {s.get('mode', '420')} ({s.get('matrix', '601')})"
     if s["op"] == "rotate":
         return f"turn {s['angle']}"
+    if s["op"] == "mirror":
+        return "mirror " + ("left-right" if s.get("axis", "x") == "x" else "top-bottom")
     if s["op"] == "compress":
         from .compress import describe
         return describe(s)
