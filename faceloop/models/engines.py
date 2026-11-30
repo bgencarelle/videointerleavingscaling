@@ -27,6 +27,7 @@ import torch
 ACCURACY = 6 / 255        # mean difference from PyTorch an engine may have
 MAX_PIXELS = 1024 * 1024  # bigger frames stay on PyTorch (fixed-size Neural Engine models get unwieldy)
 SETUP = {"seconds": 0.0}
+RETEST = False            # speedtest --engines: time again whatever engines.json says
 
 
 def _sync(device):
@@ -130,7 +131,7 @@ class EnginePicker:
         hp, wp = r._pad_req(x[:1])[0].shape[-2:]
         key = self._key(h, w)
         what = f"{self.mid} on {w}x{h} frames"
-        before = self._load().get(key)
+        before = None if RETEST else self._load().get(key)
         if before == "torch":
             return None
         if before == "coreml-ne":
@@ -185,3 +186,136 @@ def attach(runner, mid: str, weights: Path, folder: Path) -> None:
         except Exception:  # noqa: BLE001
             runner.picker = None
 
+
+
+class VSRPicker:
+    """The Neural Engine for BasicVSR: its two chains of 30 residual blocks
+    and the reconstruction (all plain convolutions) are converted to Core ML
+    per frame size; the optical flow (SPyNet, which samples the frame at
+    moved positions) and the warping stay in PyTorch. Chosen like the
+    other models (EnginePicker): timed on real frames against PyTorch, used
+    only when clearly faster and close, remembered in engines.json."""
+
+    def __init__(self, net, mid: str, weights: Path, folder: Path):
+        self.net = net
+        self.mid = mid
+        self.weights = Path(weights)
+        self.folder = Path(folder)
+        self.cpu_copy = copy.deepcopy(net).float().cpu().eval()
+        self.chosen: dict = {}
+
+    _tag = EnginePicker._tag
+    _load = EnginePicker._load
+    _save = EnginePicker._save
+
+    def _key(self, h, w) -> str:
+        try:
+            import coremltools
+            ctv = coremltools.__version__
+        except Exception:  # noqa: BLE001
+            ctv = "none"
+        from .coreml import FORMAT_VERSION
+        dev = next(self.net.parameters()).device.type
+        return (f"{self.mid}:{self._tag()}|{w}x{h}|fp16|vsr|{dev}|torch {torch.__version__}|"
+                f"coremltools {ctv}|v{FORMAT_VERSION}")
+
+    def _coreml(self, h, w) -> dict:
+        from .basicvsr import ReconstructNet
+        from .coreml import FORMAT_VERSION, CoreMLRunner, convert
+        c = self.cpu_copy
+        parts = {"b": (c.backward_resblocks, c.mid + 3), "f": (c.forward_resblocks, c.mid + 3),
+                 "r": (ReconstructNet(c), 3 + 2 * c.mid)}
+        out = {}
+        for k, (mod, cin) in parts.items():
+            name = f"{self.mid}-{self._tag()}-{k}-{w}x{h}-fp16-v{FORMAT_VERSION}.mlpackage"
+            pkg = convert(copy.deepcopy(mod), (1, cin, h, w), self.folder / name, "fp16")
+            out[k] = CoreMLRunner(pkg, "ne", "fp16")
+        return out
+
+    def pick(self, frames: list):
+        """The Core ML parts for frames of this size, or None (PyTorch)."""
+        h, w = frames[0].shape[-2:]
+        if (h, w) in self.chosen:
+            return self.chosen[(h, w)]
+        fn = None
+        if h * w <= MAX_PIXELS:
+            t0 = time.time()
+            try:
+                fn = self._choose(frames)
+            finally:
+                SETUP["seconds"] += time.time() - t0
+        self.chosen[(h, w)] = fn
+        return fn
+
+    def _run(self, frames, engine):
+        net = self.net
+        was, net.engine = net.engine, engine
+        try:
+            outs, _ = net.run_window(frames, "both", 1.0, None, None, _pick=False)
+        finally:
+            net.engine = was
+        return torch.cat(outs, 0)
+
+    def _timed(self, frames, engine):
+        dev = frames[0].device
+        self._run(frames[:1], engine)
+        _sync(dev)
+        t0 = time.perf_counter()
+        out = self._run(frames, engine)
+        _sync(dev)
+        return out, (time.perf_counter() - t0) / len(frames) * 1000
+
+    def _choose(self, frames):
+        h, w = frames[0].shape[-2:]
+        key = self._key(h, w)
+        what = f"{self.mid} on {w}x{h} frames"
+        notes = self.net.notes
+        before = None if RETEST else self._load().get(key)
+        if before == "torch":
+            return None
+        sample = frames[: min(3, len(frames))]
+        if before == "coreml-ne":
+            try:
+                eng = self._coreml(h, w)
+                diff = float((self._run(sample[:1], eng).float() - self._run(sample[:1], None).float()).abs().mean())
+                if diff <= ACCURACY + 1 / 255:
+                    notes.append(f"{what}: its residual chains and reconstruction run on the Neural Engine "
+                                 f"(chosen on an earlier run; off by {diff * 255:.2f}/255 on a check frame)")
+                    return eng
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            ref, torch_ms = self._timed(sample, None)
+        except Exception:  # noqa: BLE001
+            return None
+        try:
+            t0 = time.time()
+            eng = self._coreml(h, w)
+            setup = time.time() - t0
+            out, ms = self._timed(sample, eng)
+            diff = float((out.float() - ref.float()).abs().mean()) if out.shape == ref.shape else float("inf")
+        except Exception as e:  # noqa: BLE001
+            notes.append(f"{what} stays on PyTorch ({torch_ms:.1f} ms per frame); the Neural Engine "
+                         f"couldn't run it ({type(e).__name__}: {str(e).splitlines()[0][:100] if str(e) else ''})")
+            self._save(key, "torch")
+            return None
+        good = bool(torch.isfinite(out).all()) and diff <= ACCURACY
+        if good and ms < torch_ms * 0.95:
+            notes.append(f"{what}: residual chains and reconstruction run on the Neural Engine, flow on the GPU: "
+                         f"{ms:.1f} ms per frame (PyTorch {torch_ms:.1f} ms; off by {diff * 255:.2f}/255; "
+                         f"converted in {setup:.0f} s)")
+            self._save(key, "coreml-ne")
+            return eng
+        notes.append(f"{what} stays on PyTorch: {torch_ms:.1f} ms per frame (with the Neural Engine {ms:.1f} ms, "
+                     f"off by {diff * 255:.2f}/255{'' if good else ', too far off'})")
+        self._save(key, "torch")
+        return None
+
+
+def attach_vsr(net, mid: str, weights: Path, folder: Path) -> None:
+    net.picker = None
+    if can_pick(next(net.parameters()).device):
+        try:
+            net.picker = VSRPicker(net, mid, weights, folder)
+        except Exception:  # noqa: BLE001
+            net.picker = None

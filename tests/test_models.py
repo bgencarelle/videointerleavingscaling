@@ -197,9 +197,10 @@ def test_precision_in_recipe():
     # without models precision changes nothing
     assert Recipe.from_dict({**base, "cycles": plain}).code() == \
         Recipe.from_dict({**base, "cycles": plain, "precision": "fp16"}).code()
-    a = Recipe.from_dict({**base, "cycles": model})
-    b = Recipe.from_dict({**base, "cycles": model, "precision": "fp16"})
-    assert a.code() != b.code() and b.slug().endswith("_h16")
+    a = Recipe.from_dict({**base, "cycles": model, "precision": "fp32"})
+    b = Recipe.from_dict({**base, "cycles": model})
+    assert b.precision == "fp16"   # the default: the fastest
+    assert a.code() != b.code() and a.slug().endswith("_f32") and not b.slug().endswith("_f32")
 
 
 @needs_w2x

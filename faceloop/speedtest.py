@@ -3,6 +3,7 @@ on each device, at the sizes a loop actually uses. Writes a JSON report.
 
     .venv/bin/python -m faceloop speedtest                 everything, GPU and CPU
     .venv/bin/python -m faceloop speedtest --only edi,xbr  just some kinds
+    .venv/bin/python -m faceloop speedtest --engines       GPU against Neural Engine, a model of each kind
 """
 from __future__ import annotations
 
@@ -208,3 +209,54 @@ def default_path() -> Path:
     from .gui import REPO
     host = re.sub(r"[^A-Za-z0-9-]", "", platform.node().split(".")[0]) or "mac"
     return REPO / "state" / f"speedtest-{host}-{time.strftime('%Y%m%d-%H%M')}.json"
+
+
+ENGINE_MODELS = ["w2x-photo", "w2x-cunet", "rcugan-x2", "rcugan-x4", "realesr-animevideov3",
+                 "realesr-general-x4v3", "realesrgan-x2plus", "realesrgan-x4plus", "basicvsr-reds4"]
+
+
+def engines(models, mids=None, frames: int = 4, say=None) -> list[dict]:
+    """For each model, in half precision at the loop size: GPU against the
+    Neural Engine, the way a pass chooses (models/engines.py), but timed
+    afresh whatever an earlier run chose. One conversion per model, so the
+    first time takes a while. Returns [{model, note}]."""
+    from .models import engines as eng
+    say = say or (lambda m: print(m, flush=True))
+    dev = pick_device(None)
+    if not eng.can_pick(dev):
+        from .models.coreml import unavailable_reason
+        say(f"no Neural Engine here ({unavailable_reason() or dev.type}): nothing to compare")
+        return []
+    eng.RETEST = True
+    x = test_frames(frames, LOOP).to(dev)
+    out = []
+    try:
+        for mid in mids or [m for m in ENGINE_MODELS if models.is_downloaded(m)]:
+            if not models.is_downloaded(mid):
+                say(f"{mid}: not downloaded, skipped")
+                continue
+            t0 = time.time()
+            try:
+                if models.catalog[mid].family == "vsr":
+                    from .models.basicvsr import run_vsr
+                    net = models.get_vsr(mid, dev, "fp16")
+                    net.notes.clear()
+                    if net.picker is not None:
+                        net.picker.chosen.clear()
+                    run_vsr(net, x, [f"f{i}.png" for i in range(frames)], memory=frames)
+                    notes = list(net.notes)
+                else:
+                    r = models.get(mid, dev, "fp16")
+                    r.notes.clear()
+                    if getattr(r, "picker", None) is not None:
+                        r.picker.chosen.clear()
+                    r(x)
+                    notes = [n for n in r.notes if "frames" in n]
+            except Exception as e:  # noqa: BLE001
+                notes = [f"{mid}: failed ({type(e).__name__}: {str(e)[:120]})"]
+            for n in notes or [f"{mid}: no engine choice made (frames too big, or no picker)"]:
+                say(f"{n}   [{time.time() - t0:.0f} s]")
+                out.append({"model": mid, "note": n})
+    finally:
+        eng.RETEST = False
+    return out

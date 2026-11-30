@@ -29,7 +29,7 @@ os.environ.setdefault("TQDM_DISABLE", "1")
 
 UNITS = {"ne": "CPU_AND_NE", "all": "ALL", "gpu": "CPU_AND_GPU"}
 UNIT_LABEL = {"ne": "the Neural Engine", "all": "Core ML (Neural Engine + GPU)", "gpu": "Core ML on the GPU"}
-FORMAT_VERSION = 2  # bump when the converted graphs would change
+FORMAT_VERSION = 3  # bump when the converted graphs would change
 
 _lock = threading.Lock()  # one conversion at a time
 
@@ -48,6 +48,30 @@ def unavailable_reason() -> str | None:
     return None
 
 
+class _Unshuffled(torch.nn.Module):
+    """ESRGAN x2/x1 (spandrel's RRDBNet with a pixel unshuffle in front) with
+    the frame size as plain numbers: its own forward does arithmetic on the
+    traced size, which Core ML's converter can't take."""
+
+    def __init__(self, net: torch.nn.Module):
+        super().__init__()
+        self.model, self.f, self.scale = net.model, net.shuffle_factor, net.scale // net.shuffle_factor
+
+    def forward(self, x):
+        h, w = int(x.shape[-2]), int(x.shape[-1])
+        f = self.f
+        if h % f or w % f:
+            x = torch.nn.functional.pad(x, (0, (-w) % f, 0, (-h) % f), mode="reflect")
+        y = self.model(torch.pixel_unshuffle(x, f))
+        return y[..., :h * self.scale, :w * self.scale]
+
+
+def _traceable(module: torch.nn.Module) -> torch.nn.Module:
+    if getattr(module, "shuffle_factor", None) and isinstance(getattr(module, "model", None), torch.nn.Module):
+        return _Unshuffled(module)
+    return module
+
+
 def convert(module: torch.nn.Module, shape: tuple[int, ...], path: Path, precision: str,
             keep_fp32: frozenset = frozenset()) -> Path:
     """Trace `module` at `shape` (on the CPU, float32) and save it as an
@@ -63,7 +87,7 @@ def convert(module: torch.nn.Module, shape: tuple[int, ...], path: Path, precisi
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             import coremltools as ct
-            module = module.eval().float().cpu()
+            module = _traceable(module.eval().float().cpu())
             ex = torch.rand(shape)
             with torch.no_grad():
                 module(ex)  # build any cached constants before tracing

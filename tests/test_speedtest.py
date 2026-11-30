@@ -1,3 +1,4 @@
+import pytest
 import torch
 
 from faceloop import speedtest as S
@@ -32,3 +33,41 @@ def test_compile_comparison_labels_fused_runs(monkeypatch):
     assert {r["step"].get("method") for r in fz if r["kind"] == "resize"} == {"dpid"}
     assert not any(r["step"].get("method") in ("mmpx", "scale2x", "hqx", "nnedi3", "dcci") for r in fz)
     assert True in seen and False in seen and fuse.ENABLED is None
+
+
+def test_engines_compares_and_reports(monkeypatch):
+    """speedtest --engines: each model timed against the other engine (here
+    a stand-in for Core ML, which only runs on a Mac), notes reported."""
+    import copy
+    import torch
+    from faceloop import speedtest
+    from faceloop.models import ModelManager, engines
+    from faceloop.models.basicvsr import ReconstructNet
+    mm = ModelManager("weights")
+    mids = [m for m in ("w2x-photo", "basicvsr-reds4") if mm.is_downloaded(m)]
+    if not mids:
+        pytest.skip("no models downloaded")
+    monkeypatch.setattr(engines, "can_pick", lambda dev: True)
+    monkeypatch.setattr(speedtest, "pick_device", lambda d: torch.device("cpu"))
+    monkeypatch.setattr(speedtest, "LOOP", speedtest.Size(24, 32))
+
+    def fake_model(self, hp, wp):
+        net = copy.deepcopy(self.cpu_copy)
+        r = self.runner
+        return lambda x: net(r._pad_req(x)[0].float())[..., :x.shape[-2] * r.scale, :x.shape[-1] * r.scale]
+
+    def fake_vsr(self, h, w):
+        c = self.cpu_copy
+        return {"b": c.backward_resblocks, "f": c.forward_resblocks, "r": ReconstructNet(c)}
+    monkeypatch.setattr(engines.EnginePicker, "_coreml", fake_model)
+    monkeypatch.setattr(engines.VSRPicker, "_coreml", fake_vsr)
+    monkeypatch.setattr(engines.EnginePicker, "_save", lambda *a: None)
+    monkeypatch.setattr(engines.VSRPicker, "_save", lambda *a: None)
+    if "basicvsr-reds4" in mids:   # on the CPU the network stays in full precision and gets no picker
+        net = mm.get_vsr("basicvsr-reds4", torch.device("cpu"), "fp16")
+        engines.attach_vsr(net, "basicvsr-reds4", mm.weights_dir / "x.pth", mm.weights_dir / "coreml")
+    lines = []
+    rows = speedtest.engines(mm, mids, frames=2, say=lines.append)
+    assert {r["model"] for r in rows} == set(mids)
+    assert all(("Neural Engine" in r["note"] or "PyTorch" in r["note"]) and "24x32" in r["note"] for r in rows), rows
+    assert engines.RETEST is False

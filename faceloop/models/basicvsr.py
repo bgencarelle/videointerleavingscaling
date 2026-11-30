@@ -137,6 +137,9 @@ class BasicVSRNet(nn.Module):
         self.upsample2 = _Shuffle(mid, 64)
         self.conv_hr = nn.Conv2d(64, 64, 3, 1, 1)
         self.conv_last = nn.Conv2d(64, 3, 3, 1, 1)
+        self.picker = None     # engines.VSRPicker: the Neural Engine for the chains and reconstruction
+        self.engine = None     # the Core ML parts in use for the current frame size, if any
+        self.notes: list[str] = []
 
     @classmethod
     def from_checkpoint(cls, path) -> "BasicVSRNet":
@@ -152,15 +155,15 @@ class BasicVSRNet(nn.Module):
         return self.spynet(ref.to(dt), supp.to(dt))
 
     def step(self, chain, lr, feat):
-        return chain(torch.cat([lr, feat], 1))
+        x = torch.cat([lr, feat], 1)
+        if self.engine is not None:
+            return self.engine["b" if chain is self.backward_resblocks else "f"](x).to(feat.dtype)
+        return chain(x)
 
     def reconstruct(self, lr, fb, ff):
-        out = F.leaky_relu(self.fusion(torch.cat([fb, ff], 1)), 0.1)
-        out = F.leaky_relu(self.upsample1(out), 0.1)
-        out = F.leaky_relu(self.upsample2(out), 0.1)
-        out = F.leaky_relu(self.conv_hr(out), 0.1)
-        out = self.conv_last(out)
-        return out + F.interpolate(lr, scale_factor=4, mode="bilinear", align_corners=False)
+        if self.engine is not None:
+            return self.engine["r"](torch.cat([lr, fb, ff], 1)).to(lr.dtype)
+        return _reconstruct(self, lr, fb, ff)
 
     @torch.no_grad()
     def forward(self, lrs):
@@ -170,12 +173,14 @@ class BasicVSRNet(nn.Module):
 
     # --------------------------------------------------------------- faceloop
     @torch.no_grad()
-    def run_window(self, frames, direction="both", flow=1.0, carry=None, check=None):
+    def run_window(self, frames, direction="both", flow=1.0, carry=None, check=None, _pick=True):
         """frames: list of (1,3,H,W). carry: (previous frame, forward features)
         to continue the forward chain from. Returns (outputs, carry for the
         next piece of the same window)."""
         dt = self.fusion.weight.dtype
         frames = [f.to(dt) for f in frames]
+        if _pick and self.picker is not None:   # the Neural Engine for this frame size, if it wins
+            self.engine = self.picker.pick(frames)
         t = len(frames)
         h, w = frames[0].shape[-2:]
         zeros = frames[0].new_zeros(1, self.mid, h, w)
@@ -214,6 +219,31 @@ class BasicVSRNet(nn.Module):
             outs.append(self.reconstruct(frames[i], back[i], feat).clamp(0, 1))
             prev = frames[i]
         return outs, (prev, feat)
+
+
+
+def _reconstruct(m, lr, fb, ff):
+    out = F.leaky_relu(m.fusion(torch.cat([fb, ff], 1)), 0.1)
+    out = F.leaky_relu(m.upsample1(out), 0.1)
+    out = F.leaky_relu(m.upsample2(out), 0.1)
+    out = F.leaky_relu(m.conv_hr(out), 0.1)
+    out = m.conv_last(out)
+    return out + F.interpolate(lr, scale_factor=4, mode="bilinear", align_corners=False)
+
+
+class ReconstructNet(nn.Module):
+    """BasicVSR's fusion and x4 upsampling as one network with one input
+    (frame, backward and forward features stacked), for Core ML."""
+
+    def __init__(self, net: "BasicVSRNet"):
+        super().__init__()
+        self.mid = net.mid
+        self.fusion, self.upsample1, self.upsample2 = net.fusion, net.upsample1, net.upsample2
+        self.conv_hr, self.conv_last = net.conv_hr, net.conv_last
+
+    def forward(self, x):
+        m = self.mid
+        return _reconstruct(self, x[:, :3], x[:, 3:3 + m], x[:, 3 + m:])
 
 
 def plan_windows(first: int, count: int, memory: int):
