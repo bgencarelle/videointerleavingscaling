@@ -428,7 +428,13 @@ def run_cycle(x: torch.Tensor, steps: list[dict], ctx: StepContext,
 
 
 def run_lead_in(x: torch.Tensor, recipe: Recipe, ctx: StepContext) -> torch.Tensor:
-    x = run_steps(x, recipe.lead_in, ctx, None)
+    """Runs with cycle 0, like the finish: no colour hold (it runs once, and
+    on source-size frames the hold's copies can run out of memory)."""
+    was, ctx.cycle = ctx.cycle, 0
+    try:
+        x = run_steps(x, recipe.lead_in, ctx, None)
+    finally:
+        ctx.cycle = was
     loop = Size(x.shape[-1], x.shape[-2])
     if ctx.loop is not None and ctx.loop != loop:
         raise RecipeError(f"lead-in gave {loop}, expected {ctx.loop}")
