@@ -450,8 +450,8 @@ def test_chained_pass_on_saved_output(tmp_path):
     assert info["source"]["chained_from"].endswith("c0002")
     assert len(list((second.folder / "c0002").glob("*.webp"))) == 8
     # same contact frames as the original source
-    a = sorted(p.name.split("__")[0] for p in (first.folder / ".contact" / "A").glob("*__00.png"))
-    b = sorted(p.name.split("__")[0].rsplit(".", 1)[0] for p in (second.folder / ".contact" / "A").glob("*__00.png"))
+    a = sorted(p.name.split("__")[0] for p in first.folder.glob(".contact/r*_A/*__00.png"))
+    b = sorted(p.name.split("__")[0].rsplit(".", 1)[0] for p in second.folder.glob(".contact/r*_A/*__00.png"))
     assert [x.rsplit(".", 1)[0] for x in a] == b
     # and a third link in the chain
     third = run_pass(r, second.folder / "c0002", out, device=torch.device("cpu"), batch_size=8)
@@ -495,10 +495,10 @@ def test_reserve_slices_change_nothing_and_idle(tmp_path, monkeypatch):
         throttle.THROTTLE.set("off")
     for f in sorted((full.folder / "c0003").glob("*.webp")):
         assert f.read_bytes() == (res.folder / "c0003" / f.name).read_bytes()
-    assert (res.folder / "contact_A.png").exists()
+    assert (res.folder / "contact" / "c0003_A.png").exists()
     assert slept and all(s >= 0 for s in slept)
-    a = Image.open(full.folder / "contact_A.png")
-    b = Image.open(res.folder / "contact_A.png")
+    a = Image.open(full.folder / "contact" / "c0003_A.png")
+    b = Image.open(res.folder / "contact" / "c0003_A.png")
     assert a.size == b.size and a.tobytes() == b.tobytes()
 
 
@@ -668,3 +668,15 @@ def test_mirror_step():
     for bad in ({"op": "mirror", "axis": "z"}, {"op": "mirror", "width": 8}):
         with pytest.raises(RecipeError):
             _recipe(finish=[bad])
+
+
+def test_contact_sheets_per_saved_loop(tmp_path):
+    from faceloop.contact import sheet_runs
+    r = _recipe(iterations=5, save_every=2)          # pattern A, B; saves 2, 4, 5
+    assert sheet_runs(r) == {2: {"A": 1, "B": 2}, 4: {"A": 3, "B": 4}, 5: {"A": 5, "B": 4}}
+    src, _ = _make_source(tmp_path)
+    res = run_pass(r, src, tmp_path / "out", device=torch.device("cpu"), batch_size=8)
+    got = sorted(p.name for p in (res.folder / "contact").glob("*.png"))
+    assert got == ["c0002_A.png", "c0002_B.png", "c0004_A.png", "c0004_B.png", "c0005_A.png", "c0005_B.png"]
+    from faceloop.gui import _sheets_by_save
+    assert sorted(_sheets_by_save(res.folder)) == ["2", "4", "5"]

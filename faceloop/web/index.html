@@ -371,6 +371,13 @@ function kindOf(s) {
   if (["model", "irn", "vsr"].includes(s.op) || s.op === "edi") return "ai";
   return "fx";
 }
+function forList(list, s, i) {   // the lead-in makes the loop size, so its steps can't aim at it:
+  if (list === state.lead_in && s.width === "loop") {   // keep the size coming in instead
+    const before = i > 0 && SIZES.get(list[i - 1]);
+    s.width = before ? before.width : "source";
+  }
+  return s;
+}
 function defaultForKind(kind) {
   if (kind === "edge") return {op: "edi", method: "dcci", scale: 2};
   if (kind === "ai") return defaultStep("model");
@@ -680,7 +687,7 @@ function renderSteps(el, list, empty = "no steps") {
     const i = +row.dataset.i;
     row.querySelectorAll("[data-k]").forEach(inp => inp.addEventListener("change", () => {
       const k = inp.dataset.k, s = list[i];
-      if (k === "kind") { list[i] = defaultForKind(inp.value); render(); return; }
+      if (k === "kind") { list[i] = forList(list, defaultForKind(inp.value), i); render(); return; }
       if (k === "edge") {
         const v = inp.value;
         if (v === "xbr") list[i] = {op: "xbr", scale: [2, 3, 4].includes(s.scale) ? s.scale : 2};
@@ -883,6 +890,11 @@ function sizeText(r) {
       : `, then area ${r.raw[0] > r.width ? "↓" : "↑"} ${dim(r.width, r.height)}${change(r.raw, r.width)}`) + e;
   }
   const note = r.note ? ` <span class="e">${esc(r.note)}</span>` : "";
+  if (r.orient) {
+    const note = r.note ? ` <span class="e">${esc(r.note)}</span>` : "";
+    const what = r.orient === "mirror" ? "mirrored" : r.width === r.from[0] ? "turned" : `turned from ${dim(r.from[0], r.from[1])}`;
+    return `→ ${dim(r.width, r.height)} <span class="e">(${what})</span>${note}`;
+  }
   const inc = r.increments > 1 ? ` <span class="e">(in ${r.increments} resizes)</span>` : "";
   return `→ ${dim(r.width, r.height)}${change(r.from, r.width)}${inc}${e}${note}`;
 }
@@ -954,7 +966,8 @@ function bind() {
   $("#land").onchange = e => { state.land_on_source = e.target.value === "1"; changed(); };
   $("#format").onchange = e => { state.output = e.target.value === "png" ? {format: "png"} : {format: "webp", quality: 95, sharp_yuv: true}; changed(); };
   document.querySelectorAll("[data-add]").forEach(b => b.onclick = () => {
-    (b.dataset.add === "lead" ? state.lead_in : state.finish).push(defaultStep("resize")); render();
+    const list = b.dataset.add === "lead" ? state.lead_in : state.finish;
+    list.push(forList(list, defaultStep("resize"), list.length)); render();
   });
   $("#leadNone").onclick = () => { state.lead_in.length = 0; render(); };
   $("#addCycle").onclick = () => {
@@ -1220,6 +1233,16 @@ async function loadResults() {
     $("#resOut").value = r.out; RESULTS = r.passes; renderResults();
   } catch (e) { $("#cards").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
+const SHEET_SEL = {};   // pass folder -> the saved loop whose contact sheets are shown
+function sheetsHTML(p) {
+  const img = c => `<a href="${fileUrl(c)}" target="_blank"><img loading="lazy" src="${thumbUrl(c, 1200)}" title="${esc(c.split("/").pop())} (click for full size)"></a>`;
+  const saves = Object.keys(p.sheets || {}).map(Number).sort((a, b) => a - b);
+  if (!saves.length) return p.contact.length ? `<div class="desc">contact sheets (each cycle's last run):</div>` + p.contact.map(img).join("") : "";
+  const sel = saves.includes(SHEET_SEL[p.folder]) ? SHEET_SEL[p.folder] : saves[saves.length - 1];
+  return `<div class="desc">contact sheets for saved loop:
+      ${saves.map(n => `<button class="small" data-sheet="${esc(p.folder)}" data-n="${n}" ${n === sel ? 'style="border-color:var(--accent);color:var(--accent)"' : ""}>c${n}</button>`).join(" ")}</div>` +
+    p.sheets[String(sel)].map(img).join("");
+}
 function renderResults() {
   const f = $("#resFilter").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   let list = RESULTS.filter(p => f.every(t => (p.slug + " " + p.name + " " + p.source + " " + p.description + " " + (p.note || "") + (p.gan === "yes" ? " gan" : "")).toLowerCase().includes(t)));
@@ -1244,10 +1267,11 @@ function renderResults() {
       ${p.chained_from ? `<div class="desc">ran on the output of: ${esc(p.chained_from)}</div>` : ""}
       <div class="desc">saved loops (click to run a new pass on them):
         ${p.save_dirs.map((d, k) => `<button class="small" data-src="${esc(d)}" title="use ${esc(d)} as the source">c${p.saves[k]} ▸</button>`).join(" ") || "none yet"}</div>
-      ${p.contact.map(c => `<a href="${fileUrl(c)}" target="_blank"><img loading="lazy" src="${thumbUrl(c, 1200)}" title="${esc(c.split("/").pop())} (click for full size)"></a>`).join("")}
+      ${sheetsHTML(p)}
       ${p.sample ? `<div class="desc" style="margin-top:6px">last saved frame:</div><a href="${fileUrl(p.sample)}" target="_blank"><img class="sample" loading="lazy" src="${thumbUrl(p.sample, 640)}"></a>` : ""}
     </div>`).join("") || `<div class="muted">No passes here yet.</div>`;
   document.querySelectorAll("[data-use]").forEach(b => b.onclick = () => { loadRecipe(RESULTS[+b.dataset.use].recipe); showTab("build"); });
+  document.querySelectorAll("[data-sheet]").forEach(b => b.onclick = () => { SHEET_SEL[b.dataset.sheet] = +b.dataset.n; renderResults(); });
   const P = el => RESULTS[+el.dataset[Object.keys(el.dataset)[0]]];
   document.querySelectorAll("[data-star]").forEach(b => b.onclick = async () => {
     const p = P(b); try { Object.assign(p, await api("/api/results/note", {folder: p.folder, star: !p.star})); } catch (e) { alert(e.message); } renderResults(); });
