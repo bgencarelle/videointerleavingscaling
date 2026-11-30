@@ -47,6 +47,10 @@ def step_label(s: dict) -> str:
             extra.append(f"λ{s.get('lambda', 1.0):g}")
         if s["method"] == "gaussian":
             extra.append(f"σ{s.get('sigma', 0.5):g}")
+        if s.get("gradual"):
+            g = s["gradual"]
+            extra.append("~" + {"px": f"{g['amount']:g}px", "pct": f"{g['amount']:g}%", "steps": f"{g['amount']:g}x"}[g["by"]]
+                         + ("" if g.get("round", True) else " float"))
         return f"{s['method']}{' ' + ' '.join(extra) if extra else ''}->{ws}"
     if op == "model":
         return f"{s['model']}->{ws or 'native'}"
@@ -56,6 +60,11 @@ def step_label(s: dict) -> str:
         return f"{s['method']} x{s['scale']}->{ws or 'native'}"
     if op == "chroma":
         return f"chroma {s.get('mode', '420')}"
+    if op == "rotate":
+        return f"turn {s['angle']}°"
+    if op == "compress":
+        from .compress import describe
+        return describe(s)
     if op == "vsr":
         mem = s.get("memory", 1)
         return f"{s.get('model', 'basicvsr-reds4')} x4{' mem ' + str(mem) if mem != 1 else ''}->{ws or 'native'}"
