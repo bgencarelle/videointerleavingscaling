@@ -104,3 +104,18 @@ def test_steps_with_their_own_size_get_a_resize_step():
     r.cycles["A"][0]["width"] = 81
     with pytest.raises(RecipeError, match="makes its own size"):
         r.validate()
+
+
+def test_twin_filters_switch_to_their_twin():
+    """Catmull-Rom (= Bicubic), the Splines and EWA Lanczos sharp were dropped
+    as twins of another filter; old recipes get the twin."""
+    from faceloop.recipe import Recipe
+    r = Recipe.from_dict({"lead_in": [{"op": "resize", "method": "spline36", "width": 162}],
+                          "cycles": {"A": [{"op": "resize", "method": "catrom", "width": 54},
+                                           {"op": "resize", "method": "ewa_lanczossharp", "width": "loop"},
+                                           {"op": "video", "mode": "squash", "axis": "x", "factor": 0.5,
+                                            "down": "spline16", "up": "spline64"}]},
+                          "pattern": ["A"], "iterations": 1, "save_every": 1, "finish": []})
+    assert r.lead_in[0]["method"] == "lanczos"
+    a = r.cycles["A"]
+    assert [a[0]["method"], a[1]["method"], a[2]["down"], a[2]["up"]] == ["bicubic", "ewa_lanczos", "bicubic", "lanczos4"]

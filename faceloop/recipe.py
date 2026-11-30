@@ -58,11 +58,26 @@ ENGINE_PIXELS_VERSION = 5
 KERNEL_SHORT = {"nearest": "near", "area": "area", "bilinear": "bil",
                 "bicubic": "bic", "lanczos": "lanc", "dpid": "dpid", "perceptual": "perc",
                 "lanczos2": "lanc2", "lanczos4": "lanc4", "lanczos8": "lanc8", "mitchell": "mitch",
-                "catrom": "crom", "bspline": "bspl", "hermite": "herm", "spline16": "spl16", "spline36": "spl36",
-                "spline64": "spl64", "gaussian": "gauss", "magic": "mks", "ewa_lanczos": "ewaL",
-                "ewa_lanczossharp": "ewaLS", "ewa_robidoux": "ewaR", "ewa_robidouxsharp": "ewaRS",
+                "bspline": "bspl", "hermite": "herm", "gaussian": "gauss", "magic": "mks", "ewa_lanczos": "ewaL",
+                "ewa_robidoux": "ewaR", "ewa_robidouxsharp": "ewaRS",
                 "dct": "dct", "fft": "fft", "wavelet53": "wav53", "wavelet97": "wav97"}
 CONTENT_AWARE = ("perceptual",)
+# resize filters dropped as twins of another; a recipe naming one gets its twin.
+# Catmull-Rom is Bicubic exactly; the others are within about 0.1-0.3 of 255
+# on average (Spline36 ~ Lanczos, Spline16 ~ Bicubic, Spline64 ~ Lanczos 4).
+TWINS = {"catrom": "bicubic", "spline16": "bicubic", "spline36": "lanczos", "spline64": "lanczos4",
+         "ewa_lanczossharp": "ewa_lanczos"}
+
+
+def use_twins(steps) -> list[dict]:
+    out = []
+    for st in steps or []:
+        st = dict(st)
+        for key in ("method", "down", "up"):
+            if st.get(key) in TWINS:
+                st[key] = TWINS[st[key]]
+        out.append(st)
+    return out
 # removed for being disproportionately slow; a recipe naming one gets this advice
 REMOVED = {"kopf": "Kopf was removed (thousands of times slower than the rest); use perceptual or dpid",
            "eedi3": "EEDI3 was removed (10-30x slower than the other edge methods); use nnedi3, eedi2 or dcci",
@@ -100,9 +115,9 @@ class Recipe:
         """Recipes from before steps lost their built-in landing size (a model
         etc. step with a "width") are converted: that step, then an area
         resize to that width (what the landing was)."""
-        d = {**d, **{k: split_landing(d[k]) for k in ("lead_in", "finish") if k in d}}
+        d = {**d, **{k: use_twins(split_landing(d[k])) for k in ("lead_in", "finish") if k in d}}
         if "cycles" in d:
-            d["cycles"] = {k: split_landing(v) for k, v in d["cycles"].items()}
+            d["cycles"] = {k: use_twins(split_landing(v)) for k, v in d["cycles"].items()}
         known = {"lead_in", "cycles", "pattern", "iterations", "save_every", "finish",
                  "rounding", "light", "precision", "output", "name", "land_on_source",
                  "colour_hold"}

@@ -424,3 +424,14 @@ makes, the pattern, and the settings. The finish runs one frame at a time;
 if its biggest frame might not fit in memory (the lead-in's rule: 4 copies
 in half the RAM), the log warns right there, since otherwise it would fail
 only at the first save.
+
+## Build page: step types
+
+Four step types, each with its own menu: **resize** (the filters, grouped
+blocky / soft / sharp / round / frequency / detail-keeping; Lanczos is one
+entry with a 2/3/4/8 lobes choice), **edge & pixel-art upscaler** (DCCI,
+NEDI, ICBI, EEDI2; xBR and the emulator filters), **AI** (the image
+upscalers by family, IRN, BasicVSR, and NNEDI3, a small neural net), and
+**colour & video effect** (colour resolution, interlace, squash & stretch).
+Recipes are unchanged underneath: xBR is still `{"op": "xbr"}`, NNEDI3 an
+`edi` method, IRN and BasicVSR their own ops.

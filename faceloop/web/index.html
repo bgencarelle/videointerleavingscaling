@@ -330,40 +330,59 @@ const fileUrl = p => "/api/file?path=" + encodeURIComponent(p);
 const thumbUrl = (p, w) => "/api/thumb?w=" + w + "&path=" + encodeURIComponent(p);
 
 // ------------------------------------------------------------------ state
+// Lanczos is one entry here, with a lobes choice next to it (lanczos2/4/8 underneath)
 const KERNEL_GROUPS = [
-  ["basic", ["nearest", "area", "bilinear", "bicubic", "lanczos"]],
-  ["cubic family", ["mitchell", "catrom", "bspline", "hermite"]],
-  ["more kernels", ["lanczos2", "lanczos4", "lanczos8", "spline16", "spline36", "spline64", "gaussian", "magic"]],
-  ["round (EWA)", ["ewa_lanczos", "ewa_lanczossharp", "ewa_robidoux", "ewa_robidouxsharp"]],
+  ["blocky / exact", ["nearest", "area"]],
+  ["soft", ["bilinear", "bspline", "hermite", "gaussian", "mitchell"]],
+  ["sharp", ["bicubic", "lanczos", "magic"]],
+  ["round (EWA)", ["ewa_lanczos", "ewa_robidoux", "ewa_robidouxsharp"]],
   ["frequency", ["dct", "fft", "wavelet53", "wavelet97"]],
-  ["detail / content-aware", ["dpid", "perceptual"]],
+  ["detail-keeping shrinks", ["dpid", "perceptual"]],
 ];
 const KERNELS = KERNEL_GROUPS.flatMap(g => g[1]);
-const KERNEL_LABEL = {lanczos: "lanczos (3 lobes)", lanczos2: "lanczos 2 lobes", lanczos4: "lanczos 4 lobes",
-  lanczos8: "lanczos 8 lobes", mitchell: "Mitchell-Netravali", catrom: "Catmull-Rom", bspline: "B-spline (soft)",
-  hermite: "Hermite", spline16: "Spline16", spline36: "Spline36", spline64: "Spline64", gaussian: "Gaussian",
-  magic: "Magic Kernel Sharp", ewa_lanczos: "EWA Lanczos (jinc)", ewa_lanczossharp: "EWA Lanczos sharp",
-  ewa_robidoux: "EWA Robidoux (ImageMagick)", ewa_robidouxsharp: "EWA Robidoux sharp",
+const LANCZOS = {2: "lanczos2", 3: "lanczos", 4: "lanczos4", 8: "lanczos8"};
+const lobesOf = m => +(Object.entries(LANCZOS).find(([, v]) => v === m) || [0])[0];
+const KERNEL_LABEL = {nearest: "Nearest", area: "Area (box average)", bilinear: "Bilinear", bicubic: "Bicubic (Catmull-Rom)",
+  lanczos: "Lanczos", lanczos2: "Lanczos 2 lobes", lanczos4: "Lanczos 4 lobes", lanczos8: "Lanczos 8 lobes",
+  mitchell: "Mitchell-Netravali", bspline: "B-spline", hermite: "Hermite", gaussian: "Gaussian",
+  magic: "Magic Kernel Sharp", ewa_lanczos: "EWA Lanczos (jinc)",
+  ewa_robidoux: "EWA Robidoux (ImageMagick)", ewa_robidouxsharp: "EWA Robidoux sharp", dpid: "DPID",
   dct: "DCT (spectral)", fft: "FFT (wraps around)", wavelet53: "wavelet 5/3 (JPEG 2000)", wavelet97: "wavelet 9/7 (JPEG 2000)",
   perceptual: "perceptual (Öztireli)"};
 const NO_AA = ["nearest", "area", "dpid", "perceptual", "wavelet53", "wavelet97"];
 const NO_FP = m => m.startsWith("ewa_") || ["dct", "fft", "wavelet53", "wavelet97"].includes(m);
+// the "edge & pixel-art upscaler" step type; xBR is its own op underneath
+// (recipes: {"op": "xbr"}), NNEDI3 (a small neural net) is listed under AI
 const EDI_GROUPS = [
-  ["edge-directed", [["dcci", "DCCI"], ["nedi", "NEDI"], ["icbi", "ICBI"], ["eedi2", "EEDI2"], ["nnedi3", "NNEDI3"]]],
-  ["pixel art (emulators)", [["mmpx", "MMPX"], ["scale2x", "Scale2x / EPX"], ["scale3x", "Scale3x"], ["2xsai", "2xSaI"],
-    ["super2xsai", "Super 2xSaI"], ["supereagle", "Super Eagle"], ["hqx", "hqx (hq2x/3x/4x)"], ["superxbr", "Super-xBR"], ["scalefx", "ScaleFX"]]],
+  ["edge-directed", [["dcci", "DCCI"], ["nedi", "NEDI"], ["icbi", "ICBI"], ["eedi2", "EEDI2"]]],
+  ["pixel art (emulators)", [["xbr", "xBR"], ["superxbr", "Super-xBR"], ["mmpx", "MMPX"], ["scale2x", "Scale2x / EPX"], ["scale3x", "Scale3x"],
+    ["2xsai", "2xSaI"], ["super2xsai", "Super 2xSaI"], ["supereagle", "Super Eagle"], ["hqx", "hqx (hq2x/3x/4x)"], ["scalefx", "ScaleFX"]]],
 ];
+// the four step types, and which one a step belongs to
+const KINDS = [["resize", "resize"], ["edge", "edge & pixel-art upscaler"], ["ai", "AI"], ["fx", "colour & video effect"]];
+function kindOf(s) {
+  if (s.op === "resize") return "resize";
+  if (s.op === "xbr" || (s.op === "edi" && s.method !== "nnedi3")) return "edge";
+  if (["model", "irn", "vsr"].includes(s.op) || s.op === "edi") return "ai";
+  return "fx";
+}
+function defaultForKind(kind) {
+  if (kind === "edge") return {op: "edi", method: "dcci", scale: 2};
+  if (kind === "ai") return defaultStep("model");
+  if (kind === "fx") return defaultStep("chroma");
+  return defaultStep("resize");
+}
 const EDI_SCALES = {scale3x: [3, 9], hqx: [2, 3, 4], scalefx: [3, 9]};
 const EDI_CENTRABLE = ["dcci", "nedi", "icbi", "eedi2", "nnedi3", "2xsai", "super2xsai", "supereagle"];
 // what each thing does: shown under each step and setting (header "Hints" hides them)
 const HINT = {
   op: {
     resize: "Changes the size with the filter you pick. The only step that resizes to a size you choose.",
-    model: "An AI upscaler at its fixed factor; keeps its own output size (add a resize after it to change that).",
+    model: "AI: an image upscaler at its fixed factor; keeps its own output size (add a resize after it to change that).",
     irn: "AI trained as a matched pair: its shrink hides detail that its enlarge brings back. Paired with other steps it invents textures.",
-    vsr: "BasicVSR, a video AI upscaler, ×4. With memory 1 each frame is done alone; more lets it borrow detail from neighbouring frames.",
+    vsr: "AI for video: BasicVSR, ×4. With memory 1 each frame is done alone; more lets it borrow detail from neighbouring frames.",
     xbr: "Hyllian's xBR pixel-art upscaler: turns stair-step diagonals into clean lines, keeps flat areas flat.",
-    edi: "Upscalers that follow edges (from video deinterlacing) or emulator pixel-art rules. Each keeps its own output size.",
+    edi: "An upscaler that follows edges (from video deinterlacing) or emulator pixel-art rules. Keeps its own output size.",
     chroma: "Lowers the colour resolution like a video codec; brightness stays sharp, the size doesn't change.",
     video: "Old video effects: interlacing, or squeezing one axis and stretching it back.",
   },
@@ -371,19 +390,16 @@ const HINT = {
     nearest: "Copies the nearest pixel: blocky, no blending; shrinking skips pixels (aliasing).",
     area: "Averages exactly what each new pixel covers. The cleanest shrink; enlarging gives soft blocks. Invents nothing.",
     bilinear: "Blends the nearest pixels in straight lines: soft.",
-    bicubic: "Keys cubic (like Pillow/Photoshop): sharper than bilinear, a thin halo on edges.",
+    bicubic: "Catmull-Rom / Keys cubic (like Pillow and Photoshop): sharper than bilinear, a thin halo on edges.",
     lanczos: "Windowed sinc, 3 lobes: sharp, with some ringing next to hard edges.",
     lanczos2: "Lanczos with 2 lobes: softer, less ringing than 3.", lanczos4: "Lanczos with 4 lobes: sharper, more ringing.",
     lanczos8: "Lanczos with 8 lobes: very sharp, strong ringing.",
     mitchell: "Mitchell-Netravali cubic (B=C=1/3): the balanced one: a little blur, little ringing.",
-    catrom: "Catmull-Rom cubic: crisp, slight ringing.", bspline: "Cubic B-spline: very soft, no ringing at all.",
+    bspline: "Cubic B-spline: very soft, no ringing at all.",
     hermite: "Hermite cubic: smooth, no ringing; softer than bicubic.",
-    spline16: "Spline16 (AviSynth): close to bicubic.", spline36: "Spline36 (AviSynth): close to Lanczos 3, a bit cleaner.",
-    spline64: "Spline64 (AviSynth): the sharpest of the splines.",
     gaussian: "Gaussian blur filter; σ sets how soft (bigger = blurrier).",
     magic: "Magic Kernel Sharp (Costella): sharp with very little aliasing.",
     ewa_lanczos: "Round (2-D) Lanczos, as mpv uses: no diagonal stair artefacts of row-then-column filters.",
-    ewa_lanczossharp: "Round Lanczos, slightly sharper (mpv's 'sharp' blur).",
     ewa_robidoux: "ImageMagick's round Robidoux cubic: soft and clean.", ewa_robidouxsharp: "Round Robidoux, sharper.",
     dct: "Resizes in the frequency domain: keeps every detail the new size can hold, rings at hard edges.",
     fft: "Like DCT but treats the frame as tiling: the left edge bleeds into the right, top into bottom.",
@@ -397,7 +413,8 @@ const HINT = {
     nedi: "NEDI: predicts new pixels from how the image itself varies nearby; sharp edges, can speckle in noise.",
     icbi: "ICBI: refines in rounds to keep curves smooth; soft and artifact-free.",
     eedi2: "EEDI2 (deinterlacer): edge-directed, crisp, can make odd connections. CPU.",
-    nnedi3: "NNEDI3: a small neural net from deinterlacing; very clean edges. CPU; 'best' is much slower.",
+    nnedi3: "NNEDI3: a small neural net from deinterlacing that doubles the size; very clean edges. CPU; 'best' is much slower.",
+    xbr: "xBR (Hyllian): turns stair-step diagonals into clean lines, keeps flat areas flat.",
     mmpx: "MMPX: pixel-art upscaler that keeps shapes and only uses colours already there.",
     scale2x: "Scale2x / EPX: the classic emulator rule; rounds corners, only copies pixels.",
     scale3x: "Scale3x: the ×3 version of Scale2x.",
@@ -420,7 +437,7 @@ function stepHint(s) {
   else if (s.op === "chroma") sub = HINT.chroma[s.mode || "420"];
   else if (s.op === "video") sub = HINT.video[s.mode || "fields"];
   else if (s.op === "model") { const m = MODELS.find(x => x.id === s.model); sub = m && m.description; }
-  if (sub && ["resize", "chroma", "video"].includes(s.op)) return sub;   // the method says it all
+  if (sub && (["resize", "chroma", "video"].includes(s.op) || s.method === "nnedi3")) return sub;   // the method says it all
   return sub ? `${sub} <span style="opacity:.7">· ${h}</span>` : h;
 }
 const CHROMA = [["420", "4:2:0"], ["422", "4:2:2"], ["411", "4:1:1 (DV)"], ["410", "4:1:0 (YUV9)"]];
@@ -483,26 +500,42 @@ function widthOptions(s, choices) {
   return h;
 }
 
-function modelOptions(sel) {
-  const fam = {}; MODELS.filter(m => !["irn", "vsr"].includes(m.family)).forEach(m => (fam[m.family] = fam[m.family] || []).push(m));
-  let h = "";
-  for (const [f, list] of Object.entries(fam)) {
-    h += `<optgroup label="${esc(f)}">`;
-    for (const m of list) {
-      const tag = m.label === "accuracy" ? "accuracy" : (m.label === "GAN" ? "GAN" : "unlabelled");
-      h += `<option value="${esc(m.id)}" ${m.id === sel ? "selected" : ""} ${m.downloaded ? "" : "disabled"}>${esc(m.id)} · x${m.scale ?? "?"} · ${tag}${m.downloaded ? "" : " (not downloaded)"}</option>`;
-    }
-    h += "</optgroup>";
-  }
-  return h;
-}
 
 function stepHTML(s, i, n) {
-  const opSel = `<select data-k="op">${["resize", "model", "irn", "vsr", "xbr", "edi", "chroma", "video"].map(o => `<option ${s.op === o ? "selected" : ""} value="${o}">${{resize: "resize", model: "AI model", irn: "IRN (AI)", vsr: "BasicVSR (video AI)", xbr: "xBR", edi: "edge / pixel art", chroma: "colour res.", video: "old video"}[o]}</option>`).join("")}</select>`;
+  const kind = kindOf(s);
+  const opt = (v, t, sel, extra = "") => `<option value="${esc(v)}" ${sel ? "selected" : ""} ${extra}>${esc(t)}</option>`;
+  let opSel = `<select data-k="kind">${KINDS.map(([v, t]) => opt(v, t, kind === v)).join("")}</select>`;
+  if (kind === "edge") {
+    const cur = s.op === "xbr" ? "xbr" : s.method;
+    opSel += `<select data-k="edge">${EDI_GROUPS.map(([g, ms]) => `<optgroup label="${g}">` +
+      ms.map(([v, t]) => opt(v, t, cur === v, `title="${esc(HINT.edi[v] || "")}"`)).join("") + "</optgroup>").join("")}</select>`;
+  } else if (kind === "ai") {
+    const cur = s.op === "model" ? "model:" + s.model : (s.op === "edi" ? "nnedi3" : s.op);
+    const fam = {};
+    MODELS.filter(m => !["irn", "vsr"].includes(m.family)).forEach(m => (fam[m.family] = fam[m.family] || []).push(m));
+    let h = "";
+    for (const [f, list] of Object.entries(fam)) {
+      h += `<optgroup label="image upscaler: ${esc(f)}">` + list.map(m => {
+        const tag = m.label === "accuracy" ? "accuracy" : (m.label === "GAN" ? "GAN" : "unlabelled");
+        return opt("model:" + m.id, `${m.id} · x${m.scale ?? "?"} · ${tag}${m.downloaded ? "" : " (not downloaded)"}`,
+                   cur === "model:" + m.id, m.downloaded ? "" : "disabled");
+      }).join("") + "</optgroup>";
+    }
+    h += `<optgroup label="other AI">` + opt("irn", "IRN · matched shrink & enlarge pair", cur === "irn") +
+         opt("vsr", "BasicVSR · video upscaler x4", cur === "vsr") +
+         opt("nnedi3", "NNEDI3 · small neural net from deinterlacing, x2/x4/x8", cur === "nnedi3") + "</optgroup>";
+    opSel += `<select class="model" data-k="ai">${h}</select>`;
+  } else if (kind === "fx") {
+    const cur = s.op === "chroma" ? "chroma" : s.mode;
+    opSel += `<select data-k="fx">${opt("chroma", "colour resolution (like video codecs)", cur === "chroma")}
+      ${opt("fields", "interlace: keep one field", cur === "fields")}${opt("squash", "squash & stretch", cur === "squash")}</select>`;
+  }
   let f = "";
   const w = `<select data-k="wmode">${widthOptions(s, CHOICES.get(s))}</select>`;
   if (s.op === "resize") {
-    f = `<select data-k="method">${KERNEL_GROUPS.map(([g, ks]) => `<optgroup label="${g}">` + ks.map(k => `<option value="${k}" title="${esc(HINT.resize[k] || "")}" ${s.method === k ? "selected" : ""}>${KERNEL_LABEL[k] || k}</option>`).join("") + "</optgroup>").join("")}</select> to ${w}`;
+    const lobes = lobesOf(s.method), shown = lobes ? "lanczos" : s.method;
+    f = `<select data-k="method">${KERNEL_GROUPS.map(([g, ks]) => `<optgroup label="${g}">` + ks.map(k => `<option value="${k}" title="${esc(HINT.resize[k] || "")}" ${shown === k ? "selected" : ""}>${KERNEL_LABEL[k] || k}</option>`).join("") + "</optgroup>").join("")}</select>` +
+      (lobes ? `<select data-k="lobes" title="more lobes: sharper, more ringing next to edges">${[2, 3, 4, 8].map(k => opt(k, k + " lobes", lobes === k)).join("")}</select>` : "") + ` to ${w}`;
     if (s.method === "gaussian") f += `
       <label class="muted" title="blur radius in input pixels (default 0.5)">σ
         <input data-k="sigma" type="number" min="0.2" max="3" step="0.1" style="width:60px" value="${s.sigma ?? 0.5}"></label>`;
@@ -517,7 +550,7 @@ function stepHTML(s, i, n) {
       (NO_FP(s.method) ? "" : `
       <label class="muted"><input type="checkbox" data-k="fixed_point" ${s.fixed_point ? "checked" : ""}> fixed-point</label>`);
   } else if (s.op === "model") {
-    f = `<select class="model" data-k="model">${modelOptions(s.model)}</select>`;
+    f = "";
   } else if (s.op === "irn") {
     const v = s.variant || "standard";
     const id = v === "plus" ? `irnplus-x${s.scale}` : (v === "finetune" ? `irn-x${s.scale}-finetune` : `irn-x${s.scale}`);
@@ -545,15 +578,14 @@ function stepHTML(s, i, n) {
   } else if (s.op === "xbr") {
     f = `<select data-k="scale">${[2, 3, 4].map(k => `<option ${s.scale === k ? "selected" : ""} value="${k}">×${k}</option>`).join("")}</select>`;
   } else if (s.op === "edi") {
-    f = `<select data-k="method">${EDI_GROUPS.map(([g, ms]) => `<optgroup label="${g}">` + ms.map(([v, t]) => `<option value="${v}" title="${esc(HINT.edi[v] || "")}" ${s.method === v ? "selected" : ""}>${t}</option>`).join("") + "</optgroup>").join("")}</select>
-      <select data-k="scale">${(EDI_SCALES[s.method] || [2, 4, 8]).map(k => `<option ${s.scale === k ? "selected" : ""} value="${k}">×${k}</option>`).join("")}</select>` + (s.method === "nnedi3" ? `
+    f = `<select data-k="scale">${(EDI_SCALES[s.method] || [2, 4, 8]).map(k => `<option ${s.scale === k ? "selected" : ""} value="${k}">×${k}</option>`).join("")}</select>` + (s.method === "nnedi3" ? `
       <select data-k="quality"><option value="fast" ${(s.quality || "fast") === "fast" ? "selected" : ""}>fast (filter default)</option>
         <option value="best" ${s.quality === "best" ? "selected" : ""}>best (rpow2 settings, ~8× slower)</option></select>` : "") + (EDI_CENTRABLE.includes(s.method) ? `
       <label class="muted" title="these put the picture a half or whole pixel up-left of where it belongs; on (default) moves it back, off lets it creep up-left every pass"><input type="checkbox" data-k="center" ${s.center === false ? "" : "checked"}> keep centred</label>` : "");
   } else if (s.op === "video") {
-    const kopt = (cur, extra) => KERNEL_GROUPS.map(([g, ks]) => `<optgroup label="${g}">` + ks.filter(k => k !== "perceptual").map(k => `<option value="${k}" ${cur === k ? "selected" : ""}>${KERNEL_LABEL[k] || k}</option>`).join("") + "</optgroup>").join("");
-    f = `<select data-k="mode"><option value="fields" ${s.mode === "fields" ? "selected" : ""}>interlace: keep one field</option>
-        <option value="squash" ${s.mode === "squash" ? "selected" : ""}>squash &amp; stretch</option></select>`;
+    const kopt = (cur, extra) => (KERNELS.includes(cur) ? "" : opt(cur, KERNEL_LABEL[cur] || cur, true)) +
+      KERNEL_GROUPS.map(([g, ks]) => `<optgroup label="${g}">` + ks.filter(k => k !== "perceptual").map(k => `<option value="${k}" ${cur === k ? "selected" : ""}>${KERNEL_LABEL[k] || k}</option>`).join("") + "</optgroup>").join("");
+    f = "";
     if (s.mode === "fields") f += `
       <select data-k="field">${[["alternate", "alternate fields"], ["top", "top field"], ["bottom", "bottom field"]].map(([v, t]) => `<option value="${v}" ${(s.field || "alternate") === v ? "selected" : ""}>${t}</option>`).join("")}</select>
       <select data-k="rebuild" title="double: repeat lines (moves the picture half a line, once); linear / cubic: bob, nothing moves">${[["linear", "bob (linear)"], ["cubic", "bob (cubic)"], ["double", "line doubling"]].map(([v, t]) => `<option value="${v}" ${(s.rebuild || "linear") === v ? "selected" : ""}>${t}</option>`).join("")}</select>`;
@@ -582,7 +614,30 @@ function renderSteps(el, list, empty = "no steps") {
     const i = +row.dataset.i;
     row.querySelectorAll("[data-k]").forEach(inp => inp.addEventListener("change", () => {
       const k = inp.dataset.k, s = list[i];
-      if (k === "op") { list[i] = defaultStep(inp.value); render(); return; }
+      if (k === "kind") { list[i] = defaultForKind(inp.value); render(); return; }
+      if (k === "edge") {
+        const v = inp.value;
+        if (v === "xbr") list[i] = {op: "xbr", scale: [2, 3, 4].includes(s.scale) ? s.scale : 2};
+        else {
+          const ok = EDI_SCALES[v] || [2, 4, 8];
+          list[i] = {op: "edi", method: v, scale: ok.includes(s.scale) ? s.scale : ok[0]};
+        }
+        render(); return;
+      }
+      if (k === "ai") {
+        const v = inp.value;
+        if (v.startsWith("model:")) { if (s.op === "model") s.model = v.slice(6); else list[i] = {op: "model", model: v.slice(6)}; }
+        else if (v === "nnedi3") list[i] = {op: "edi", method: "nnedi3", scale: 2};
+        else list[i] = defaultStep(v);
+        render(); return;
+      }
+      if (k === "fx") {
+        const v = inp.value;
+        list[i] = v === "chroma" ? defaultStep("chroma") : v === "fields" ? defaultStep("video")
+          : {op: "video", mode: "squash", axis: "x", factor: 0.5, down: "area", up: "bicubic"};
+        render(); return;
+      }
+      if (k === "lobes") { s.method = LANCZOS[+inp.value]; render(); return; }
       if (k === "wmode") {
         const v = inp.value;
         if (v === "keep") s.width = null;
@@ -859,8 +914,12 @@ function splitLanding(steps) {
       if (w !== null && w !== undefined) out.push({op: "resize", method: "area", width: w});
     } else out.push(st);
   }
-  return out;
+  return out.map(st => {   // filters dropped as twins of another (as recipe.TWINS)
+    for (const key of ["method", "down", "up"]) if (TWINS[st[key]]) st[key] = TWINS[st[key]];
+    return st;
+  });
 }
+const TWINS = {catrom: "bicubic", spline16: "bicubic", spline36: "lanczos", spline64: "lanczos4", ewa_lanczossharp: "ewa_lanczos"};
 function loadRecipe(r) {
   r = {...r, lead_in: splitLanding(r.lead_in), finish: splitLanding(r.finish),
        cycles: Object.fromEntries(Object.entries(r.cycles || {}).map(([k, v]) => [k, splitLanding(v)]))};
