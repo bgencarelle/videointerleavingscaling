@@ -805,7 +805,7 @@ class App:
                 res["disk_text"] = f"{gb:.1f} GB" if gb >= 1 else f"{res['est_bytes'] / 1024 ** 2:.0f} MB"
                 est["result"], est["status"] = res, "done"
                 book.add(f"estimate: source {res['size']}, loop {res['loop']}, {res['sec_per_frame_cycle'] * 1000:.1f} ms "
-                         f"per frame per cycle, finish {res['sec_per_frame_finish'] * 1000:.1f} ms, batches of "
+                         f"per frame per cycle{' (pass average)' if res.get('later_cycles') else ''}, finish {res['sec_per_frame_finish'] * 1000:.1f} ms, batches of "
                          f"{res['batch_size']} (chunks of {res['chunk']}), models in {res['precision']}: pass "
                          f"{res['est_text']}, disk {res['disk_text']}, saved at {res.get('saved_size', '')}",
                          "estimate")

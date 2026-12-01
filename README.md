@@ -77,11 +77,23 @@ in front of the command turns that off, `=1` fuses everything fusable.
     holding the colours steady
 
   Every step shows the size it produces, and the folder name updates as you
-  go. Save and load your own presets. **Recent** lists finished passes
+  go. "turn / mirror" is a step kind of its own (turn 90° either way or
+  180°, mirror left-right or top-bottom); a part that ends turned is turned
+  back automatically. Steps that run on turned or mirrored frames get a ↻
+  line saying whether they work differently that way round, and the turn
+  itself lists which steps after it do. Measured: the plain resize filters
+  (except Nearest skipping pixels, and the wavelets), MMPX, Scale2x/3x,
+  2xSaI, hqx, xBR, GIF, 16-bit colour, 4:2:0 and 4:1:0 are the same; the
+  edge methods, Super Eagle, Super xBR, ScaleFX, JPEG, the video codecs and
+  the AI nets aren't; 4:2:2, 4:1:1, squash and Super 2xSaI only differ on a
+  quarter turn, interlace fields on a quarter turn or a top-bottom flip. Save and load your own presets. **Recent** lists finished passes
   (from `catalog.csv`, newest first), and Load puts that exact recipe back
   in Build. "Estimate & queue…" times one batch on
   the GPU, shows hours and disk space, and asks before adding the pass to
-  the queue.
+  the queue. nnedi3 and EEDI2 get slower as a loop adds detail (nnedi3
+  best: 22 ms per frame in the first cycle, 81 by cycle 11), so with those
+  in the cycles the estimate also runs a few frames on through the loop
+  (up to 60 cycles, about half a minute) and uses the average over the pass.
   - **Quick try** runs the recipe on a few consecutive frames for a number
     of cycles right there (nothing queued; it shares the GPU with a running
     pass) and shows the frames; click one for the viewer.

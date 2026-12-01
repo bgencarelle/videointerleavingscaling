@@ -78,6 +78,12 @@ NNEDI3_WEIGHTS = {
 NNEDI3_QUALITY = {"fast": dict(nsize=6, nns=1, qual=1), "best": dict(nsize=0, nns=3, qual=2)}
 _NN = None
 _NN_LOCK = __import__("threading").Lock()
+# The prescreener (2, the filter's default for 8-bit) sends easy pixels to a
+# cubic and only the rest through the network, so the time depends on the
+# picture: a loop that piles up fine detail gets slower each cycle. The
+# estimate sets 0 here (no prescreener: every pixel through the network) to
+# time the slowest it can get; per thread, so a running pass is untouched.
+PRESCREEN = __import__("contextvars").ContextVar("nnedi3_prescreen", default=2)
 
 
 def nnedi3_weights() -> "Path":
@@ -137,7 +143,7 @@ def _nnedi3_rows(planes, quality: str):
     q = NNEDI3_QUALITY[quality]
     err = ctypes.create_string_buffer(512)
     with _NN_LOCK:  # one plane size at a time: the filter is set up per size
-        if L.nnedi3_setup(str(nnedi3_weights().parent).encode(), w, h, q["nsize"], q["nns"], q["qual"], 0, 2,
+        if L.nnedi3_setup(str(nnedi3_weights().parent).encode(), w, h, q["nsize"], q["nns"], q["qual"], 0, PRESCREEN.get(),
                           err, 512):
             raise ValueError(err.value.decode(errors="replace"))
         out = np.empty((P, 2 * h, w), np.uint8)
