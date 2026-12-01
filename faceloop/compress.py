@@ -14,9 +14,16 @@ Formats
   rgb16           16-bit colour: 555 (Mac "thousands") or 565
   video codecs    (need PyAV) mpeg1 (Video CD), h261, h263 (video calls),
                   flv (Sorenson Spark, early Flash), rv10 / rv20 (RealVideo),
-                  with a quality 1-100; cinepak, msvideo1, roq (id RoQ),
-                  svq1 (Sorenson Video, QuickTime), dv_pal (4:2:0),
-                  dv_ntsc (4:1:1): these have no quality setting in ffmpeg
+                  with a quality 1-100; cinepak, roq (id RoQ), svq1
+                  (Sorenson Video, QuickTime) with an optional quality (left
+                  out: the encoder's own default, as before); cinepak also
+                  strips per frame; msvideo1 (no settings at all in ffmpeg);
+                  dv_pal (4:2:0), dv_ntsc (4:1:1): a fixed rate, but a dead
+                  zone (how much fine detail is dropped, ffmpeg's 7 by default)
+
+Any format can also run at a size ("at": fit inside a width and/or height,
+the way these codecs ran at 352x240 or 176x144): the engine shrinks the
+frames there, compresses, and enlarges them back to where they were.
 """
 from __future__ import annotations
 
@@ -28,24 +35,100 @@ from fractions import Fraction
 import numpy as np
 import torch
 
-# format -> (ffmpeg encoder, pixel multiple, tile size or None, container for muxing or None, takes quality)
+# format -> (ffmpeg encoder, pixel multiple, tile size or None, container for muxing or None, quality)
+# quality: "q" a fixed quantiser (qmin = qmax), "frame" the frame's own quality
+# (what ffmpeg's -q:v sets; these encoders read only that), None none at all
 VIDEO = {
-    "mpeg1": ("mpeg1video", 16, None, None, True),
-    "h261": ("h261", 16, (176, 144), None, True),
-    "h263": ("h263", 16, (176, 144), None, True),
-    "flv": ("flv", 16, None, None, True),
-    "rv10": ("rv10", 16, None, "rm", True),
-    "rv20": ("rv20", 16, None, "rm", True),
-    "cinepak": ("cinepak", 4, None, None, False),
-    "msvideo1": ("msvideo1", 4, None, None, False),
-    "roq": ("roqvideo", 16, None, None, False),
-    "svq1": ("svq1", 16, None, None, False),
-    "dv_pal": ("dvvideo", 16, (720, 576), None, False),
-    "dv_ntsc": ("dvvideo", 16, (720, 480), None, False),
+    "mpeg1": ("mpeg1video", 16, None, None, "q"),
+    "h261": ("h261", 16, (176, 144), None, "q"),
+    "h263": ("h263", 16, (176, 144), None, "q"),
+    "flv": ("flv", 16, None, None, "q"),
+    "rv10": ("rv10", 16, None, "rm", "q"),
+    "rv20": ("rv20", 16, None, "rm", "q"),
+    "cinepak": ("cinepak", 4, None, None, "frame"),
+    "msvideo1": ("msvideo1", 4, None, None, None),
+    "roq": ("roqvideo", 16, None, None, "frame"),
+    "svq1": ("svq1", 16, None, None, "frame"),
+    "dv_pal": ("dvvideo", 16, (720, 576), None, None),
+    "dv_ntsc": ("dvvideo", 16, (720, 480), None, None),
 }
+STRIPS = (1, 2, 3, 4, 8, 16, 32)   # Cinepak strips per frame (1-3 is what 90s players took)
+FF_QP2LAMBDA = 118
 FORMATS = ("jpeg", "gif", "rgb16") + tuple(VIDEO)
 SUBSAMPLING = {"444": 0, "422": 1, "420": 2}
 GRID_SHIFT = ("jpeg",) + tuple(VIDEO)
+
+
+def takes_quality(fmt: str) -> bool:
+    """Whether the quality setting does anything here (frame-quality codecs
+    only where PyAV lets faceloop set it: see frame_quality_ok)."""
+    if fmt == "jpeg":
+        return True
+    if fmt not in VIDEO:
+        return False
+    kind = VIDEO[fmt][4]
+    return kind == "q" or (kind == "frame" and frame_quality_ok())
+
+
+_FQ_OFFSET: int | None | bool = False   # False: not looked for yet
+
+
+def _frame_quality_offset() -> int | None:
+    """Where AVFrame.quality is, found on a fresh frame by its neighbours: PyAV
+    has no way to set it, and Cinepak, RoQ and SVQ1 read their quality only
+    from there. Checked against what's around it (width and height, pts,
+    pkt_dts unset, time base 0/1, quality 0); None if anything doesn't match."""
+    global _FQ_OFFSET
+    if _FQ_OFFSET is not False:
+        return _FQ_OFFSET
+    _FQ_OFFSET = None
+    try:
+        import ctypes
+        import av
+        f = av.VideoFrame(48, 32, "yuv420p")
+        addr = ctypes.c_void_p.from_address(id(f) + 24).value   # PyObject head, vtable, then AVFrame *ptr
+        if not addr:
+            return None
+        i32 = lambda o: ctypes.c_int32.from_address(addr + o).value   # noqa: E731
+        i64 = lambda o: ctypes.c_int64.from_address(addr + o).value   # noqa: E731
+        if (i32(104), i32(108)) != (48, 32):
+            return None
+        mark = 0x1F2E3D4C5B6A
+        f.pts = mark
+        for o in range(112, 400, 8):
+            if i64(o) == mark and i64(o + 8) == -0x8000000000000000 and (i32(o + 16), i32(o + 20)) == (0, 1):
+                q = o + 24 + (8 if av.library_versions["libavutil"][0] < 59 else 0)   # picture numbers before 7.0
+                if i32(q) == 0:
+                    _FQ_OFFSET = q
+                break
+    except Exception:
+        _FQ_OFFSET = None
+    return _FQ_OFFSET
+
+
+def _set_frame_quality(frame, lam: int) -> None:
+    import ctypes
+    addr = ctypes.c_void_p.from_address(id(frame) + 24).value
+    ctypes.c_int32.from_address(addr + _frame_quality_offset()).value = lam
+
+
+_FQ_OK: bool | None = None
+
+
+def frame_quality_ok() -> bool:
+    """Whether setting the frame quality works here: SVQ1 at its best and its
+    worst must come out different, or the setting is left alone."""
+    global _FQ_OK
+    if _FQ_OK is None:
+        _FQ_OK = False
+        try:
+            if _frame_quality_offset() is not None and "svq1" in available():
+                rng = np.random.default_rng(1)
+                a = (rng.random((48, 64, 3)) * 255).astype(np.uint8)
+                _FQ_OK = not np.array_equal(_video_one(a, "svq1", 100), _video_one(a, "svq1", 1))
+        except Exception:
+            _FQ_OK = False
+    return _FQ_OK
 
 
 def needs_av(fmt: str) -> bool:
@@ -84,11 +167,22 @@ def available() -> tuple:
     return _AVAILABLE
 
 
-def check(fmt: str) -> None:
+def check(fmt: str, step: dict | None = None) -> None:
+    from .recipe import RecipeError
     if fmt not in available():
-        from .recipe import RecipeError
         raise RecipeError(f"{fmt} compression isn't available here: it needs PyAV (use Update, or pip install av)"
                           if not have_av() else f"this PyAV's ffmpeg has no {fmt} codec")
+    if step and "quality" in step and fmt in VIDEO and VIDEO[fmt][4] == "frame" and not frame_quality_ok():
+        raise RecipeError(f"{NAMES[fmt]}'s quality can't be set with this PyAV: leave it out (the encoder's own default)")
+
+
+def fit_size(w: int, h: int, at: dict) -> tuple[int, int]:
+    """The size a frame is compressed at: fitted inside at's width and/or
+    height, keeping its shape (the picture never moves)."""
+    sx = at["width"] / w if at.get("width") else None
+    sy = at["height"] / h if at.get("height") else None
+    k = min(v for v in (sx, sy) if v is not None)
+    return max(2, int(w * k + 0.5)), max(2, int(h * k + 0.5))   # halves up, as the page shows it
 
 
 def block_size(step: dict) -> int:
@@ -151,14 +245,21 @@ def _rgb16(a: np.ndarray, step: dict) -> np.ndarray:
     return out
 
 
-def _video_one(a: np.ndarray, fmt: str, quality) -> np.ndarray:
+def _video_one(a: np.ndarray, fmt: str, quality, step: dict | None = None) -> np.ndarray:
     import av
-    name, _, _, container, takes_q = VIDEO[fmt]
+    name, _, _, container, qkind = VIDEO[fmt]
+    step = step or {}
     h, w = a.shape[:2]
     opts = {}
-    if takes_q:
+    if qkind == "q":
         q = _qscale(quality)
         opts = {"qmin": str(q), "qmax": str(q)}
+    if fmt == "cinepak" and step.get("strips"):
+        # strips under 4 rows crash ffmpeg's encoder (32 strips on 96 rows): small frames get fewer
+        n = max(1, min(int(step["strips"]), h // 4))
+        opts.update(min_strips=str(n), max_strips=str(n))
+    if fmt.startswith("dv_") and "deadzone" in step:
+        opts["quant_deadzone"] = str(step["deadzone"])
     pix = {"dv_pal": "yuv420p", "dv_ntsc": "yuv411p"}.get(fmt)
     frame = av.VideoFrame.from_ndarray(np.ascontiguousarray(a), format="rgb24")
     if container:   # these decoders need what the container carries
@@ -181,7 +282,10 @@ def _video_one(a: np.ndarray, fmt: str, quality) -> np.ndarray:
     c.time_base = Fraction(1, 25)
     c.framerate = 25
     c.options = opts
-    packets = list(c.encode(frame.reformat(format=c.pix_fmt))) + list(c.encode(None))
+    frame = frame.reformat(format=c.pix_fmt)
+    if qkind == "frame" and quality is not None:
+        _set_frame_quality(frame, _qscale(quality) * FF_QP2LAMBDA)
+    packets = list(c.encode(frame)) + list(c.encode(None))
     d = av.CodecContext.create(name, "r")
     d.width, d.height = w, h
     out = []
@@ -195,8 +299,9 @@ def _video_one(a: np.ndarray, fmt: str, quality) -> np.ndarray:
 def _video(a: np.ndarray, step: dict) -> np.ndarray:
     fmt = step["format"]
     _, mult, tile, _, _ = VIDEO[fmt]
+    q = step.get("quality", 50 if VIDEO[fmt][4] == "q" else None)
     if tile is None:
-        return _video_one(a, fmt, step.get("quality", 50))
+        return _video_one(a, fmt, q, step)
     tw, th = tile
     H, W = a.shape[:2]
     rows, cols = -(-H // th), -(-W // tw)
@@ -205,7 +310,7 @@ def _video(a: np.ndarray, step: dict) -> np.ndarray:
     for r in range(rows):
         for c in range(cols):
             out[r * th:(r + 1) * th, c * tw:(c + 1) * tw] = _video_one(
-                big[r * th:(r + 1) * th, c * tw:(c + 1) * tw], fmt, step.get("quality", 50))
+                big[r * th:(r + 1) * th, c * tw:(c + 1) * tw], fmt, q, step)
     return out
 
 
@@ -231,7 +336,7 @@ _POOL: ThreadPoolExecutor | None = None
 def compress(x: torch.Tensor, step: dict, cycle: int = 0) -> torch.Tensor:
     """(N, 3, H, W) encoded floats in 0..1 -> the same after the format."""
     global _POOL
-    check(step["format"])
+    check(step["format"], step)
     if _POOL is None:
         _POOL = ThreadPoolExecutor(max_workers=max(1, min(8, os.cpu_count() or 1)))
     u8 = (x.detach().clamp(0, 1) * 255).round().to(torch.uint8).permute(0, 2, 3, 1).cpu().numpy()
@@ -248,6 +353,10 @@ NAMES = {"jpeg": "JPEG", "gif": "GIF palette", "rgb16": "16-bit colour", "mpeg1"
 
 def describe(s: dict) -> str:
     """A compression step in words, for labels and the log."""
+    return _describe(s) + describe_at(s)
+
+
+def _describe(s: dict) -> str:
     f = s["format"]
     if f == "jpeg":
         return f"JPEG q{s.get('quality', 50)} {s.get('subsampling', '420')}"
@@ -255,10 +364,38 @@ def describe(s: dict) -> str:
         return f"GIF {s.get('colours', 256)} colours" + ("" if s.get("dither", True) else " no dither")
     if f == "rgb16":
         return f"16-bit {s.get('depth', '555')}"
-    return NAMES[f] + (f" q{s.get('quality', 50)}" if VIDEO[f][4] else "")
+    out = NAMES[f]
+    if VIDEO[f][4] == "q" or "quality" in s:
+        out += f" q{s.get('quality', 50)}"
+    if s.get("strips"):
+        out += f" {s['strips']} strips"
+    if "deadzone" in s:
+        out += f" dead zone {s['deadzone']}"
+    return out
+
+
+def describe_at(s: dict) -> str:
+    at = s.get("at")
+    if not at:
+        return ""
+    box = "×".join(str(at.get(k) or "any") for k in ("width", "height"))
+    return f" at {box} ({at.get('down', 'area')}/{at.get('up', 'bicubic')})"
 
 
 def slug(s: dict) -> str:
+    return _slug(s) + _slug_at(s)
+
+
+def _slug_at(s: dict) -> str:
+    at = s.get("at")
+    if not at:
+        return ""
+    from .recipe import KERNEL_SHORT
+    d, u = at.get("down", "area"), at.get("up", "bicubic")
+    return f"@{at.get('width') or ''}x{at.get('height') or ''}{KERNEL_SHORT.get(d, d)}{KERNEL_SHORT.get(u, u)}"
+
+
+def _slug(s: dict) -> str:
     f = s["format"]
     short = {"jpeg": "jpg", "gif": "gif", "rgb16": "r16", "mpeg1": "m1v", "h261": "h261", "h263": "h263",
              "flv": "spark", "rv10": "rv1", "rv20": "rv2", "cinepak": "cvid", "msvideo1": "msv1", "roq": "roq",
@@ -269,7 +406,12 @@ def slug(s: dict) -> str:
         return f"{short}{s.get('colours', 256)}" + ("" if s.get("dither", True) else "nd")
     if f == "rgb16":
         return f"{short}{s.get('depth', '555')}"
-    return short + (str(s.get("quality", 50)) if VIDEO[f][4] else "")
+    out = short + (str(s.get("quality", 50)) if VIDEO[f][4] == "q" or "quality" in s else "")
+    if s.get("strips"):
+        out += f"s{s['strips']}"
+    if "deadzone" in s:
+        out += f"dz{s['deadzone']}"
+    return out
 
 
 def validate(s: dict, where: str) -> None:
@@ -277,8 +419,19 @@ def validate(s: dict, where: str) -> None:
     f = s.get("format")
     if f not in FORMATS:
         raise RecipeError(f"{where}: compression format must be one of {', '.join(FORMATS)}")
-    allowed = {"op", "format"}
-    if f == "jpeg" or (f in VIDEO and VIDEO[f][4]):
+    allowed = {"op", "format", "at"}
+    if "at" in s:
+        from .kernels import METHODS as KMETHODS
+        at = s["at"]
+        if not isinstance(at, dict) or set(at) - {"width", "height", "down", "up"}:
+            raise RecipeError(f"{where}: 'at' takes width, height, down and up")
+        dims = [at.get(k) for k in ("width", "height") if at.get(k) is not None]
+        if not dims or any(not isinstance(v, int) or isinstance(v, bool) or not 8 <= v <= 8192 for v in dims):
+            raise RecipeError(f"{where}: compressing at a size needs a width and/or height of 8 to 8192")
+        for k, dflt, extra in (("down", "area", ("dpid",)), ("up", "bicubic", ())):
+            if at.get(k, dflt) not in KMETHODS + extra:
+                raise RecipeError(f"{where}: unknown {k} method {at.get(k)!r} for compressing at a size")
+    if f == "jpeg" or (f in VIDEO and VIDEO[f][4] == "q") or (f in VIDEO and VIDEO[f][4] == "frame" and "quality" in s):
         allowed.add("quality")
         q = s.get("quality", 50)
         if not isinstance(q, int) or isinstance(q, bool) or not 1 <= q <= 100:
@@ -294,6 +447,15 @@ def validate(s: dict, where: str) -> None:
             raise RecipeError(f"{where}: GIF colours must be 2 to 256")
         if not isinstance(s.get("dither", True), bool):
             raise RecipeError(f"{where}: GIF dither is true or false")
+    if f == "cinepak":
+        allowed.add("strips")
+        if "strips" in s and s["strips"] not in STRIPS:
+            raise RecipeError(f"{where}: Cinepak strips must be one of {', '.join(map(str, STRIPS))}")
+    if f in ("dv_pal", "dv_ntsc"):
+        allowed.add("deadzone")
+        dz = s.get("deadzone", 7)
+        if not isinstance(dz, int) or isinstance(dz, bool) or not 0 <= dz <= 1024:
+            raise RecipeError(f"{where}: DV dead zone must be a whole number from 0 to 1024")
     if f == "rgb16":
         allowed.add("depth")
         if s.get("depth", "555") not in ("555", "565"):

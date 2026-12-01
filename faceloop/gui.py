@@ -495,9 +495,9 @@ class App:
                          "description": v.description, "downloaded": self.models.is_downloaded(v.id),
                          "bytes": self.models.disk_bytes(v.id), "manual": manual,
                          "download": self.downloads.get(v.id)})
-        from .compress import available
+        from .compress import available, takes_quality
         return {"models": rows, "device": str(self.device), "weights": str(self.models.weights_dir),
-                "compress": list(available())}
+                "compress": list(available()), "compress_quality": [f for f in available() if takes_quality(f)]}
 
     # ---------------------------------------------------------- models tab
     def _busy(self) -> str | None:

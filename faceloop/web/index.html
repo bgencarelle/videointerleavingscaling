@@ -47,6 +47,7 @@
   .step .ctl > * { max-width: 100%; }
   .step .size .e { color: var(--dim); }
   .step .hint { grid-column: 2 / -1; margin-top: -2px; }
+  .step .atrow { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .step .onote { grid-column: 2 / -1; margin-top: -2px; font-size: 13px; line-height: 1.45; color: var(--dim); }
   .step .onote.differs { color: var(--accent); }
   .step .onote b { font-weight: 600; }
@@ -473,7 +474,7 @@ const HINT = {
     edi: "An upscaler that follows edges (from video deinterlacing) or emulator pixel-art rules. Keeps its own output size.",
     chroma: "Lowers the colour resolution like a video codec; brightness stays sharp, the size doesn't change.",
     video: "Old video effects: interlacing, or squeezing one axis and stretching it back.",
-    compress: "Saves each frame in memory in a lossy format and reads it back, like a real file. Block edges move a few pixels each cycle, so they spread over the frame instead of digging into the same lines; the picture itself doesn't move.",
+    compress: "Saves each frame in memory in a lossy format and reads it back, like a real file. Block edges move a few pixels each cycle, so they spread over the frame instead of digging into the same lines; the picture itself doesn't move. The size menu runs it at a size, the way these formats were used (176×144 video calls, 352×240 Video CD): the frames shrink to fit, are compressed there and grow back, so the blocks come out as big as they looked then.",
     mirror: "Flips the frames (lossless). The steps after it work on the mirrored picture, so anything that leans one way (nearest's choices, pixel-art rules, the edge methods' creep, interlace fields, AI grain) leans the other way; the ↻ lines say which steps that changes. If this part doesn't flip them back itself, it does so automatically at its end, so saved frames stand like the source and masks still fit.",
     rotate: "Turns the frames (lossless). The steps after it work on the turned picture, so interlace lines, sideways colour smear, pixel-art creep and AI grain run the other way; the ↻ lines say which steps that changes. Sizes after a quarter turn are the turned frame's. If this part doesn't turn them back itself, it does so automatically at its end, so saved frames stand like the source and masks still fit.",
   },
@@ -541,12 +542,12 @@ const HINT = {
     h263: "H.263, 90s video calls and early mobile video: blocky, softer than MPEG-1. Runs in 176×144 tiles.",
     flv: "Sorenson Spark (early Flash video, an H.263 variant): blocky and smeary.",
     rv10: "RealVideo 1 (1997 streaming): H.263-style blocks.", rv20: "RealVideo 2: blockier and smudgier than RealVideo 1 at the same quality.",
-    cinepak: "Cinepak (90s CD-ROM games, QuickTime): small vector-quantised blocks, posterised colour. No quality setting. Slow on big frames.",
-    msvideo1: "Microsoft Video 1 (Windows 3.1 AVIs): 4×4 blocks of two colours, 15-bit colour. No quality setting.",
-    roq: "id RoQ (Quake III, 7th Guest era cut-scenes): vector-quantised 4×4 and 8×8 blocks. No quality setting. Slow on big frames.",
-    svq1: "Sorenson Video 1 (90s QuickTime trailers): smudgy blocks, very low colour resolution (4:1:0). No quality setting.",
-    dv_pal: "DV (PAL camcorders): mild blocking, 4:2:0 colour. Fixed rate, no quality setting.",
-    dv_ntsc: "DV (NTSC camcorders): mild blocking, 4:1:1 colour: colour smears sideways. Fixed rate, no quality setting."},
+    cinepak: "Cinepak (90s CD-ROM games, QuickTime): small vector-quantised blocks, posterised colour. Quality: empty is the encoder's own (near best); strips: 1–3 is what 90s players took, more strips adapt to the picture better. Slow on big frames.",
+    msvideo1: "Microsoft Video 1 (Windows 3.1 AVIs): 4×4 blocks of two colours, 15-bit colour. ffmpeg's encoder has no settings at all; run it at a size to make it coarser.",
+    roq: "id RoQ (Quake III, 7th Guest era cut-scenes): vector-quantised 4×4 and 8×8 blocks. Quality: empty is the encoder's own (near best). Slow on big frames.",
+    svq1: "Sorenson Video 1 (90s QuickTime trailers): smudgy blocks, very low colour resolution (4:1:0). Quality: empty is the encoder's own.",
+    dv_pal: "DV (PAL camcorders): mild blocking, 4:2:0 colour. A fixed rate, so no quality; the dead zone drops more fine detail the higher it goes (7 is the usual). Runs in 720×576 tiles.",
+    dv_ntsc: "DV (NTSC camcorders): mild blocking, 4:1:1 colour: colour smears sideways. A fixed rate, so no quality; the dead zone drops more fine detail the higher it goes (7 is the usual). Runs in 720×480 tiles."},
   video: {fields: "Keeps one field (every other line) and rebuilds the rest, like interlaced video.",
     squash: "Squeezes one axis with one filter and stretches it back with another, like anamorphic or low-resolution video."},
 };
@@ -671,8 +672,15 @@ const COMPRESS = [["still images", [["jpeg", "JPEG"], ["gif", "GIF palette"], ["
   ["90s video codecs (every frame a keyframe)", [["mpeg1", "MPEG-1 (Video CD)"], ["h261", "H.261 (video calls)"], ["h263", "H.263 (video calls)"],
     ["flv", "Sorenson Spark (early Flash)"], ["rv10", "RealVideo 1"], ["rv20", "RealVideo 2"], ["cinepak", "Cinepak (CD-ROM)"],
     ["msvideo1", "Microsoft Video 1"], ["roq", "id RoQ"], ["svq1", "Sorenson Video (QuickTime)"], ["dv_pal", "DV PAL"], ["dv_ntsc", "DV NTSC"]]]];
-const COMPRESS_Q = ["mpeg1", "h261", "h263", "flv", "rv10", "rv20"];   // video codecs with a quality setting
+const COMPRESS_Q = ["mpeg1", "h261", "h263", "flv", "rv10", "rv20"];   // video codecs whose quality is always set
+const COMPRESS_FQ = ["cinepak", "roq", "svq1"];   // quality optional (left out: the encoder's default), where it works here
 let COMPRESS_OK = null;   // formats this machine can run (from /api/models)
+let COMPRESS_QUAL = null;   // formats whose quality setting works here
+const AT_CUSTOM = new WeakSet();   // compression steps whose size was picked as "my own" (keep showing the boxes)
+// sizes the old formats ran at: the frame is fitted inside, keeping its shape
+const COMPRESS_AT = [["", "at its own size"], ["176x144", "fit 176×144 (QCIF: H.261/H.263 video calls)"], ["352x240", "fit 352×240 (Video CD, NTSC)"],
+  ["352x288", "fit 352×288 (Video CD, PAL)"], ["320x240", "fit 320×240 (CD-ROM video)"], ["160x120", "fit 160×120 (small CD-ROM / web video)"],
+  ["640x480", "fit 640×480"], ["custom", "fit a size of my own…"]];
 const CHROMA = [["420", "4:2:0"], ["422", "4:2:2"], ["411", "4:1:1 (DV)"], ["410", "4:1:0 (YUV9)"]];
 let MODELS = [];
 let state = {
@@ -855,6 +863,12 @@ function stepHTML(s, i, n) {
       opt(v, t + (have(v) ? "" : " (needs Update: PyAV)"), s.format === v, `title="${esc(HINT.compress[v] || "")}" ${have(v) || s.format === v ? "" : "disabled"}`)).join("") + "</optgroup>").join("")}</select>`;
     if (s.format === "jpeg" || COMPRESS_Q.includes(s.format)) f += `
       <label class="muted" title="1 = worst, 100 = best">quality <input data-k="cq" type="number" min="1" max="100" step="1" style="width:56px" value="${s.quality ?? 50}"></label>`;
+    if (COMPRESS_FQ.includes(s.format) && (!COMPRESS_QUAL || COMPRESS_QUAL.includes(s.format) || s.quality != null)) f += `
+      <label class="muted" title="1 = worst, 100 = best; empty = the encoder's own default (about 95-100)">quality <input data-k="cq" type="number" min="1" max="100" step="1" style="width:56px" placeholder="default" value="${s.quality ?? ""}"></label>`;
+    if (s.format === "cinepak") f += `
+      <select data-k="strips" title="how many horizontal strips each frame is cut into, each with its own codebooks">${[["", "strips: 1–3 as it likes"], ["1", "1 strip (vintage)"], ["2", "2 strips"], ["3", "3 strips"], ["4", "4 strips"], ["8", "8 strips"], ["16", "16 strips"], ["32", "32 strips"]].map(([v, t]) => opt(v, t, String(s.strips || "") === v)).join("")}</select>`;
+    if (s.format === "dv_pal" || s.format === "dv_ntsc") f += `
+      <label class="muted" title="how much fine detail is dropped: 7 is ffmpeg's (and DV's usual) amount, 0 keeps the most, 1024 drops a lot">dead zone <input data-k="deadzone" type="number" min="0" max="1024" step="1" style="width:64px" placeholder="7" value="${s.deadzone ?? ""}"></label>`;
     if (s.format === "jpeg") f += `
       <select data-k="subsampling" title="colour resolution inside the JPEG">${[["444", "4:4:4 full colour"], ["422", "4:2:2"], ["420", "4:2:0 (most JPEGs)"]].map(([v, t]) => opt(v, t, (s.subsampling || "420") === v)).join("")}</select>`;
     if (s.format === "gif") f += `
@@ -862,6 +876,17 @@ function stepHTML(s, i, n) {
       <label class="muted"><input type="checkbox" data-k="dither" ${s.dither === false ? "" : "checked"}> dither</label>`;
     if (s.format === "rgb16") f += `
       <select data-k="depth">${[["555", "5-5-5 (Mac 'thousands')"], ["565", "5-6-5 (PC high colour)"]].map(([v, t]) => opt(v, t, (s.depth || "555") === v)).join("")}</select>`;
+    // run it at a size, like the codecs did: shrink, compress there, enlarge back
+    const at = s.at, key = at ? `${at.width || ""}x${at.height || ""}` : "";
+    const preset = !at ? "" : AT_CUSTOM.has(s) || !COMPRESS_AT.some(([v]) => v === key && v) ? "custom" : key;
+    const kopt = cur => KERNEL_GROUPS.map(([g, ks]) => `<optgroup label="${g}">` + ks.filter(k => k !== "perceptual").map(k => `<option value="${k}" ${cur === k ? "selected" : ""}>${KERNEL_LABEL[k] || k}</option>`).join("") + "</optgroup>").join("");
+    f += `<div class="atrow"><select data-k="atbox" title="compress at a size, the way these formats ran: the frames shrink to fit, are compressed there, and grow back to where they were">${COMPRESS_AT.map(([v, t]) => opt(v, t, preset === v)).join("")}</select>`;
+    if (at) f += (preset === "custom" ? `
+      <input data-k="atw" type="number" min="8" max="8192" style="width:64px" placeholder="any" value="${at.width ?? ""}" title="width to fit inside (empty: any)">×<input data-k="ath" type="number" min="8" max="8192" style="width:64px" placeholder="any" value="${at.height ?? ""}" title="height to fit inside (empty: any)">` : "") + `
+      down with <select data-k="atdown">${kopt(at.down || "area")}</select>
+      back with <select data-k="atup">${kopt(at.up || "bicubic").replace('<option value="dpid"', '<option disabled value="dpid"')}</select>
+      <span class="muted" data-atsize></span>`;
+    f += `</div>`;
   } else if (s.op === "chroma") {
     f = `<select data-k="mode">${CHROMA.map(([v, t]) => `<option ${s.mode === v ? "selected" : ""} value="${v}">${t}</option>`).join("")}</select>
       <select data-k="matrix"><option value="601" ${(s.matrix || "601") === "601" ? "selected" : ""}>BT.601</option><option value="709" ${s.matrix === "709" ? "selected" : ""}>BT.709</option></select>`;
@@ -962,9 +987,32 @@ function renderSteps(el, list, empty = "no steps") {
         list[i] = v === "jpeg" ? defaultStep("compress") : v === "gif" ? {op: "compress", format: "gif", colours: 256}
           : v === "rgb16" ? {op: "compress", format: "rgb16", depth: "555"}
           : COMPRESS_Q.includes(v) ? {op: "compress", format: v, quality: s.quality ?? 30} : {op: "compress", format: v};
+        if (s.at) list[i].at = s.at;   // keep the size it runs at
         render(); return;
       }
-      else if (k === "cq") { const v = parseInt(inp.value, 10); s.quality = isNaN(v) ? 50 : Math.max(1, Math.min(100, v)); inp.value = s.quality; }
+      else if (k === "cq") {
+        const v = parseInt(inp.value, 10);
+        if (isNaN(v) && COMPRESS_FQ.includes(s.format)) delete s.quality;
+        else { s.quality = isNaN(v) ? 50 : Math.max(1, Math.min(100, v)); inp.value = s.quality; }
+      }
+      else if (k === "strips") { if (inp.value) s.strips = +inp.value; else delete s.strips; }
+      else if (k === "deadzone") { const v = parseInt(inp.value, 10); if (isNaN(v)) delete s.deadzone; else { s.deadzone = Math.max(0, Math.min(1024, v)); inp.value = s.deadzone; } }
+      else if (k === "atbox") {
+        const keep = s.at ? {down: s.at.down, up: s.at.up} : {};
+        if (inp.value === "custom") AT_CUSTOM.add(s); else AT_CUSTOM.delete(s);
+        if (!inp.value) delete s.at;
+        else if (inp.value === "custom") s.at = {width: (s.at && s.at.width) || 320, ...(s.at && s.at.height ? {height: s.at.height} : {}), ...keep};
+        else { const [w, h] = inp.value.split("x").map(Number); s.at = {width: w, height: h, ...keep}; }
+        if (s.at) for (const kk of ["down", "up"]) if (!s.at[kk]) delete s.at[kk];
+        render(); return;
+      }
+      else if (k === "atw" || k === "ath") {
+        const v = parseInt(inp.value, 10), kk = k === "atw" ? "width" : "height";
+        if (isNaN(v)) delete s.at[kk]; else s.at[kk] = Math.max(8, Math.min(8192, v));
+        if (!s.at.width && !s.at.height) s.at.width = 320;
+        render(); return;
+      }
+      else if (k === "atdown" || k === "atup") { const kk = k === "atdown" ? "down" : "up", d = kk === "down" ? "area" : "bicubic"; if (inp.value === d) delete s.at[kk]; else s.at[kk] = inp.value; }
       else if (k === "colours") { const v = parseInt(inp.value, 10); s.colours = isNaN(v) ? 256 : Math.max(2, Math.min(256, v)); inp.value = s.colours; }
       else if (k === "dither") { if (inp.checked) delete s.dither; else s.dither = false; }
       else if (k === "gby") {
@@ -1128,6 +1176,11 @@ function putSizes(el, rows, list, landLabel) {
     if (rows && rows[i]) { if (rows[i].choices) CHOICES.set(st, rows[i].choices); else CHOICES.delete(st);
                            SIZES.set(st, {width: rows[i].width, height: rows[i].height}); }
     if (sel) sel.innerHTML = widthOptions(st, CHOICES.get(st));
+    const as = row.querySelector("[data-atsize]");   // the size a compression step runs at
+    if (as && st.at && rows && rows[i] && rows[i].from) {
+      const [w, h] = rows[i].from, k = Math.min(...["width", "height"].filter(d => st.at[d]).map(d => st.at[d] / (d === "width" ? w : h)));
+      as.textContent = `(compressed at ${Math.max(2, Math.round(w * k))}×${Math.max(2, Math.round(h * k))})`;
+    }
   });
   putTurnNotes(el, list, rows);
   el.querySelectorAll(".land:not(.auto)").forEach(x => x.remove());
@@ -1726,7 +1779,7 @@ const MFOLD = new Set((() => { try { return JSON.parse(localStorage.getItem("fac
 const fmtBytes = b => b >= 1024 ** 3 ? (b / 1024 ** 3).toFixed(1) + " GB" : b >= 1024 ** 2 ? (b / 1024 ** 2).toFixed(0) + " MB" : b ? (b / 1024).toFixed(0) + " KB" : "";
 async function loadModels() {
   let m; try { m = await api("/api/models"); } catch (e) { return; }
-  MODELS = m.models; COMPRESS_OK = m.compress || null; $("#mWeights").textContent = m.weights;
+  MODELS = m.models; COMPRESS_OK = m.compress || null; COMPRESS_QUAL = m.compress_quality || null; $("#mWeights").textContent = m.weights;
   const f = $("#mFilter").value.trim().toLowerCase(), have = $("#mHave").checked;
   const list = MODELS.filter(x => (!have || x.downloaded) && (!f || (x.id + " " + x.family + " " + x.description).toLowerCase().includes(f)));
   $("#mTotal").textContent = `${MODELS.filter(x => x.downloaded).length} of ${MODELS.length} downloaded · ${fmtBytes(MODELS.reduce((a, x) => a + x.bytes, 0))} on disk`;
