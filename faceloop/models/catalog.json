@@ -1194,6 +1194,174 @@
      "sha256": "0154dd64c4345d46d5318c5b73d7690cef7b6e137a4cc2134313028be648f8c3"
     }
    ]
+  },
+  {
+   "id": "span-pix-x4",
+   "family": "spandrel",
+   "label": "accuracy",
+   "scale": 4,
+   "backend": "spandrel",
+   "args": {
+    "arch": "SPAN"
+   },
+   "description": "SPAN x4 (NTIRE 2024 efficient-SR winner), trained for accuracy (L1) on photos shrunk with mixed filters (linear, Mitchell, Lanczos, Gaussian, box): faithful, soft. 4xpix_span_pretrain by Philip Hofmann, CC BY 4.0",
+   "files": [
+    {
+     "path": "spandrel/4xpix_span_pretrain.safetensors",
+     "url": "https://huggingface.co/Phips/4xSPAN_pretrains/resolve/main/4xpix_span_pretrain.safetensors",
+     "sha256": "5b654da0254c5e28196de2c660460a5b167d48aa5289e47345e209f6f8a8333c"
+    }
+   ]
+  },
+  {
+   "id": "span-multijpg-x2",
+   "family": "spandrel",
+   "label": "GAN",
+   "scale": 2,
+   "backend": "spandrel",
+   "args": {
+    "arch": "SPAN"
+   },
+   "description": "SPAN x2 trained to repair resizing (down-up, bicubic, bilinear, box, nearest, Lanczos) and JPEG down to quality 40: fast. 2xNomosUni_span_multijpg by Philip Hofmann, CC BY 4.0",
+   "files": [
+    {
+     "path": "spandrel/2xNomosUni_span_multijpg.safetensors",
+     "url": "https://huggingface.co/Phips/2xNomosUni_span_multijpg/resolve/main/2xNomosUni_span_multijpg.safetensors",
+     "sha256": "bee2a9c082f2b8f6e7f5db504b36593c24a1a959511f587114c399ca58b9c92c"
+    }
+   ]
+  },
+  {
+   "id": "span-multijpg-x4",
+   "family": "spandrel",
+   "label": "GAN",
+   "scale": 4,
+   "backend": "spandrel",
+   "args": {
+    "arch": "SPAN"
+   },
+   "description": "SPAN x4 trained to repair resizing (down-up, bicubic, bilinear, box, nearest, Lanczos) and JPEG down to quality 40: fast. 4xNomosUni_span_multijpg by Philip Hofmann, CC BY 4.0",
+   "files": [
+    {
+     "path": "spandrel/4xNomosUni_span_multijpg.safetensors",
+     "url": "https://huggingface.co/Phips/4xNomosUni_span_multijpg/resolve/main/4xNomosUni_span_multijpg.safetensors",
+     "sha256": "3bedff643a1ba51b12e0174ebca62649a930ae3e7b0868be9706d8659d4d32a2"
+    }
+   ]
+  },
+  {
+   "id": "realplksr-webphoto-x4",
+   "family": "spandrel",
+   "label": "GAN",
+   "scale": 4,
+   "backend": "spandrel",
+   "args": {
+    "arch": "PLKSR"
+   },
+   "description": "RealPLKSR x4 for photos, trained on realistic noise, lens blur, JPEG and WebP recompression. 4xNomosWebPhoto_RealPLKSR by Philip Hofmann, CC BY 4.0",
+   "files": [
+    {
+     "path": "spandrel/4xNomosWebPhoto_RealPLKSR.safetensors",
+     "url": "https://huggingface.co/Phips/4xNomosWebPhoto_RealPLKSR/resolve/main/4xNomosWebPhoto_RealPLKSR.safetensors",
+     "sha256": "9be0228f98156a100d6636d99b373ed2785b999723f9adc4cca504329ab157f2"
+    }
+   ]
+  },
+  {
+   "id": "realplksr-nomos2-x4",
+   "family": "spandrel",
+   "label": "GAN",
+   "scale": 4,
+   "backend": "spandrel",
+   "args": {
+    "arch": "PLKSR"
+   },
+   "description": "RealPLKSR x4 for photos, handles JPEG down to 70, keeps depth of field (soft backgrounds stay soft). 4xNomos2_realplksr_dysample by Philip Hofmann, CC BY 4.0",
+   "files": [
+    {
+     "path": "spandrel/4xNomos2_realplksr_dysample.safetensors",
+     "url": "https://huggingface.co/Phips/4xNomos2_realplksr_dysample/resolve/main/4xNomos2_realplksr_dysample.safetensors",
+     "sha256": "371c210e419fb9a4c3f7bf1b9a94dfae0e344232a81147d4c9f9c96b44b5702a"
+    }
+   ]
+  },
+  {
+   "id": "realplksr-artfaces-x4",
+   "family": "spandrel",
+   "label": "GAN",
+   "scale": 4,
+   "backend": "spandrel",
+   "args": {
+    "arch": "PLKSR"
+   },
+   "description": "RealPLKSR x4 trained on painted faces (ArtFaces, from the MetFaces museum portraits): faces turn painterly. 4xArtFaces_realplksr_dysample by Philip Hofmann, CC BY 4.0",
+   "files": [
+    {
+     "path": "spandrel/4xArtFaces_realplksr_dysample.safetensors",
+     "url": "https://huggingface.co/Phips/4xArtFaces_realplksr_dysample/resolve/main/4xArtFaces_realplksr_dysample.safetensors",
+     "sha256": "f405b4a2571a83a0428af4dcb8869761c880062dbf39291a473d06b4ec90a58c"
+    }
+   ]
+  },
+  {
+   "id": "sain-x2-jpeg",
+   "family": "irn",
+   "label": "accuracy",
+   "scale": 2,
+   "backend": "irn",
+   "args": {
+    "scale": 2,
+    "file": "SAINx2_JPEG.pth",
+    "arch": "sain"
+   },
+   "description": "SAIN x2 (AAAI 2023): IRN's successor, a learned shrink and matching enlarge trained so the small image survives JPEG. Yang et al., github.com/yang-jin-hai/SAIN, Apache-2.0",
+   "files": [
+    {
+     "path": "irn/SAINx2_JPEG.pth",
+     "url": "https://github.com/yang-jin-hai/SAIN/raw/e361d7a0d34b31468f1e47b3e4f181b0e2ca7d46/experiments/pretrained_models/SAINx2_JPEG.pth",
+     "sha256": "6ad1b6bb07b584a6bfda7129c9a960e13845783886f7f995f11186e4c729f686"
+    }
+   ]
+  },
+  {
+   "id": "sain-x2-webp",
+   "family": "irn",
+   "label": "accuracy",
+   "scale": 2,
+   "backend": "irn",
+   "args": {
+    "scale": 2,
+    "file": "SAINx2_WebP.pth",
+    "arch": "sain"
+   },
+   "description": "SAIN x2 trained so the small image survives WebP. Yang et al., github.com/yang-jin-hai/SAIN, Apache-2.0",
+   "files": [
+    {
+     "path": "irn/SAINx2_WebP.pth",
+     "url": "https://github.com/yang-jin-hai/SAIN/raw/e361d7a0d34b31468f1e47b3e4f181b0e2ca7d46/experiments/pretrained_models/SAINx2_WebP.pth",
+     "sha256": "54493c29850bc987ba0fac5e8f4dfefcee5d3c24b721189132eac15deff36490"
+    }
+   ]
+  },
+  {
+   "id": "sain-x4-jpeg",
+   "family": "irn",
+   "label": "accuracy",
+   "scale": 4,
+   "backend": "irn",
+   "args": {
+    "scale": 4,
+    "file": "SAINx4_JPEG.pth",
+    "arch": "sain"
+   },
+   "description": "SAIN x4 trained so the small image survives JPEG. Yang et al., github.com/yang-jin-hai/SAIN, Apache-2.0",
+   "files": [
+    {
+     "path": "irn/SAINx4_JPEG.pth",
+     "url": "https://github.com/yang-jin-hai/SAIN/raw/e361d7a0d34b31468f1e47b3e4f181b0e2ca7d46/experiments/pretrained_models/SAINx4_JPEG.pth",
+     "sha256": "4fd88089dd8fccc5959ed1bc71e62703d6e48445e3563097f0bf62d2bdfc0c22"
+    }
+   ]
   }
  ],
  "manual": [

@@ -15,7 +15,8 @@ from faceloop.models.coreml import _traceable, convert
 MM = ModelManager("weights")
 
 
-@pytest.mark.parametrize("mid", ["w2x-photo", "w2x-cunet", "rcugan-x2", "rcugan-x3", "rcugan-x4", "realesrgan-x2plus"])
+@pytest.mark.parametrize("mid", ["w2x-photo", "w2x-cunet", "rcugan-x2", "rcugan-x3", "rcugan-x4", "realesrgan-x2plus",
+                                 "span-pix-x4", "span-multijpg-x2", "realplksr-webphoto-x4", "realplksr-nomos2-x4"])
 def test_converts(mid, tmp_path):
     if not MM.is_downloaded(mid):
         pytest.skip(f"{mid} not downloaded")
@@ -74,3 +75,25 @@ def test_basicvsr_with_parts_swapped_in_is_the_same(monkeypatch, tmp_path):
     assert p.chosen[(24, 20)] is None or isinstance(p.chosen[(24, 20)], dict)
     assert any("basicvsr-reds4 on 20x24" in n for n in net.notes)
     assert (tmp_path / "engines.json").exists()
+
+
+def test_dysample_with_plain_sizes_is_the_same_network():
+    if not MM.is_downloaded("realplksr-nomos2-x4"):
+        pytest.skip("realplksr-nomos2-x4 not downloaded")
+    m = copy.deepcopy(MM.get("realplksr-nomos2-x4", torch.device("cpu")).module).float().eval()
+    x = torch.rand(1, 3, 20, 16)
+    with torch.no_grad():
+        assert torch.equal(m(x), _traceable(copy.deepcopy(m))(x))
+
+
+@pytest.mark.parametrize("mid", ["sain-x2-jpeg", "sain-x4-jpeg"])
+def test_sain_converts(mid, tmp_path):
+    from faceloop.models.irn import _Down, _Up
+    if not MM.is_downloaded(mid):
+        pytest.skip(f"{mid} not downloaded")
+    m = MM.get_irn(mid, torch.device("cpu"))
+    s = m.scale
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        assert convert(_Down(copy.deepcopy(m.net)), (1, 3, 8 * s, 6 * s), tmp_path / "d.mlpackage", "fp16").exists()
+        assert convert(_Up(copy.deepcopy(m.net), s, 8, 6, m.z), (1, 3, 8, 6), tmp_path / "u.mlpackage", "fp16").exists()

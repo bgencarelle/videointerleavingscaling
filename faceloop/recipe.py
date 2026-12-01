@@ -107,6 +107,12 @@ REMOVED = {"kopf": "Kopf was removed (thousands of times slower than the rest); 
 
 
 
+# models with a denoise-strength slider ("dn" on the step, 0..1): the
+# official Real-ESRGAN tool blends the two networks' weights (dn 1 = the
+# model itself, 0 = its weak-denoise twin)
+BLENDS = {"realesr-general-x4v3": "realesr-general-wdn-x4v3"}
+
+
 def turn_whole_pass(d: dict) -> dict:
     """Recipes from when turning was a setting for the whole pass ("rotate")
     get a turn step at the start of each part instead (each part turns the
@@ -225,6 +231,8 @@ class Recipe:
 
     def model_ids(self) -> set[str]:
         ids = {s["model"] for _, s in self.all_steps() if s.get("op") == "model"}
+        ids |= {BLENDS[s["model"]] for _, s in self.all_steps()
+                if s.get("op") == "model" and s.get("dn", 1) < 1 and s["model"] in BLENDS}
         ids |= {s.get("model", VSR_DEFAULT) for _, s in self.all_steps() if s.get("op") == "vsr"}
         return ids | {irn_id(s) for _, s in self.all_steps() if s.get("op") == "irn"}
 
@@ -310,6 +318,12 @@ class Recipe:
                     raise RecipeError(f"{where}: model step needs a model id")
                 if known_models is not None and m not in known_models:
                     raise RecipeError(f"{where}: unknown model {m!r}")
+                if "dn" in s:
+                    dn = s["dn"]
+                    if m not in BLENDS:
+                        raise RecipeError(f"{where}: {m} has no denoise strength")
+                    if not isinstance(dn, (int, float)) or isinstance(dn, bool) or not 0 <= dn <= 1:
+                        raise RecipeError(f"{where}: denoise strength is 0 to 1")
             elif op == "vsr":
                 m = s.get("model", VSR_DEFAULT)
                 if known_models is not None and m not in known_models:
@@ -340,9 +354,9 @@ class Recipe:
                     raise RecipeError(f"{where}: nnedi3 quality must be 'fast' or 'best'")
             elif op == "irn":
                 v = s.get("variant", "standard")
-                ok = {"standard": (2, 4, 8), "plus": (4,), "finetune": (2,)}
+                ok = {"standard": (2, 4, 8), "plus": (4,), "finetune": (2,), "sain": (2, 4), "sain-webp": (2,)}
                 if v not in ok:
-                    raise RecipeError(f"{where}: IRN variant must be standard, plus or finetune")
+                    raise RecipeError(f"{where}: IRN variant must be standard, plus, finetune, sain or sain-webp")
                 if s.get("scale") not in ok[v]:
                     raise RecipeError(f"{where}: IRN {v} comes in x{', x'.join(map(str, ok[v]))}")
                 if s.get("direction") not in ("down", "up"):
@@ -509,7 +523,8 @@ def _step_slug(s: dict) -> str:
             m += "" if g.get("round", True) else "f"
         return f"{m}{ws}"
     if s.get("op") == "model":
-        return f"{model_short(s['model'])}@{ws}" if ws else model_short(s["model"])
+        m = model_short(s["model"]) + (f"dn{s['dn']:g}".replace(".", "p") if "dn" in s else "")
+        return f"{m}@{ws}" if ws else m
     if s.get("op") == "xbr":
         return f"xbr{s['scale']}@{ws}" if ws else f"xbr{s['scale']}"
     if s.get("op") == "edi":
@@ -520,7 +535,7 @@ def _step_slug(s: dict) -> str:
                + ("raw" if s.get("center") is False and s["method"] in CENTRABLE else ""))
         return f"{tag}@{ws}" if ws else tag
     if s.get("op") == "irn":
-        v = {"plus": "P", "finetune": "F"}.get(s.get("variant", "standard"), "")
+        v = {"plus": "P", "finetune": "F", "sain": "S", "sain-webp": "SW"}.get(s.get("variant", "standard"), "")
         tag = f"irn{v}{'D' if s['direction'] == 'down' else 'U'}{s['scale']}"
         return f"{tag}@{ws}" if ws else tag
     if s.get("op") == "vsr":
@@ -582,6 +597,10 @@ def split_landing(steps) -> list[dict]:
 def irn_id(step: dict) -> str:
     """Model id for an IRN step: irn-x4, irnplus-x4, irn-x2-finetune ..."""
     v = step.get("variant", "standard")
+    if v == "sain":
+        return f"sain-x{step['scale']}-jpeg"
+    if v == "sain-webp":
+        return f"sain-x{step['scale']}-webp"
     if v == "plus":
         return f"irnplus-x{step['scale']}"
     if v == "finetune":

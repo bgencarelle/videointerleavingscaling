@@ -212,7 +212,9 @@ def default_path() -> Path:
 
 
 ENGINE_MODELS = ["w2x-photo", "w2x-cunet", "rcugan-x2", "rcugan-x4", "realesr-animevideov3",
-                 "realesr-general-x4v3", "realesrgan-x2plus", "realesrgan-x4plus", "basicvsr-reds4"]
+                 "realesr-general-x4v3", "realesrgan-x2plus", "realesrgan-x4plus", "basicvsr-reds4",
+                 "span-pix-x4", "span-multijpg-x2", "realplksr-webphoto-x4", "realplksr-nomos2-x4",
+                 "sain-x2-jpeg", "irn-x2"]
 
 
 def engines(models, mids=None, frames: int = 4, say=None) -> list[dict]:
@@ -237,7 +239,13 @@ def engines(models, mids=None, frames: int = 4, say=None) -> list[dict]:
                 continue
             t0 = time.time()
             try:
-                if models.catalog[mid].family == "vsr":
+                if models.catalog[mid].family == "irn":
+                    m = models.get_irn(mid, dev, "fp16")
+                    m.notes.clear()
+                    m.engines.clear()
+                    m.up(m.down(x).clamp(0, 1))
+                    notes = list(m.notes)
+                elif models.catalog[mid].family == "vsr":
                     from .models.basicvsr import run_vsr
                     net = models.get_vsr(mid, dev, "fp16")
                     net.notes.clear()

@@ -51,9 +51,9 @@ def test_catalog_is_complete_and_pinned():
                 assert m["family"] == "irn" and f["manual"].startswith("https://")
                 continue
             assert len(f["sha256"]) == 64
-            assert f["url"].startswith("https://github.com/") or \
-                f["url"].startswith("https://raw.githubusercontent.com/nihui/") or \
-                f["url"].startswith("https://download.openmmlab.com/mmediting/")   # BasicVSR's official home
+            assert f["url"].startswith(("https://github.com/", "https://raw.githubusercontent.com/nihui/",
+                                         "https://download.openmmlab.com/mmediting/",   # BasicVSR's official home
+                                         "https://huggingface.co/Phips/"))   # Philip Hofmann's SPAN / RealPLKSR releases
             if "raw.githubusercontent" in f["url"]:
                 # pinned to a commit, never a branch
                 assert len(f["url"].split("/")[5]) == 40
@@ -353,3 +353,51 @@ def test_colour_curves_do_not_depend_on_the_tensor_size():
     x = torch.rand(7, 3, 13, 11)
     assert torch.equal(torch.cat([tr.decode(x[i:i + 1]) for i in range(7)]), tr.decode(x))
     assert torch.equal(torch.cat([tr.encode(x[i:i + 1]) for i in range(7)]), tr.encode(x))
+
+
+def test_denoise_strength_blend():
+    """Real-ESRGAN general v3 with a denoise strength: the two trained
+    versions' weights blended (1 = the model, 0 = its weak-denoise twin)."""
+    mm = ModelManager(WEIGHTS)
+    if not (mm.is_downloaded("realesr-general-x4v3") and mm.is_downloaded("realesr-general-wdn-x4v3")):
+        pytest.skip("Real-ESRGAN general v3 not downloaded")
+    d = torch.device("cpu")
+    x = torch.rand(1, 3, 20, 16)
+    g = mm.get("realesr-general-x4v3", d)(x)
+    w = mm.get("realesr-general-wdn-x4v3", d)(x)
+    assert torch.equal(mm.get("realesr-general-x4v3", d, dn=1)(x), g)
+    assert torch.equal(mm.get("realesr-general-x4v3", d, dn=0)(x), w)
+    h = mm.get("realesr-general-x4v3", d, dn=0.5)(x)
+    assert 0 < (h - g).abs().mean() < (g - w).abs().mean() and 0 < (h - w).abs().mean() < (g - w).abs().mean()
+    base = {"lead_in": [{"op": "resize", "method": "area", "width": 16}], "finish": [], "pattern": ["A"],
+            "iterations": 1, "save_every": 1}
+    r = Recipe.from_dict({**base, "cycles": {"A": [{"op": "model", "model": "realesr-general-x4v3", "dn": 0.5,
+                                                    "width": "loop"}]}})
+    assert "realesr-general-wdn-x4v3" in r.model_ids() and "dn0p5" in r.slug()
+    for bad in ({"model": "w2x-photo", "dn": 0.5}, {"model": "realesr-general-x4v3", "dn": 2}):
+        with pytest.raises(RecipeError):
+            Recipe.from_dict({**base, "cycles": {"A": [{"op": "model", "width": "loop", **bad}]}})
+
+
+def test_sain():
+    """SAIN (IRN's successor) loads as an IRN step variant; on a real photo
+    its shrink + enlarge comes back closer than area + bicubic does."""
+    mm = ModelManager(WEIGHTS)
+    if not mm.is_downloaded("sain-x2-jpeg"):
+        pytest.skip("SAIN not downloaded")
+    skimage = pytest.importorskip("skimage.data")
+    x = torch.from_numpy(skimage.astronaut()[:256, 128:320].copy()).permute(2, 0, 1)[None].float() / 255
+    m = mm.get_irn("sain-x2-jpeg", torch.device("cpu"))
+    lr = (m.down(x).clamp(0, 1) * 255).round() / 255
+    y = m.up(lr).clamp(0, 1)
+    import torch.nn.functional as F
+    bic = F.interpolate(F.interpolate(x, scale_factor=0.5, mode="area"), scale_factor=2, mode="bicubic").clamp(0, 1)
+    assert lr.shape[-2:] == (128, 96) and y.shape == x.shape
+    assert (y - x).abs().mean() < (bic - x).abs().mean()
+    base = {"lead_in": [{"op": "resize", "method": "area", "width": 32}], "finish": [], "pattern": ["A"],
+            "iterations": 1, "save_every": 1}
+    r = Recipe.from_dict({**base, "cycles": {"A": [{"op": "irn", "direction": "down", "scale": 4, "variant": "sain"},
+                                                   {"op": "irn", "direction": "up", "scale": 2, "variant": "sain-webp"}]}})
+    assert r.model_ids() == {"sain-x4-jpeg", "sain-x2-webp"} and "irnSD4" in r.slug() and "irnSWU2" in r.slug()
+    with pytest.raises(RecipeError):
+        Recipe.from_dict({**base, "cycles": {"A": [{"op": "irn", "direction": "up", "scale": 4, "variant": "sain-webp"}]}})
