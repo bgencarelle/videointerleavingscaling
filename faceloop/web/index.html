@@ -66,6 +66,8 @@
   .badge.gan { color: var(--gan); border-color: var(--gan); }
   .badge.ok { color: var(--ok); border-color: var(--ok); }
   .badge.bad { color: var(--bad); border-color: var(--bad); }
+  .badge.preset { color: var(--accent); border-color: var(--accent); }
+  #presetState.saved { color: var(--ok); }
   aside { position: sticky; top: 64px; }
   .fname { font-family: var(--mono); font-size: 12px; word-break: break-all; background: var(--panel2); padding: 8px; border-radius: 6px; }
   table { width: 100%; border-collapse: collapse; }
@@ -254,6 +256,7 @@
     <div class="row"><select id="presetList" style="flex:1"></select><button id="presetLoad">Load</button><button id="presetDel" class="small">Delete</button></div>
     <div class="row"><input id="presetName" placeholder="preset name" style="flex:1"><button id="presetSave">Save</button></div>
     <div class="muted" id="presetMsg"></div>
+    <div id="presetState" class="muted" style="margin-top:4px"></div>
    </section>
   </aside>
  </div>
@@ -1159,6 +1162,7 @@ async function doPreview() {
   $("#savedSize").textContent = sz && sz.saved ? `· saved at ${sz.saved[0]}×${sz.saved[1]}`
     + (sz.src && (sz.saved[0] !== sz.src[0] || sz.saved[1] !== sz.src[1]) ? ` (source is ${sz.src[0]}×${sz.src[1]})` : "") : "";
   const out = $("#out").value.trim();
+  markPresetState();
   $("#estimate").disabled = !(p.ok && src && out);
   const why = [!src && "a source folder", !out && "an output folder"].filter(Boolean);
   $("#whyNot").textContent = why.length ? `To queue, choose ${why.join(" and ")} (under Folders).`
@@ -1196,17 +1200,21 @@ function bind() {
   $("#pickOut").onclick = async () => { const r = await api("/api/pick_folder", {prompt: "Output folder"}).catch(e => say(e.message)); if (r && r.path) { $("#out").value = r.path; changed(); } };
   $("#estimate").onclick = estimateAndQueue;
   $("#presetSave").onclick = async () => {
-    try { const r = await api("/api/presets/save", {name: $("#presetName").value, recipe: recipe()}); $("#presetMsg").textContent = `saved "${r.name}"`; loadPresets(r.name); }
+    const name = $("#presetName").value.trim(), same = presetsFor(preview && preview.ident).filter(n => n !== name);
+    if (name && PRESETS[name] && PRESETS[name].ident !== (preview && preview.ident)
+        && !await ask(`There's already a preset called “${name}” with a different recipe. Replace it?`, "Replace")) return;
+    if (same.length && !await ask(`This recipe is already saved as ${quoteList(same)}. Save it as “${name}” too?`, "Save")) return;
+    try { const r = await api("/api/presets/save", {name, recipe: recipe()}); $("#presetMsg").textContent = `saved "${r.name}"`; PRESET_LOADED = r.name; loadPresets(r.name); }
     catch (e) { $("#presetMsg").textContent = e.message; }
   };
   $("#presetLoad").onclick = async () => {
     const n = $("#presetList").value; if (!n) return;
-    const r = await api("/api/presets/load", {name: n}); loadRecipe(r); $("#presetName").value = n; $("#presetMsg").textContent = `loaded "${n}"`;
+    const r = await api("/api/presets/load", {name: n}); PRESET_LOADED = n; loadRecipe(r); $("#presetName").value = n; $("#presetMsg").textContent = `loaded "${n}"`;
   };
   $("#recentLoad").onclick = async () => {
     const r = RECENT[+$("#recentList").value]; if (!r) return;
     try {
-      loadRecipe(await api("/api/recent/load", {folder: r.folder}));
+      PRESET_LOADED = ""; loadRecipe(await api("/api/recent/load", {folder: r.folder}));
       $("#recentMsg").textContent = `loaded the recipe of ${r.source}/${r.slug}_${r.code} (your source folder is unchanged)`;
     } catch (e) { $("#recentMsg").textContent = e.message; }
   };
@@ -1274,16 +1282,39 @@ async function loadSource() {
 let RECENT = [];
 async function loadRecent() {
   try { RECENT = (await api("/api/recent")).recent; } catch (e) { RECENT = []; }
+  drawRecent();
+}
+function drawRecent() {
+  const sel = $("#recentList").value;
   $("#recentList").innerHTML = RECENT.map((r, i) => {
     const when = (r.date || "").replace("T", " ").slice(0, 16);
-    const what = r.name ? `${r.name} · ${r.slug}` : r.slug;
-    return `<option value="${i}" title="${esc(r.folder)}">${esc(when)} · ${esc(r.source)} · ${esc(what)}${r.gan === "yes" ? " · GAN" : ""}</option>`;
+    const what = r.name ? `${r.name} · ${r.slug}` : r.slug, ps = presetsFor(r.ident);
+    return `<option value="${i}" title="${esc(r.folder)}">${esc(when)} · ${esc(r.source)} · ${esc(what)}${r.gan === "yes" ? " · GAN" : ""}${ps.length ? ` · ✓ preset ${esc(quoteList(ps))}` : ""}</option>`;
   }).join("") || `<option value="">no finished passes yet</option>`;
+  if (sel) $("#recentList").value = sel;
 }
 
+let PRESETS = {};      // name -> {ident, iterations, save_every}
+let PRESET_LOADED = "";   // the preset last loaded into Build, to say when it's been changed
 async function loadPresets(select) {
   const r = await api("/api/presets");
+  PRESETS = r.info || {};
   $("#presetList").innerHTML = r.presets.map(n => `<option ${n === select ? "selected" : ""}>${esc(n)}</option>`).join("") || `<option value="">no presets yet</option>`;
+  markPresetState();
+  if (RESULTS.length) renderResults();
+  if (RECENT.length) drawRecent();
+}
+// presets that make the same pixels (names, cycle counts and saves aside)
+const presetsFor = ident => ident ? Object.keys(PRESETS).filter(n => PRESETS[n].ident === ident) : [];
+const quoteList = ns => ns.map(n => `“${n}”`).join(", ");
+function markPresetState() {
+  const el = $("#presetState"), names = presetsFor(preview && preview.ident);
+  el.classList.toggle("saved", names.length > 0);
+  if (!preview || !preview.ok) { el.textContent = ""; return; }
+  if (names.length) {
+    const p = PRESETS[names[0]], counts = p.iterations !== state.iterations || p.save_every !== state.save_every;
+    el.textContent = `✓ Saved as the preset ${quoteList(names)}` + (counts ? ` (there: ${p.iterations} cycles, saving every ${p.save_every})` : "") + ".";
+  } else el.textContent = PRESET_LOADED ? `Changed since loading the preset “${PRESET_LOADED}”: not saved.` : "Not saved as a preset.";
 }
 
 // ------------------------------------------------------------------ estimate + queue
@@ -1488,7 +1519,9 @@ function renderResults() {
         <button class="small" data-star="${RESULTS.indexOf(p)}" title="star" style="color:${p.star ? "var(--accent)" : "var(--dim)"}">${p.star ? "★" : "☆"}</button>
         <span style="flex:1"></span>${p.save_dirs.length ? `<button class="small" data-view="${RESULTS.indexOf(p)}">View</button>` : ""}
         <button class="small" data-use="${RESULTS.indexOf(p)}" title="Build page: put this pass's recipe there (steps and settings); the source folder there stays">Load its recipe</button>
-        <button class="small" data-preset="${RESULTS.indexOf(p)}" title="save this pass's recipe as a preset (Build page, Presets)">Save as preset</button></div>
+        ${presetsFor(p.ident).length
+          ? `<span class="badge preset" title="this pass's recipe is saved as a preset (Build page, Presets): same steps and settings">✓ preset ${esc(quoteList(presetsFor(p.ident)))}</span>`
+          : `<button class="small" data-preset="${RESULTS.indexOf(p)}" title="save this pass's recipe as a preset (Build page, Presets)">Save as preset</button>`}</div>
       <div class="row" style="margin:4px 0 0"><span class="desc" style="margin:0;flex:1;cursor:text" data-note="${RESULTS.indexOf(p)}" title="click to edit">${p.note ? "✎ " + esc(p.note) : `<span style="opacity:.6">+ note</span>`}</span>
         <button class="small" data-rsize="${RESULTS.indexOf(p)}" title="how much disk space this pass takes">Disk size</button>
         <button class="small" data-reveal="${RESULTS.indexOf(p)}" title="show the folder in the Finder">Finder</button>
@@ -1504,12 +1537,13 @@ function renderResults() {
       ${sheetsHTML(p)}
       ${p.sample ? `<div class="desc" style="margin-top:6px">last saved frame:</div><a href="${fileUrl(p.sample)}" target="_blank"><img class="sample" loading="lazy" src="${thumbUrl(p.sample, 640)}"></a>` : ""}
     </div>`).join("") || `<div class="muted">No passes here yet.</div>`;
-  document.querySelectorAll("[data-use]").forEach(b => b.onclick = () => { loadRecipe(RESULTS[+b.dataset.use].recipe); showTab("build"); });
+  document.querySelectorAll("[data-use]").forEach(b => b.onclick = () => { PRESET_LOADED = ""; loadRecipe(RESULTS[+b.dataset.use].recipe); showTab("build"); });
   document.querySelectorAll("[data-preset]").forEach(b => b.onclick = async () => {
     const p = RESULTS[+b.dataset.preset];
     const name = await askText("Save this pass's recipe as the preset:", p.name || p.slug.slice(0, 60));
     if (!name) return;
-    try { const r = await api("/api/presets/save", {name, recipe: p.recipe}); loadPresets(r.name); b.textContent = `saved "${r.name}"`; }
+    if (PRESETS[name] && !await ask(`There's already a preset called “${name}” with a different recipe. Replace it?`, "Replace")) return;
+    try { const r = await api("/api/presets/save", {name, recipe: p.recipe}); loadPresets(r.name); }
     catch (e) { say(e.message); }
   });
   document.querySelectorAll("[data-sheet]").forEach(b => b.onclick = () => { SHEET_SEL[b.dataset.sheet] = +b.dataset.n; renderResults(); });

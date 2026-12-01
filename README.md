@@ -86,7 +86,12 @@ in front of the command turns that off, `=1` fuses everything fusable.
   2xSaI, hqx, xBR, GIF, 16-bit colour, 4:2:0 and 4:1:0 are the same; the
   edge methods, Super Eagle, Super xBR, ScaleFX, JPEG, the video codecs and
   the AI nets aren't; 4:2:2, 4:1:1, squash and Super 2xSaI only differ on a
-  quarter turn, interlace fields on a quarter turn or a top-bottom flip. Save and load your own presets. **Recent** lists finished passes
+  quarter turn, interlace fields on a quarter turn or a top-bottom flip. Save and load your own presets. Under them, Build says
+  whether the recipe on the page is already saved as one ("✓ Saved as the
+  preset …", or "Changed since loading the preset …"); a recipe counts as
+  saved when its steps and settings match, whatever its name, cycle count
+  and saves. Saving over a preset with a different recipe, or saving a
+  second copy of one, asks first. **Recent** lists finished passes
   (from `catalog.csv`, newest first), and Load puts that exact recipe back
   in Build. "Estimate & queue…" times one batch on
   the GPU, shows hours and disk space, and asks before adding the pass to
@@ -131,6 +136,8 @@ in front of the command turns that off, `=1` fuses everything fusable.
     it in the Finder, Delete removes it and its catalog row.
   - "Load its recipe" puts its recipe (steps and settings) on the Build
     tab, ready to tweak; "Save as preset" keeps the recipe as a preset.
+    A pass whose recipe is already a preset shows "✓ preset …" there
+    instead, as does its line in Build's Recent list.
   - "Load as input" makes one of its saved loops (c25, c200, ...; the latest
     is picked first) the Build tab's source, so passes chain; the last
     choice, "the frames it was made from", is the pass's own source. It

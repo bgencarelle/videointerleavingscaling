@@ -438,9 +438,14 @@ class Recipe:
         cycles (where drift piles up) except turns and mirrors."""
         return any(st.get("op") not in ("rotate", "mirror") for steps in self.cycles.values() for st in steps)
 
-    def code(self) -> str:
+    def ident(self) -> str:
+        """The full hash of pixel_identity: two recipes with the same one make
+        the same pixels (whatever their names, cycle counts and saves)."""
         blob = json.dumps(self.pixel_identity(), sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(blob.encode()).hexdigest()[:4]
+        return hashlib.sha256(blob.encode()).hexdigest()
+
+    def code(self) -> str:
+        return self.ident()[:4]
 
     def uses_gan(self, gan_models: set[str]) -> bool:
         return any(m in gan_models for m in self.model_ids())

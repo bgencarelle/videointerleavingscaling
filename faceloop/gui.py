@@ -723,7 +723,7 @@ class App:
         except (RecipeError, KeyError, TypeError, ValueError) as e:
             return {"ok": False, "errors": [str(e)]}
         gan = self.models.gan_ids()
-        out.update({"slug": r.slug(gan), "code": r.code(), "folder": r.folder_name(gan),
+        out.update({"slug": r.slug(gan), "code": r.code(), "ident": r.ident(), "folder": r.folder_name(gan),
                     "gan": r.uses_gan(gan), "saves": r.save_points()})
         missing = sorted(m for m in r.model_ids() if not self.models.is_downloaded(m))
         irn_missing = [m for m in missing if m.startswith("irn-")]
@@ -1052,8 +1052,18 @@ class App:
         return {"ok": True}
 
     def api_presets(self, _q):
+        """Names, plus what each one makes (ident) so pages can say which
+        recipes are already saved as a preset."""
         self.presets_dir.mkdir(exist_ok=True)
-        return {"presets": sorted(p.stem for p in self.presets_dir.glob("*.json"))}
+        names, info = [], {}
+        for p in sorted(self.presets_dir.glob("*.json")):
+            names.append(p.stem)
+            try:
+                r = Recipe.from_dict(json.loads(p.read_text(encoding="utf-8")))
+                info[p.stem] = {"ident": r.ident(), "iterations": r.iterations, "save_every": r.save_every}
+            except Exception:
+                info[p.stem] = {"ident": None}
+        return {"presets": names, "info": info}
 
     def api_preset_load(self, body):
         return json.loads((self.presets_dir / (_safe_name(body["name"]) + ".json")).read_text())
@@ -1086,6 +1096,7 @@ class App:
                         if not (folder / "recipe.json").exists():
                             continue
                         rows.append({"folder": str(folder), "date": r.get("date", ""), "name": r.get("name", ""),
+                                     "ident": _ident_of(folder),
                                      "slug": r.get("slug", ""), "code": r.get("code", ""),
                                      "source": r.get("source", ""), "iterations": r.get("iterations", ""),
                                      "gan": r.get("gan", ""), "out": str(root)})
@@ -1138,7 +1149,7 @@ class App:
                 "source_folder": info.get("source", {}).get("folder"),   # the frames the pass was made from
                 "contact": [str(p) for p in sorted(folder.glob("contact_*.png"))],   # passes before sheets per save
                 "sheets": _sheets_by_save(folder),
-                "sample": sample, "recipe": _saved_recipe(info),
+                "sample": sample, "recipe": _saved_recipe(info), "ident": _ident_of(folder),
                 "mtime": rec.stat().st_mtime,
                 **_read_notes(folder),
             })
@@ -1189,6 +1200,14 @@ class App:
         if p.suffix.lower() not in (".png", ".webp", ".jpg", ".jpeg"):
             return False
         return any(p.is_relative_to(r) for r in self.allowed_roots())
+
+
+def _ident_of(folder: Path) -> str | None:
+    """What a saved pass makes (Recipe.ident), from its recipe.json."""
+    try:
+        return Recipe.from_dict(_saved_recipe(json.loads((folder / "recipe.json").read_text(encoding="utf-8")))).ident()
+    except Exception:
+        return None
 
 
 def _describe(info: dict) -> str:

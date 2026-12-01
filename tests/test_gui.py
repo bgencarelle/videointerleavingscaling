@@ -99,9 +99,17 @@ def test_page_and_preview(server):
 
 
 def test_presets(server):
-    call, *_ = server
+    call, src, *_ = server
     call("/api/presets/save", {"name": "my pass", "recipe": RECIPE})
     assert call("/api/presets")["presets"] == ["my pass"]
+    # what each preset makes, so pages can mark recipes that are already saved:
+    # names, cycle counts and saves aside
+    info = call("/api/presets")["info"]["my pass"]
+    same = call("/api/preview", {"recipe": {**RECIPE, "name": "other", "iterations": 7}, "source": str(src)})
+    other = call("/api/preview", {"recipe": {**RECIPE, "pattern": ["B"]}, "source": str(src)})
+    assert info["ident"] == same["ident"] != other["ident"] and len(info["ident"]) == 64
+    assert same["code"] == info["ident"][:4]
+    assert info["iterations"] == RECIPE["iterations"]
     assert call("/api/presets/load", {"name": "my pass"})["cycles"] == RECIPE["cycles"]
     call("/api/presets/delete", {"name": "my pass"})
     assert call("/api/presets")["presets"] == []
@@ -379,6 +387,9 @@ def test_results_housekeeping(server):
     (p,) = call("/api/results?out=" + quote(str(out)))["passes"]
     assert p["star"] is False and p["note"] == ""
     described = p["description"]
+    assert p["ident"] == call("/api/preview", {"recipe": RECIPE, "source": str(src)})["ident"]
+    (r,) = [x for x in call("/api/recent")["recent"] if x["folder"] == p["folder"]]
+    assert r["ident"] == p["ident"]
     assert described.startswith("lead-in: ")
     (out / "catalog.csv").rename(out / "catalog.bak")   # as a stopped pass: no catalog row yet
     (q,) = call("/api/results?out=" + quote(str(out)))["passes"]
