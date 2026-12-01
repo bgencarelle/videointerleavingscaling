@@ -353,8 +353,15 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
                                             step.get("down", "area"), step.get("up", "bicubic")),
                            x, cur.width * cur.height, "resize")
     elif op == "compress":
-        from .compress import compress
-        x = compress(x, step, ctx.cycle)
+        from .compress import compress, fit_size
+        at = step.get("at")
+        if at:   # the way these ran at 352x240 or 176x144: shrink, compress there, enlarge back
+            tw, th = fit_size(cur.width, cur.height, at)
+            x = _in_pieces(lambda p: _kernel(compress(_kernel(p, Size(tw, th), at.get("down", "area"), ctx).clamp(0, 1),
+                                                      step, ctx.cycle), cur, at.get("up", "bicubic"), ctx),
+                           x, cur.width * cur.height, "resize")
+        else:
+            x = compress(x, step, ctx.cycle)
     elif op == "chroma":
         from .chroma import subsample
         x = _in_pieces(lambda p: subsample(p, step.get("mode", "420"), step.get("matrix", "601")),
@@ -1280,7 +1287,7 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
     from .compress import check as compress_check
     for _, st in recipe.all_steps():
         if st.get("op") == "compress":
-            compress_check(st["format"])
+            compress_check(st["format"], st)
 
     frames = list_frames(source)
     if not frames:

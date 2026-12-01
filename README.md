@@ -276,6 +276,18 @@ A recipe is a JSON file with three parts:
 - `{"op": "chroma", "mode": "420"}`: colour resolution reduced like a video
   codec: `422`, `420`, `411` (DV), `410` (YUV9). Optional `"matrix": "709"`.
   The size doesn't change, so there's no width.
+- `{"op": "compress", "format": "jpeg", "quality": 30}`: saved in a lossy
+  format in memory and read back. `jpeg` (`quality`, `subsampling`), `gif`
+  (`colours`, `dither`), `rgb16` (`depth`), and 90s video codecs (need
+  PyAV): `mpeg1`, `h261`, `h263`, `flv`, `rv10`, `rv20` with a `quality`;
+  `cinepak`, `roq`, `svq1` with an optional `quality` (left out: the
+  encoder's own default); `cinepak` also `strips` (1, 2, 3, 4, 8, 16, 32;
+  fewer on frames too small for them); `msvideo1` (no settings in ffmpeg);
+  `dv_pal` / `dv_ntsc` with a `deadzone` (0-1024, 7 by default: higher
+  drops more fine detail). Any format can run at a size, the way they were
+  used: `"at": {"width": 176, "height": 144, "down": "area", "up":
+  "bicubic"}` fits the frames inside that box (keeping their shape),
+  compresses them there and enlarges them back, so the picture stays put.
 - `width`: pixels, `"source"`, or `"loop"`. Height follows the source aspect;
   for 810x1080 frames, multiples of 3 keep it exact.
 - Model, `xbr`, `edi`, `vsr` and `irn` steps make their own size (the input

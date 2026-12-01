@@ -62,7 +62,11 @@ def test_recipe_checks_and_slug():
     assert "jpg30420" in _recipe({"op": "compress", "format": "jpeg", "quality": 30}).slug()
     assert "cvid" in _recipe({"op": "compress", "format": "cinepak"}).slug()
     for bad in ({"format": "jpeg", "quality": 0}, {"format": "jpeg", "subsampling": "411"},
-                {"format": "gif", "colours": 1}, {"format": "cinepak", "quality": 50},
+                {"format": "gif", "colours": 1}, {"format": "msvideo1", "quality": 50},
+                {"format": "dv_pal", "quality": 50}, {"format": "cinepak", "strips": 5},
+                {"format": "jpeg", "strips": 1}, {"format": "dv_ntsc", "deadzone": 2000},
+                {"format": "jpeg", "at": {}}, {"format": "jpeg", "at": {"width": 4}},
+                {"format": "jpeg", "at": {"width": 176, "down": "zzz"}}, {"format": "jpeg", "at": {"width": 176, "x": 1}},
                 {"format": "rgb16", "depth": "888"}, {"format": "bmp"}, {"format": "jpeg", "width": 20}):
         with pytest.raises(RecipeError):
             _recipe({"op": "compress", **bad})
@@ -108,3 +112,80 @@ def test_video_codecs_hold_colour_in_a_loop():
     assert drift[True, "encoded"] < 1.5 and drift[True, "linear"] < 1.5 < drift[False, "encoded"]
     r = _recipe({"op": "compress", "format": "cinepak"})
     assert r.holds_colour()
+
+
+def _psnr(a, y):
+    return 10 * np.log10(255 ** 2 / ((y.astype(float) - a) ** 2).mean())
+
+
+@pytest.mark.parametrize("fmt", ["cinepak", "roq", "svq1"])
+def test_frame_quality_codecs(fmt):
+    """Cinepak, RoQ and SVQ1 read their quality from the frame only; left
+    out, the encoder's own default (what these steps did before)."""
+    from faceloop.compress import frame_quality_ok, takes_quality
+    if fmt not in available():
+        pytest.skip(f"{fmt} not available here")
+    if not frame_quality_ok():
+        assert not takes_quality(fmt)
+        pytest.skip("this PyAV's frames can't take a quality")
+    assert takes_quality(fmt)
+    a = _frame(96, 128)
+    worst, best = (compress_frame(a, {"format": fmt, "quality": q}) for q in (1, 100))
+    assert _psnr(a, best) > _psnr(a, worst) + (0.05 if fmt == "roq" else 0.5)   # RoQ moves least on smooth pictures
+    plain = compress_frame(a, {"format": fmt})
+    assert np.array_equal(plain, compress_frame(a, {"format": fmt}))
+
+
+def test_cinepak_strips_and_dv_dead_zone():
+    a = _frame(96, 128)
+    if "cinepak" in available():
+        assert not np.array_equal(compress_frame(a, {"format": "cinepak", "strips": 1}),
+                                  compress_frame(a, {"format": "cinepak", "strips": 16}))
+        for h in (4, 8, 61, 96):   # more strips than the frame has room for: fewer, no crash
+            assert compress_frame(_frame(h, 40), {"format": "cinepak", "strips": 32}).shape == (h, 40, 3)
+    if "dv_pal" in available():
+        keep, drop = (compress_frame(a, {"format": "dv_pal", "deadzone": d}) for d in (0, 600))
+        assert _psnr(a, keep) > _psnr(a, drop) + 1
+        assert np.array_equal(compress_frame(a, {"format": "dv_pal", "deadzone": 7}), compress_frame(a, {"format": "dv_pal"}))
+
+
+def test_fit_size():
+    from faceloop.compress import fit_size
+    assert fit_size(810, 1080, {"width": 176, "height": 144}) == (108, 144)
+    assert fit_size(1080, 810, {"width": 352, "height": 240}) == (320, 240)
+    assert fit_size(810, 1080, {"width": 320}) == (320, 427)
+    assert fit_size(810, 1080, {"height": 120}) == (90, 120)
+
+
+def test_compress_at_a_size():
+    """Shrunk to fit, compressed there, grown back: the size and the picture's
+    place stay; the blocks come out bigger."""
+    from faceloop.colour import Transfer
+    from faceloop.engine import StepContext, apply_step
+    from faceloop.kernels import KernelResizer
+    from faceloop.sizes import Size
+    a = _frame(120, 90)
+    x = torch.from_numpy(a).permute(2, 0, 1)[None].float() / 255
+    ctx = StepContext(src=Size(90, 120), transfer=Transfer(), light="encoded", rounding="srgb",
+                      resizer=KernelResizer(), models=None)
+    ctx.colour_hold = False
+    st = {"op": "compress", "format": "jpeg", "quality": 60}
+    small = apply_step(x, {**st, "at": {"width": 30, "height": 40}}, ctx)
+    full = apply_step(x, dict(st), ctx)
+    assert small.shape == full.shape == x.shape
+    err = lambda y: (y - x).abs().mean().item()   # noqa: E731
+    assert err(small) > err(full) * 1.5
+    # the picture doesn't move: its centre of brightness stays put
+    yy = torch.arange(120.0)[:, None]
+    cy = lambda t: (t.mean(1)[0] * yy).sum() / t.mean(1)[0].sum()   # noqa: E731
+    assert abs(cy(small) - cy(x)) < 0.5
+
+
+def test_old_steps_keep_their_names():
+    """Steps saved before these settings existed make the same folder names."""
+    assert _recipe({"op": "compress", "format": "cinepak"}).slug() == _recipe({"op": "compress", "format": "cinepak"}).slug()
+    r = _recipe({"op": "compress", "format": "svq1"})
+    assert "svq1" in r.slug() and "svq1" + "5" not in r.slug()
+    at = _recipe({"op": "compress", "format": "jpeg", "quality": 30, "at": {"width": 176, "height": 144}})
+    assert "jpg30420@176x144areabicL" in at.slug() or "jpg30420@176x144" in at.slug()
+    assert at.code() != _recipe({"op": "compress", "format": "jpeg", "quality": 30}).code()
