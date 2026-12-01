@@ -277,8 +277,12 @@ A recipe is a JSON file with three parts:
   codec: `422`, `420`, `411` (DV), `410` (YUV9). Optional `"matrix": "709"`.
   The size doesn't change, so there's no width.
 - `{"op": "compress", "format": "jpeg", "quality": 30}`: saved in a lossy
-  format in memory and read back. `jpeg` (`quality`, `subsampling`), `gif`
-  (`colours`, `dither`), `rgb16` (`depth`), and 90s video codecs (need
+  format in memory and read back. `jpeg` (`quality` 50, `subsampling` 420),
+  `webp` (`quality` 0-100, 80 by default), `gif` (`colours` 256, `palette`
+  `mediancut` / `maxcoverage` / `octree`, `dither` true for
+  Floyd-Steinberg, off by default: before, the dither setting was ignored
+  by Pillow, so GIF steps were never dithered whatever it said), `rgb16`
+  (`depth` 555 / 565, `dither` `"ordered"` for a Bayer 4x4 pattern), and 90s video codecs (need
   PyAV): `mpeg1`, `h261`, `h263`, `flv`, `rv10`, `rv20` with a `quality`;
   `cinepak`, `roq`, `svq1` with an optional `quality` (left out: the
   encoder's own default); `cinepak` also `strips` (1, 2, 3, 4, 8, 16, 32;
@@ -286,8 +290,14 @@ A recipe is a JSON file with three parts:
   `dv_pal` / `dv_ntsc` with a `deadzone` (0-1024, 7 by default: higher
   drops more fine detail). Any format can run at a size, the way they were
   used: `"at": {"width": 176, "height": 144, "down": "area", "up":
-  "bicubic"}` fits the frames inside that box (keeping their shape),
-  compresses them there and enlarges them back, so the picture stays put.
+  "bicubic"}` fits the frames inside that box (keeping their shape), or
+  `"at": {"percent": 25}` takes a share of the frame; either way they're
+  compressed there and enlarged back, so the picture stays put.
+- Fixed-point resizes take `"phase_bits"` (1-8, 4 by default) and
+  `"coef_bits"` (2-12, 6 by default). The saved frames' WebP quality
+  (`"output": {"quality": 95, "sharp_yuv": true}`) is set under Finish.
+- In the page every setting shows its default: menus mark it "(default)",
+  and a setting that has been changed gets a grey "default …" beside it.
 - `width`: pixels, `"source"`, or `"loop"`. Height follows the source aspect;
   for 810x1080 frames, multiples of 3 keep it exact.
 - Model, `xbr`, `edi`, `vsr` and `irn` steps make their own size (the input

@@ -189,3 +189,61 @@ def test_old_steps_keep_their_names():
     at = _recipe({"op": "compress", "format": "jpeg", "quality": 30, "at": {"width": 176, "height": 144}})
     assert "jpg30420@176x144areabicL" in at.slug() or "jpg30420@176x144" in at.slug()
     assert at.code() != _recipe({"op": "compress", "format": "jpeg", "quality": 30}).code()
+
+
+def test_gif_dither_and_palettes():
+    """The dither box used to do nothing (Pillow ignores dithering while it
+    builds a palette); now it dithers. Left out: not dithered, as before."""
+    a = _frame(96, 128)
+    plain = compress_frame(a, {"format": "gif", "colours": 16})
+    assert np.array_equal(plain, compress_frame(a, {"format": "gif", "colours": 16, "dither": False}))
+    dith = compress_frame(a, {"format": "gif", "colours": 16, "dither": True})
+    assert not np.array_equal(plain, dith)
+    # dithering: more distinct neighbours (dot patterns), about the same average colour
+    busy = lambda y: (np.abs(np.diff(y.astype(int), axis=1)).sum(-1) > 0).mean()   # noqa: E731
+    assert busy(dith) > busy(plain)
+    assert abs(dith.astype(float).mean() - plain.astype(float).mean()) < 3
+    outs = [compress_frame(a, {"format": "gif", "colours": 16, "palette": p}) for p in ("mediancut", "maxcoverage", "octree")]
+    assert not np.array_equal(outs[0], outs[1]) and not np.array_equal(outs[0], outs[2])
+    for y in outs:
+        assert len(np.unique(y.reshape(-1, 3), axis=0)) <= 16
+
+
+def test_rgb16_ordered_dither():
+    a = _frame(64, 64)
+    plain, dith = (compress_frame(a, {"format": "rgb16", **d}) for d in ({}, {"dither": "ordered"}))
+    assert not np.array_equal(plain, dith)
+    assert np.abs(dith.astype(int) - a).max() <= 9              # within a level of 5-bit (8.2) either way
+    for y in (plain, dith):                                   # still only 32 levels a channel
+        assert len(np.unique(y[..., 0])) <= 32
+    # averaged over a 4x4 tile the dither is closer to the original than plain rounding
+    blk = lambda y: y.astype(float).reshape(16, 4, 16, 4, 3).mean((1, 3))   # noqa: E731
+    assert np.abs(blk(dith) - blk(a)).mean() < np.abs(blk(plain) - blk(a)).mean()
+
+
+def test_webp_step():
+    if "webp" not in available():
+        pytest.skip("no WebP in this Pillow")
+    a = _frame(96, 128)
+    lo, hi = (compress_frame(a, {"format": "webp", "quality": q}) for q in (5, 95))
+    assert _psnr(a, hi) > _psnr(a, lo) + 2
+    assert np.array_equal(compress_frame(a, {"format": "webp"}), compress_frame(a, {"format": "webp", "quality": 80}))
+    assert "wbp30" in _recipe({"op": "compress", "format": "webp", "quality": 30}).slug()
+
+
+def test_percent_size_and_slugs():
+    from faceloop.compress import fit_size
+    assert fit_size(810, 1080, {"percent": 50}) == (405, 540)
+    assert fit_size(810, 1080, {"percent": 12.5}) == (101, 135)
+    r = _recipe({"op": "compress", "format": "jpeg", "quality": 30, "at": {"percent": 12.5}})
+    assert "@12p5pc" in r.slug()
+    for bad in ({"percent": 0}, {"percent": 150}, {"percent": 50, "width": 100}):
+        with pytest.raises(RecipeError):
+            _recipe({"op": "compress", "format": "jpeg", "at": bad})
+    # GIF folder names: unchanged for steps saved before (absent and false), new for real dither
+    names = [_recipe({"op": "compress", "format": "gif", **d}).slug() for d in ({}, {"dither": False}, {"dither": True})]
+    assert "gif256_" in names[0] + "_" or names[0].count("gif256") == 1
+    assert "gif256nd" in names[1] and "gif256d" in names[2] and len(set(names)) == 3
+    for bad in ({"format": "gif", "palette": "kmeans"}, {"format": "rgb16", "dither": "fs"}, {"format": "webp", "quality": 101}):
+        with pytest.raises(RecipeError):
+            _recipe({"op": "compress", **bad})

@@ -47,6 +47,7 @@
   .step .ctl > * { max-width: 100%; }
   .step .size .e { color: var(--dim); }
   .step .hint { grid-column: 2 / -1; margin-top: -2px; }
+  .dflt { font-size: 11px; color: var(--dim); border: 1px dashed var(--line); border-radius: 8px; padding: 0 6px; white-space: nowrap; }
   .step .atrow { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .step .onote { grid-column: 2 / -1; margin-top: -2px; font-size: 13px; line-height: 1.45; color: var(--dim); }
   .step .onote.differs { color: var(--accent); }
@@ -188,34 +189,36 @@
     <div class="steps" id="finish"></div>
     <div class="row"><button class="small" data-add="finish">+ step</button></div>
     <div class="row"><label class="f">Ends at</label>
-      <select id="land"><option value="1">the source size (area lands it there if the steps don't)</option>
+      <select id="land" data-def="1"><option value="1">the source size (area lands it there if the steps don't)</option>
         <option value="0">wherever the last step ends</option></select>
       <span class="muted" id="savedSize"></span></div>
     <div class="hint">The size of the saved copies. The source size keeps them lined up with your source frames for masking.</div>
     <div class="row"><label class="f">Saved as</label>
-      <select id="format"><option value="webp">WebP q95 + sharp_yuv</option><option value="png">PNG (lossless)</option></select></div>
-    <div class="hint">WebP files are much smaller and look the same at q95; PNG keeps every value exactly.</div>
+      <select id="format" data-def="webp"><option value="webp">WebP</option><option value="png">PNG (lossless)</option></select>
+      <span id="webpOpts"><label class="muted">quality <input id="outQ" class="num" type="number" min="0" max="100" step="1" style="width:56px" data-def="95"></label>
+      <label class="muted" title="a slower, sharper colour conversion: thin coloured edges stay crisp"><input type="checkbox" id="outSharp" data-def="1"> sharp_yuv</label></span></div>
+    <div class="hint">WebP files are much smaller and at q95 with sharp_yuv look the same; lower quality saves smaller files but adds WebP's own blocks to every saved frame. PNG keeps every value exactly.</div>
    </section>
    <section>
     <h2>Pass settings <small class="muted">for the whole pass</small></h2>
     <div class="row">
       <label class="f">Rounding</label>
-      <select id="rounding"><option value="srgb">8-bit after each step, like saving a file (sRGB)</option>
+      <select id="rounding" data-def="srgb"><option value="srgb">8-bit after each step, like saving a file (sRGB)</option>
         <option value="linear">8-bit in linear light (harsh shadow banding)</option></select></div>
     <div class="hint">After every step the frame is rounded to 8 bits, so the loss builds up the way it would saving and reopening a file each time.</div>
     <div class="row">
       <label class="f">AI models</label>
-      <select id="precision"><option value="fp16">fastest: half precision (default)</option>
+      <select id="precision" data-def="fp16"><option value="fp16">fastest: half precision (default)</option>
         <option value="fp32">full precision (slower, GPU only)</option></select></div>
     <div class="hint">How the AI steps calculate. <b>Fastest</b> uses half precision, and for each model and frame size whichever of the GPU and the Neural Engine is faster: it's timed the first time, and the log says which. A model that needs more precision gets bf16 or full precision by itself. It usually can't be told apart from <b>full precision</b> (fp32).</div>
     <div class="row">
       <label class="f">Plain resizes</label>
-      <select id="light"><option value="encoded">on the stored values (colours stay steady)</option><option value="linear">in linear light (slowly brightens over many cycles)</option></select></div>
+      <select id="light" data-def="encoded"><option value="encoded">on the stored values (colours stay steady)</option><option value="linear">in linear light (slowly brightens over many cycles)</option></select></div>
     <div class="hint"><b>Stored values</b> blend the file's numbers directly, like most apps, and keep the colours steady however many cycles run.
       <b>Linear light</b> blends like real light (bright edges stay bright), but in a loop textured areas slowly get brighter.</div>
     <div class="row">
       <label class="f">Colour</label>
-      <label><input type="checkbox" id="hold"> hold the colours steady in the cycles</label></div>
+      <label><input type="checkbox" id="hold" data-def="1"> hold the colours steady in the cycles</label></div>
     <div class="hint">Every kind of step shifts colour a little on each pass, and a loop piles that up. With this on, each cycle step keeps the broad colour and brightness of what went in; its detail, edges, blocks, noise and texture stay as the step made them. The lead-in and finish run once, so they're left alone.
       <ul><li>AI models: waifu2x darkens, IRN turns pink</li>
         <li>old video codecs: Cinepak turns green, MPEG-1 darkens</li>
@@ -390,7 +393,7 @@ const KERNEL_LABEL = {nearest: "Nearest", area: "Area (box average)", bilinear: 
   dct: "DCT (spectral)", fft: "FFT (wraps around)", wavelet53: "wavelet 5/3 (JPEG 2000)", wavelet97: "wavelet 9/7 (JPEG 2000)",
   perceptual: "perceptual (Öztireli)"};
 const NO_AA = ["nearest", "area", "dpid", "perceptual", "wavelet53", "wavelet97"];
-const NO_FP = m => m.startsWith("ewa_") || ["dct", "fft", "wavelet53", "wavelet97"].includes(m);
+const NO_FP = m => m.startsWith("ewa_") || ["dct", "fft", "wavelet53", "wavelet97", "nearest", "dpid", "perceptual"].includes(m);   // fixed-point changes nothing there
 // the "edge & pixel-art upscaler" step type; xBR is its own op underneath
 // (recipes: {"op": "xbr"}), NNEDI3 (a small neural net) is listed under AI
 // grouped by how they look, measured the same way as the resize filters
@@ -535,8 +538,9 @@ const HINT = {
     realplksr: "RealPLKSR (2024), community-trained for real photos: big receptive field, crisp edges, photographic texture. Web photos: trained on noise, lens blur and JPEG/WebP. Nomos2: JPEG, keeps soft backgrounds soft. Slow: its very large filters gain little on the Neural Engine (about 0.13 s a 162×216 frame on the Mac mini).",
     "realplksr-artfaces": "RealPLKSR trained on painted portraits (the MetFaces museum collection): faces come out painterly, brush-like. Slow (about 0.15 s a 162×216 frame on the Mac mini)."},
   compress: {jpeg: "JPEG: 8×8 blocks, ringing around edges, colour bleeding at 4:2:0. Low quality = big flat blocks.",
-    gif: "GIF: every frame squeezed into its own palette; with dither the missing colours become dot patterns, without it they band. Palettes change frame to frame, so colours flicker.",
-    rgb16: "16-bit colour as on 90s Macs and PCs: 32 (or 64 for green) levels per channel; smooth gradients band.",
+    webp: "WebP (lossy): 16×16 blocks like a video keyframe, smoothed rather than blocky, 4:2:0 colour; low quality = smears and soft blotches. Pillow's default quality is 80.",
+    gif: "GIF: every frame squeezed into its own palette; with dither the missing colours become dot patterns, without it they band. Palettes change frame to frame, so colours flicker. (Before this, the dither box did nothing: Pillow ignored it, so GIF steps were never dithered.)",
+    rgb16: "16-bit colour as on 90s Macs and PCs: 32 (or 64 for green) levels per channel; smooth gradients band, or with the ordered dither turn into a fine cross-hatch.",
     mpeg1: "MPEG-1 as on Video CD: 16×16 blocks, mosquito noise round edges, 4:2:0 colour.",
     h261: "H.261, the first video-call codec (1990): coarse blocks, smeared colour. Runs in 176×144 tiles.",
     h263: "H.263, 90s video calls and early mobile video: blocky, softer than MPEG-1. Runs in 176×144 tiles.",
@@ -632,13 +636,70 @@ function turnEffect(s, f, row) {
   if (s.op === "xbr") return same;
   if (["model", "irn", "vsr"].includes(s.op)) return [true, "a neural net isn't the same turned: the grain and detail it adds fall differently"];
   if (s.op === "chroma") return ["422", "411"].includes(s.mode) && f.swap ? [true, "it shares colour only sideways, so turned it smears up and down on the face"] : same;
-  if (s.op === "compress") return ["gif", "rgb16"].includes(s.format) ? same : [true, "its blocks start at the top-left corner, so they fall in other places on the face"];
+  if (s.op === "compress") {
+    if (s.format === "gif") return s.dither ? [true, "its dither spreads errors left to right, top to bottom"] : same;
+    if (s.format === "rgb16") return s.dither === "ordered" ? [true, "its dither pattern starts at the top-left corner"] : same;
+    return [true, "its blocks start at the top-left corner, so they fall in other places on the face"];
+  }
   if (s.op === "video") {
     if (s.mode === "squash") return f.swap ? [true, "it squashes the other way on the face"] : same;
     return f.swap ? [true, "it keeps every other column of the face instead of every other row"]
       : f.fy ? [true, "flipped top to bottom, it keeps the other field"] : same;
   }
   return any;
+}
+// ---- defaults: menus mark their default "(default)", and a changed setting shows "default N" beside it
+function defOf(k, s) {
+  const d = {sigma: 0.5, lambda: 1, patch: "2", lobes: "3", ground: true, noaa: false, fixed_point: false, phase_bits: 4, coef_bits: 6,
+    dn: 1, memory: 1, order: "normal", flow: 1, center: true, field: "alternate", rebuild: "linear", factor: 0.5,
+    down: "area", up: "bicubic", subsampling: "420", colours: 256, palette: "mediancut", rdither: "none", depth: "555",
+    strips: "", deadzone: 7, atbox: "", atdown: "area", atup: "bicubic", matrix: "601", variant: "standard"}[k];
+  if (d !== undefined) return d;
+  if (k === "gamt" && s.gradual) return {px: 10, pct: 5, steps: 10}[s.gradual.by];
+  if (k === "gby") return "";
+  if (k === "dither") return s.format === "gif" ? false : undefined;
+  if (k === "direction" && s.op === "vsr") return "both";
+  if (k === "quality" && s.op === "edi") return "fast";
+  if (k === "axis" && s.op === "video") return "x";
+  if (k === "mode" && s.op === "chroma") return "420";
+  if (k === "cq") return s.format === "webp" ? 80 : COMPRESS_FQ.includes(s.format) ? "own" : 50;
+  return undefined;
+}
+function markDefault(el, d) {
+  if (d === undefined || d === null) return;
+  const host = el.parentElement && el.parentElement.tagName === "LABEL" ? el.parentElement : el;
+  let tag = host.nextElementSibling && host.nextElementSibling.classList.contains("dflt") ? host.nextElementSibling : null;
+  if (el.tagName === "SELECT" && !el.dataset.dmarked) {
+    el.dataset.dmarked = "1";
+    for (const o of el.options) if (o.value === String(d)) o.textContent += " (default)";
+  }
+  let text = "";
+  if (el.type === "checkbox") { if (el.checked !== !!d) text = `default ${d ? "on" : "off"}`; }
+  else if (el.tagName === "SELECT") {
+    if (el.value !== String(d)) { const o = [...el.options].find(o => o.value === String(d)); if (o) text = "default: " + o.textContent.replace(/ \(default\)$/, ""); }
+  } else if (d === "own") text = el.value === "" ? "the encoder's own, about 100" : "default: the encoder's own, about 100";
+  else if (el.value === "" || Math.abs(parseFloat(el.value) - d) > 1e-9) text = `default ${d}`;
+  if (!text) { if (tag) tag.remove(); return; }
+  if (!tag) { tag = document.createElement("span"); tag.className = "dflt"; host.after(tag); }
+  tag.textContent = text;
+}
+function markDefaults(el, list) {
+  el.querySelectorAll(".step:not(.land)").forEach((row, i) => {
+    const s = list[i]; if (!s) return;
+    row.querySelectorAll("[data-k]").forEach(inp => {
+      const d = defOf(inp.dataset.k, s);
+      if (d === undefined) return;
+      markDefault(inp, d);
+      inp.addEventListener("input", () => markDefault(inp, d));
+    });
+  });
+}
+function markStatic() {   // pass-wide settings: their defaults in data-def
+  document.querySelectorAll("[data-def]").forEach(el => {
+    const d = el.dataset.def, v = el.type === "checkbox" ? d === "1" : el.type === "number" ? +d : d;
+    markDefault(el, v);
+    if (!el.dataset.dlisten) { el.dataset.dlisten = "1"; el.addEventListener("input", () => markDefault(el, v)); el.addEventListener("change", () => markDefault(el, v)); }
+  });
 }
 function putTurnNotes(el, list, rows) {
   const fs = facings(list);
@@ -668,7 +729,7 @@ function putTurnNotes(el, list, rows) {
     note.innerHTML = html; note.classList.toggle("differs", differs); note.style.display = html ? "" : "none";
   });
 }
-const COMPRESS = [["still images", [["jpeg", "JPEG"], ["gif", "GIF palette"], ["rgb16", "16-bit colour"]]],
+const COMPRESS = [["still images", [["jpeg", "JPEG"], ["webp", "WebP"], ["gif", "GIF palette"], ["rgb16", "16-bit colour"]]],
   ["90s video codecs (every frame a keyframe)", [["mpeg1", "MPEG-1 (Video CD)"], ["h261", "H.261 (video calls)"], ["h263", "H.263 (video calls)"],
     ["flv", "Sorenson Spark (early Flash)"], ["rv10", "RealVideo 1"], ["rv20", "RealVideo 2"], ["cinepak", "Cinepak (CD-ROM)"],
     ["msvideo1", "Microsoft Video 1"], ["roq", "id RoQ"], ["svq1", "Sorenson Video (QuickTime)"], ["dv_pal", "DV PAL"], ["dv_ntsc", "DV NTSC"]]]];
@@ -680,7 +741,8 @@ const AT_CUSTOM = new WeakSet();   // compression steps whose size was picked as
 // sizes the old formats ran at: the frame is fitted inside, keeping its shape
 const COMPRESS_AT = [["", "at its own size"], ["176x144", "fit 176×144 (QCIF: H.261/H.263 video calls)"], ["352x240", "fit 352×240 (Video CD, NTSC)"],
   ["352x288", "fit 352×288 (Video CD, PAL)"], ["320x240", "fit 320×240 (CD-ROM video)"], ["160x120", "fit 160×120 (small CD-ROM / web video)"],
-  ["640x480", "fit 640×480"], ["custom", "fit a size of my own…"]];
+  ["640x480", "fit 640×480"], ["custom", "fit a size of my own…"],
+  ["p50", "50% of the frame"], ["p33.3", "33% of the frame"], ["p25", "25% of the frame"], ["p12.5", "12.5% of the frame"], ["pcustom", "a percentage of my own…"]];
 const CHROMA = [["420", "4:2:0"], ["422", "4:2:2"], ["411", "4:1:1 (DV)"], ["410", "4:1:0 (YUV9)"]];
 let MODELS = [];
 let state = {
@@ -793,9 +855,11 @@ function stepHTML(s, i, n) {
         title="${g.by === "px" ? "pixels of width each resize" : g.by === "pct" ? "percent of the width each resize" : "how many resizes"}">
       <label class="muted" title="on: every in-between frame is rounded to whole 8-bit values, as if saved (banding and noise build up too); off: full precision in between, only the filter builds up"><input type="checkbox" data-k="ground" ${g.round === false ? "" : "checked"}> round each time</label>`;
     if (!NO_AA.includes(s.method)) f += `
-      <label class="muted"><input type="checkbox" data-k="noaa" ${s.antialias === false ? "checked" : ""}> no antialias</label>` +
+      <label class="muted" data-noaa title="when shrinking, keep every input frequency (aliasing, moiré); enlarging isn't affected"><input type="checkbox" data-k="noaa" ${s.antialias === false ? "checked" : ""}> no antialias</label>` +
       (NO_FP(s.method) ? "" : `
-      <label class="muted"><input type="checkbox" data-k="fixed_point" ${s.fixed_point ? "checked" : ""}> fixed-point</label>`);
+      <label class="muted" title="weights and positions rounded like 90s hardware scalers"><input type="checkbox" data-k="fixed_point" ${s.fixed_point ? "checked" : ""}> fixed-point</label>` + (s.fixed_point ? `
+      <label class="muted" title="how finely the sample position is stored: fewer bits, coarser steps between neighbouring pixels">position bits <input data-k="phase_bits" type="number" min="1" max="8" step="1" style="width:52px" value="${s.phase_bits ?? 4}"></label>
+      <label class="muted" title="how finely the filter weights are stored: fewer bits, rougher filter">weight bits <input data-k="coef_bits" type="number" min="2" max="12" step="1" style="width:52px" value="${s.coef_bits ?? 6}"></label>` : ""));
   } else if (s.op === "model") {
     const me = netOf(s.model), all = netModels(me.net);
     const sel = (k, vals, label) => vals.length < 2 ? "" : `<select data-k="${k}">${vals.map(v => opt(String(v), label(v), String(me[k.slice(1)]) === String(v))).join("")}</select>`;
@@ -863,25 +927,30 @@ function stepHTML(s, i, n) {
       opt(v, t + (have(v) ? "" : " (needs Update: PyAV)"), s.format === v, `title="${esc(HINT.compress[v] || "")}" ${have(v) || s.format === v ? "" : "disabled"}`)).join("") + "</optgroup>").join("")}</select>`;
     if (s.format === "jpeg" || COMPRESS_Q.includes(s.format)) f += `
       <label class="muted" title="1 = worst, 100 = best">quality <input data-k="cq" type="number" min="1" max="100" step="1" style="width:56px" value="${s.quality ?? 50}"></label>`;
+    if (s.format === "webp") f += `
+      <label class="muted" title="0 = worst, 100 = best">quality <input data-k="cq" type="number" min="0" max="100" step="1" style="width:56px" value="${s.quality ?? 80}"></label>`;
     if (COMPRESS_FQ.includes(s.format) && (!COMPRESS_QUAL || COMPRESS_QUAL.includes(s.format) || s.quality != null)) f += `
-      <label class="muted" title="1 = worst, 100 = best; empty = the encoder's own default (about 95-100)">quality <input data-k="cq" type="number" min="1" max="100" step="1" style="width:56px" placeholder="default" value="${s.quality ?? ""}"></label>`;
+      <label class="muted" title="1 = worst, 100 = best; empty = the encoder's own (about 100)">quality <input data-k="cq" type="number" min="1" max="100" step="1" style="width:56px" placeholder="own" value="${s.quality ?? ""}"></label>`;
     if (s.format === "cinepak") f += `
       <select data-k="strips" title="how many horizontal strips each frame is cut into, each with its own codebooks">${[["", "strips: 1–3 as it likes"], ["1", "1 strip (vintage)"], ["2", "2 strips"], ["3", "3 strips"], ["4", "4 strips"], ["8", "8 strips"], ["16", "16 strips"], ["32", "32 strips"]].map(([v, t]) => opt(v, t, String(s.strips || "") === v)).join("")}</select>`;
     if (s.format === "dv_pal" || s.format === "dv_ntsc") f += `
-      <label class="muted" title="how much fine detail is dropped: 7 is ffmpeg's (and DV's usual) amount, 0 keeps the most, 1024 drops a lot">dead zone <input data-k="deadzone" type="number" min="0" max="1024" step="1" style="width:64px" placeholder="7" value="${s.deadzone ?? ""}"></label>`;
+      <label class="muted" title="how much fine detail is dropped: 7 is ffmpeg's (and DV's usual) amount, 0 keeps the most, 1024 drops a lot">dead zone <input data-k="deadzone" type="number" min="0" max="1024" step="1" style="width:64px" value="${s.deadzone ?? 7}"></label>`;
     if (s.format === "jpeg") f += `
       <select data-k="subsampling" title="colour resolution inside the JPEG">${[["444", "4:4:4 full colour"], ["422", "4:2:2"], ["420", "4:2:0 (most JPEGs)"]].map(([v, t]) => opt(v, t, (s.subsampling || "420") === v)).join("")}</select>`;
     if (s.format === "gif") f += `
       <label class="muted">colours <input data-k="colours" type="number" min="2" max="256" step="1" style="width:56px" value="${s.colours ?? 256}"></label>
-      <label class="muted"><input type="checkbox" data-k="dither" ${s.dither === false ? "" : "checked"}> dither</label>`;
+      <select data-k="palette" title="how the palette is picked: median cut splits the colours evenly; max coverage favours the commonest; fast octree is what many 90s tools did">${[["mediancut", "median cut"], ["maxcoverage", "max coverage"], ["octree", "fast octree"]].map(([v, t]) => opt(v, t, (s.palette || "mediancut") === v)).join("")}</select>
+      <label class="muted" title="error-diffusion (Floyd–Steinberg): missing colours become dot patterns instead of bands"><input type="checkbox" data-k="dither" ${s.dither ? "checked" : ""}> dither</label>`;
     if (s.format === "rgb16") f += `
-      <select data-k="depth">${[["555", "5-5-5 (Mac 'thousands')"], ["565", "5-6-5 (PC high colour)"]].map(([v, t]) => opt(v, t, (s.depth || "555") === v)).join("")}</select>`;
+      <select data-k="depth">${[["555", "5-5-5 (Mac 'thousands')"], ["565", "5-6-5 (PC high colour)"]].map(([v, t]) => opt(v, t, (s.depth || "555") === v)).join("")}</select>
+      <select data-k="rdither" title="ordered: a 4×4 Bayer pattern, the cross-hatch 90s Macs and PCs drew in-between colours with">${[["none", "no dither"], ["ordered", "ordered dither (Bayer 4×4)"]].map(([v, t]) => opt(v, t, (s.dither || "none") === v)).join("")}</select>`;
     // run it at a size, like the codecs did: shrink, compress there, enlarge back
-    const at = s.at, key = at ? `${at.width || ""}x${at.height || ""}` : "";
-    const preset = !at ? "" : AT_CUSTOM.has(s) || !COMPRESS_AT.some(([v]) => v === key && v) ? "custom" : key;
+    const at = s.at, key = !at ? "" : at.percent ? "p" + at.percent : `${at.width || ""}x${at.height || ""}`;
+    const preset = !at ? "" : AT_CUSTOM.has(s) || !COMPRESS_AT.some(([v]) => v === key && v) ? (at.percent ? "pcustom" : "custom") : key;
     const kopt = cur => KERNEL_GROUPS.map(([g, ks]) => `<optgroup label="${g}">` + ks.filter(k => k !== "perceptual").map(k => `<option value="${k}" ${cur === k ? "selected" : ""}>${KERNEL_LABEL[k] || k}</option>`).join("") + "</optgroup>").join("");
     f += `<div class="atrow"><select data-k="atbox" title="compress at a size, the way these formats ran: the frames shrink to fit, are compressed there, and grow back to where they were">${COMPRESS_AT.map(([v, t]) => opt(v, t, preset === v)).join("")}</select>`;
-    if (at) f += (preset === "custom" ? `
+    if (at) f += (preset === "pcustom" ? `
+      <input data-k="atpct" type="number" min="1" max="100" step="0.5" style="width:64px" value="${at.percent}"> % of the frame` : "") + (preset === "custom" ? `
       <input data-k="atw" type="number" min="8" max="8192" style="width:64px" placeholder="any" value="${at.width ?? ""}" title="width to fit inside (empty: any)">×<input data-k="ath" type="number" min="8" max="8192" style="width:64px" placeholder="any" value="${at.height ?? ""}" title="height to fit inside (empty: any)">` : "") + `
       down with <select data-k="atdown">${kopt(at.down || "area")}</select>
       back with <select data-k="atup">${kopt(at.up || "bicubic").replace('<option value="dpid"', '<option disabled value="dpid"')}</select>
@@ -904,6 +973,7 @@ function stepHTML(s, i, n) {
 function renderSteps(el, list, empty = "no steps") {
   el.innerHTML = list.map((s, i) => stepHTML(s, i, list.length)).join("") || `<div class="muted">${empty}</div>`;
   putTurnNotes(el, list);
+  markDefaults(el, list);
   el.querySelectorAll(".step").forEach(row => {
     const i = +row.dataset.i, drawn = list[i];
     row.querySelectorAll("[data-k]").forEach(inp => inp.addEventListener("change", () => {
@@ -946,7 +1016,12 @@ function renderSteps(el, list, empty = "no steps") {
         changed(); return;
       }
       if (k === "noaa") { if (inp.checked) s.antialias = false; else delete s.antialias; }
-      else if (k === "fixed_point") { if (inp.checked) s.fixed_point = true; else delete s.fixed_point; }
+      else if (k === "fixed_point") { if (inp.checked) s.fixed_point = true; else { delete s.fixed_point; delete s.phase_bits; delete s.coef_bits; } render(); return; }
+      else if (k === "phase_bits" || k === "coef_bits") {
+        const [lo, hi, d] = k === "phase_bits" ? [1, 8, 4] : [2, 12, 6], v = parseInt(inp.value, 10);
+        if (isNaN(v) || v === d) delete s[k]; else s[k] = Math.max(lo, Math.min(hi, v));
+        inp.value = s[k] ?? d;
+      }
       else if (k === "scale") { s.scale = +inp.value; if (s.op === "irn") { changed(); render(); return; } }
       else if (k === "direction" && s.op === "vsr") { if (inp.value === "both") delete s.direction; else s.direction = inp.value; }
       else if (k === "direction") { s.direction = inp.value; render(); return; }
@@ -984,7 +1059,7 @@ function renderSteps(el, list, empty = "no steps") {
       }
       else if (k === "format" && s.op === "compress") {
         const v = inp.value;
-        list[i] = v === "jpeg" ? defaultStep("compress") : v === "gif" ? {op: "compress", format: "gif", colours: 256}
+        list[i] = v === "jpeg" ? defaultStep("compress") : v === "webp" ? {op: "compress", format: "webp"} : v === "gif" ? {op: "compress", format: "gif", colours: 256}
           : v === "rgb16" ? {op: "compress", format: "rgb16", depth: "555"}
           : COMPRESS_Q.includes(v) ? {op: "compress", format: v, quality: s.quality ?? 30} : {op: "compress", format: v};
         if (s.at) list[i].at = s.at;   // keep the size it runs at
@@ -993,17 +1068,27 @@ function renderSteps(el, list, empty = "no steps") {
       else if (k === "cq") {
         const v = parseInt(inp.value, 10);
         if (isNaN(v) && COMPRESS_FQ.includes(s.format)) delete s.quality;
+        else if (s.format === "webp") { if (isNaN(v) || v === 80) delete s.quality; else s.quality = Math.max(0, Math.min(100, v)); inp.value = s.quality ?? 80; }
         else { s.quality = isNaN(v) ? 50 : Math.max(1, Math.min(100, v)); inp.value = s.quality; }
       }
       else if (k === "strips") { if (inp.value) s.strips = +inp.value; else delete s.strips; }
-      else if (k === "deadzone") { const v = parseInt(inp.value, 10); if (isNaN(v)) delete s.deadzone; else { s.deadzone = Math.max(0, Math.min(1024, v)); inp.value = s.deadzone; } }
+      else if (k === "deadzone") { const v = parseInt(inp.value, 10); if (isNaN(v) || v === 7) delete s.deadzone; else s.deadzone = Math.max(0, Math.min(1024, v)); inp.value = s.deadzone ?? 7; }
+      else if (k === "palette") { if (inp.value === "mediancut") delete s.palette; else s.palette = inp.value; }
+      else if (k === "rdither") { if (inp.value === "none") delete s.dither; else s.dither = inp.value; }
       else if (k === "atbox") {
         const keep = s.at ? {down: s.at.down, up: s.at.up} : {};
-        if (inp.value === "custom") AT_CUSTOM.add(s); else AT_CUSTOM.delete(s);
+        if (inp.value === "custom" || inp.value === "pcustom") AT_CUSTOM.add(s); else AT_CUSTOM.delete(s);
         if (!inp.value) delete s.at;
+        else if (inp.value.startsWith("p")) s.at = {percent: inp.value === "pcustom" ? (s.at && s.at.percent) || 50 : +inp.value.slice(1), ...keep};
         else if (inp.value === "custom") s.at = {width: (s.at && s.at.width) || 320, ...(s.at && s.at.height ? {height: s.at.height} : {}), ...keep};
+        if (s.at && s.at.percent) { delete s.at.width; delete s.at.height; }
         else { const [w, h] = inp.value.split("x").map(Number); s.at = {width: w, height: h, ...keep}; }
         if (s.at) for (const kk of ["down", "up"]) if (!s.at[kk]) delete s.at[kk];
+        render(); return;
+      }
+      else if (k === "atpct") {
+        const v = parseFloat(inp.value);
+        s.at.percent = isNaN(v) ? 50 : Math.max(1, Math.min(100, Math.round(v * 10) / 10));
         render(); return;
       }
       else if (k === "atw" || k === "ath") {
@@ -1014,7 +1099,7 @@ function renderSteps(el, list, empty = "no steps") {
       }
       else if (k === "atdown" || k === "atup") { const kk = k === "atdown" ? "down" : "up", d = kk === "down" ? "area" : "bicubic"; if (inp.value === d) delete s.at[kk]; else s.at[kk] = inp.value; }
       else if (k === "colours") { const v = parseInt(inp.value, 10); s.colours = isNaN(v) ? 256 : Math.max(2, Math.min(256, v)); inp.value = s.colours; }
-      else if (k === "dither") { if (inp.checked) delete s.dither; else s.dither = false; }
+      else if (k === "dither") { if (inp.checked) s.dither = true; else delete s.dither; }
       else if (k === "gby") {
         if (!inp.value) delete s.gradual;
         else s.gradual = {by: inp.value, amount: {px: 10, pct: 5, steps: 10}[inp.value], ...(s.gradual && s.gradual.round === false ? {round: false} : {})};
@@ -1106,7 +1191,10 @@ function render() {
   $("#hold").checked = state.colour_hold !== false;
   $("#precision").value = state.precision;
   $("#format").value = state.output.format;
+  $("#outQ").value = state.output.quality ?? 95; $("#outSharp").checked = state.output.sharp_yuv !== false;
+  $("#webpOpts").style.display = state.output.format === "png" ? "none" : "";
   $("#land").value = state.land_on_source === false ? "0" : "1";
+  markStatic();
   changed();
 }
 
@@ -1176,9 +1264,14 @@ function putSizes(el, rows, list, landLabel) {
     if (rows && rows[i]) { if (rows[i].choices) CHOICES.set(st, rows[i].choices); else CHOICES.delete(st);
                            SIZES.set(st, {width: rows[i].width, height: rows[i].height}); }
     if (sel) sel.innerHTML = widthOptions(st, CHOICES.get(st));
+    const na = row.querySelector("[data-noaa]");   // antialias only matters when shrinking
+    if (na && rows && rows[i] && rows[i].from) {
+      const grows = rows[i].width >= rows[i].from[0] && rows[i].height >= rows[i].from[1];
+      na.style.opacity = grows ? ".45" : ""; na.title = grows ? "this step enlarges, so antialias makes no difference here" : "when shrinking, keep every input frequency (aliasing, moiré)";
+    }
     const as = row.querySelector("[data-atsize]");   // the size a compression step runs at
     if (as && st.at && rows && rows[i] && rows[i].from) {
-      const [w, h] = rows[i].from, k = Math.min(...["width", "height"].filter(d => st.at[d]).map(d => st.at[d] / (d === "width" ? w : h)));
+      const [w, h] = rows[i].from, k = st.at.percent ? st.at.percent / 100 : Math.min(...["width", "height"].filter(d => st.at[d]).map(d => st.at[d] / (d === "width" ? w : h)));
       as.textContent = `(compressed at ${Math.max(2, Math.round(w * k))}×${Math.max(2, Math.round(h * k))})`;
     }
   });
@@ -1236,7 +1329,10 @@ function bind() {
   $("#hold").onchange = e => { state.colour_hold = e.target.checked; changed(); };
   $("#precision").onchange = e => { state.precision = e.target.value; changed(); };
   $("#land").onchange = e => { state.land_on_source = e.target.value === "1"; changed(); };
-  $("#format").onchange = e => { state.output = e.target.value === "png" ? {format: "png"} : {format: "webp", quality: 95, sharp_yuv: true}; changed(); };
+  $("#format").onchange = e => { state.output = e.target.value === "png" ? {format: "png"} : {format: "webp", quality: 95, sharp_yuv: true};
+    $("#outQ").value = 95; $("#outSharp").checked = true; $("#webpOpts").style.display = e.target.value === "png" ? "none" : ""; changed(); };
+  $("#outQ").onchange = e => { const v = parseInt(e.target.value, 10); state.output.quality = isNaN(v) ? 95 : Math.max(0, Math.min(100, v)); e.target.value = state.output.quality; changed(); };
+  $("#outSharp").onchange = e => { state.output.sharp_yuv = e.target.checked; changed(); };
   document.querySelectorAll("[data-add]").forEach(b => b.onclick = () => {
     const list = b.dataset.add === "lead" ? state.lead_in : state.finish;
     list.push(forList(list, defaultStep("resize"), list.length)); render();
