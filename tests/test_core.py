@@ -693,3 +693,24 @@ def test_contact_labels_readable():
     lines = _wrap(text, 180, f, draw, 3)
     assert len(lines) == 3 and all(draw.textlength(t, font=f) <= 180 for t in lines)
     assert len(_wrap(text, 180, f, draw)) == 2   # two lines unless asked
+
+
+def test_output_and_fixed_point_settings_checked():
+    from faceloop.recipe import Recipe, RecipeError
+    base = {"lead_in": [{"op": "resize", "method": "area", "width": 32}], "finish": [],
+            "cycles": {"A": [{"op": "resize", "method": "bicubic", "width": 16, "fixed_point": True, "phase_bits": 2, "coef_bits": 4},
+                             {"op": "resize", "method": "bicubic", "width": "loop"}]},
+            "pattern": ["A"], "iterations": 2, "save_every": 2}
+    r = Recipe.from_dict({**base, "output": {"format": "webp", "quality": 60, "sharp_yuv": False}})
+    r.validate()
+    assert "FP2.4" in r.slug()
+    plain = Recipe.from_dict({**base, "cycles": {"A": [{"op": "resize", "method": "bicubic", "width": 16, "fixed_point": True},
+                                                       {"op": "resize", "method": "bicubic", "width": "loop"}]}})
+    assert "FP_" in plain.slug() + "_" or "FP" in plain.slug() and "FP4.6" not in plain.slug()
+    for out in ({"format": "webp", "quality": 101}, {"format": "webp", "sharp_yuv": "yes"}):
+        with pytest.raises(RecipeError):
+            Recipe.from_dict({**base, "output": out}).validate()
+    for st in ({"op": "resize", "method": "bicubic", "width": 16, "phase_bits": 3},
+               {"op": "resize", "method": "bicubic", "width": 16, "fixed_point": True, "coef_bits": 20}):
+        with pytest.raises(RecipeError):
+            Recipe.from_dict({**base, "cycles": {"A": [st]}}).validate()

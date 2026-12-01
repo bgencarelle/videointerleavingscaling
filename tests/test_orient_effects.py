@@ -56,3 +56,10 @@ def test_only_some_ways_round():
         assert _diff(st, Q) > DIFF and max(_diff(st, MX), _diff(st, MY), _diff(st, H)) < SAME
     fields = {"op": "video", "mode": "fields", "field": "alternate", "rebuild": "linear"}
     assert _diff(fields, MX) < SAME and min(_diff(fields, MY), _diff(fields, Q), _diff(fields, H)) > DIFF
+
+
+def test_dithers_depend_on_the_way_round():
+    gif = {"op": "compress", "format": "gif", "colours": 16, "dither": True}
+    rgb = {"op": "compress", "format": "rgb16", "dither": "ordered"}
+    for st in (gif, rgb):
+        assert min(_diff(st, t) for t in (MX, MY, Q, H)) > DIFF / 3, st

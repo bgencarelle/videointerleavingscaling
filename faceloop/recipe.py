@@ -264,6 +264,12 @@ class Recipe:
         fmt = self.output.get("format", "webp")
         if fmt not in ("webp", "png"):
             raise RecipeError("output format must be 'webp' or 'png'")
+        if fmt == "webp":
+            oq = self.output.get("quality", 95)
+            if not isinstance(oq, (int, float)) or isinstance(oq, bool) or not 0 <= oq <= 100:
+                raise RecipeError("output WebP quality must be 0 to 100")
+            if not isinstance(self.output.get("sharp_yuv", True), bool):
+                raise RecipeError("output sharp_yuv is true or false")
         from .kernels import METHODS
         for where, s in self.all_steps():
             for key in ("method", "model", "down"):
@@ -288,6 +294,13 @@ class Recipe:
                     raise RecipeError(f"{where}: fixed-point isn't available for EWA filters")
                 if s.get("method") in ("dct", "fft", "wavelet53", "wavelet97") and s.get("fixed_point"):
                     raise RecipeError(f"{where}: fixed-point isn't available for the frequency methods")
+                for k, lo, hi in (("phase_bits", 1, 8), ("coef_bits", 2, 12)):
+                    if k in s:
+                        v = s[k]
+                        if not s.get("fixed_point"):
+                            raise RecipeError(f"{where}: {k} is only for fixed-point")
+                        if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
+                            raise RecipeError(f"{where}: {k} must be {lo} to {hi}")
                 if s.get("method") == "perceptual" and s.get("patch", 2) not in (2, 3, 4):
                     raise RecipeError(f"{where}: perceptual patch must be 2, 3 or 4")
                 if s.get("method") == "dpid":
@@ -522,6 +535,8 @@ def _step_slug(s: dict) -> str:
             m += "NA"
         if s.get("fixed_point"):
             m += "FP"
+            if s.get("phase_bits", 4) != 4 or s.get("coef_bits", 6) != 6:
+                m += f"{s.get('phase_bits', 4)}.{s.get('coef_bits', 6)}"
         if s.get("gradual"):
             g = s["gradual"]
             m += "inc" + f"{g['amount']:g}".replace(".", "p") + {"px": "px", "pct": "pc", "steps": "st"}[g["by"]]

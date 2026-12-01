@@ -10,8 +10,12 @@ other lines each cycle instead of digging into the same ones.
 
 Formats
   jpeg            quality 1-100, colour 444 / 422 / 420
-  gif             a palette of 2-256 colours, with or without dithering
-  rgb16           16-bit colour: 555 (Mac "thousands") or 565
+  webp            lossy WebP, quality 0-100 (Pillow's default 80)
+  gif             a palette of 2-256 colours (median cut, max coverage or
+                  fast octree), dithered or not (not by default: before the
+                  dither could be switched on, it never was, whatever the box said)
+  rgb16           16-bit colour: 555 (Mac "thousands") or 565, optionally
+                  with an ordered (Bayer 4x4) dither
   video codecs    (need PyAV) mpeg1 (Video CD), h261, h263 (video calls),
                   flv (Sorenson Spark, early Flash), rv10 / rv20 (RealVideo),
                   with a quality 1-100; cinepak, roq (id RoQ), svq1
@@ -54,15 +58,16 @@ VIDEO = {
 }
 STRIPS = (1, 2, 3, 4, 8, 16, 32)   # Cinepak strips per frame (1-3 is what 90s players took)
 FF_QP2LAMBDA = 118
-FORMATS = ("jpeg", "gif", "rgb16") + tuple(VIDEO)
+FORMATS = ("jpeg", "webp", "gif", "rgb16") + tuple(VIDEO)
+PALETTES = ("mediancut", "maxcoverage", "octree")
 SUBSAMPLING = {"444": 0, "422": 1, "420": 2}
-GRID_SHIFT = ("jpeg",) + tuple(VIDEO)
+GRID_SHIFT = ("jpeg", "webp") + tuple(VIDEO)
 
 
 def takes_quality(fmt: str) -> bool:
     """Whether the quality setting does anything here (frame-quality codecs
     only where PyAV lets faceloop set it: see frame_quality_ok)."""
-    if fmt == "jpeg":
+    if fmt in ("jpeg", "webp"):
         return True
     if fmt not in VIDEO:
         return False
@@ -151,7 +156,8 @@ def available() -> tuple:
     encoder and decoder in its ffmpeg)."""
     global _AVAILABLE
     if _AVAILABLE is None:
-        ok = ["jpeg", "gif", "rgb16"]
+        from PIL import features
+        ok = ["jpeg"] + (["webp"] if features.check("webp") else []) + ["gif", "rgb16"]
         try:
             import av
             for fmt, (name, *_rest) in VIDEO.items():
@@ -177,11 +183,14 @@ def check(fmt: str, step: dict | None = None) -> None:
 
 
 def fit_size(w: int, h: int, at: dict) -> tuple[int, int]:
-    """The size a frame is compressed at: fitted inside at's width and/or
-    height, keeping its shape (the picture never moves)."""
-    sx = at["width"] / w if at.get("width") else None
-    sy = at["height"] / h if at.get("height") else None
-    k = min(v for v in (sx, sy) if v is not None)
+    """The size a frame is compressed at: a percentage of it, or fitted inside
+    at's width and/or height, keeping its shape (the picture never moves)."""
+    if at.get("percent"):
+        k = at["percent"] / 100
+    else:
+        sx = at["width"] / w if at.get("width") else None
+        sy = at["height"] / h if at.get("height") else None
+        k = min(v for v in (sx, sy) if v is not None)
     return max(2, int(w * k + 0.5)), max(2, int(h * k + 0.5))   # halves up, as the page shows it
 
 
@@ -223,11 +232,25 @@ def _jpeg(a: np.ndarray, step: dict) -> np.ndarray:
         return np.asarray(im.convert("RGB"))
 
 
+def _webp(a: np.ndarray, step: dict) -> np.ndarray:
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.fromarray(a).save(buf, "WEBP", quality=int(step.get("quality", 80)), method=4)
+    buf.seek(0)
+    with Image.open(buf) as im:
+        return np.asarray(im.convert("RGB"))
+
+
 def _gif(a: np.ndarray, step: dict) -> np.ndarray:
+    """Pillow ignores dithering while it builds a palette, so the palette is
+    made first and the frame mapped onto it, dithered or not."""
     from PIL import Image
     im = Image.fromarray(a)
-    dither = Image.Dither.FLOYDSTEINBERG if step.get("dither", True) else Image.Dither.NONE
-    q = im.quantize(colors=int(step.get("colours", 256)), method=Image.Quantize.MEDIANCUT, dither=dither)
+    method = {"mediancut": Image.Quantize.MEDIANCUT, "maxcoverage": Image.Quantize.MAXCOVERAGE,
+              "octree": Image.Quantize.FASTOCTREE}[step.get("palette", "mediancut")]
+    q = im.quantize(colors=int(step.get("colours", 256)), method=method)
+    if step.get("dither", False):
+        q = im.quantize(palette=q, dither=Image.Dither.FLOYDSTEINBERG)
     buf = io.BytesIO()
     q.save(buf, "GIF")
     buf.seek(0)
@@ -235,12 +258,19 @@ def _gif(a: np.ndarray, step: dict) -> np.ndarray:
         return np.asarray(g.convert("RGB"))
 
 
+_BAYER4 = (np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]], np.float32) + 0.5) / 16
+
+
 def _rgb16(a: np.ndarray, step: dict) -> np.ndarray:
     bits = (5, 6, 5) if step.get("depth", "555") == "565" else (5, 5, 5)
     out = np.empty_like(a)
+    H, W = a.shape[:2]
+    # ordered dither: the 4x4 Bayer threshold instead of rounding at 0.5, so
+    # in-between colours become a fine cross-hatch, as 90s Macs and PCs drew them
+    t = np.tile(_BAYER4, (-(-H // 4), -(-W // 4)))[:H, :W] if step.get("dither") == "ordered" else 0.5
     for c, b in enumerate(bits):
         levels = (1 << b) - 1
-        v = np.floor(a[..., c].astype(np.float32) * levels / 255 + 0.5)   # nearest level
+        v = np.minimum(np.floor(a[..., c].astype(np.float32) * levels / 255 + t), levels)   # nearest level
         out[..., c] = np.floor(v * 255 / levels + 0.5).astype(np.uint8)    # back, as a display would
     return out
 
@@ -323,10 +353,10 @@ def compress_frame(a: np.ndarray, step: dict, cycle: int = 0) -> np.ndarray:
         return _rgb16(a, step)
     H, W = a.shape[:2]
     dx, dy = grid_offset(step, cycle)
-    mult = 8 if fmt == "jpeg" else VIDEO[fmt][1]
+    mult = 8 if fmt == "jpeg" else 16 if fmt == "webp" else VIDEO[fmt][1]
     ph, pw = -(-(H + dy) // mult) * mult, -(-(W + dx) // mult) * mult
     padded = _pad(a, dy, dx, ph, pw)
-    y = _jpeg(padded, step) if fmt == "jpeg" else _video(padded, step)
+    y = _jpeg(padded, step) if fmt == "jpeg" else _webp(padded, step) if fmt == "webp" else _video(padded, step)
     return np.ascontiguousarray(y[dy:dy + H, dx:dx + W])
 
 
@@ -345,7 +375,7 @@ def compress(x: torch.Tensor, step: dict, cycle: int = 0) -> torch.Tensor:
     return y
 
 
-NAMES = {"jpeg": "JPEG", "gif": "GIF palette", "rgb16": "16-bit colour", "mpeg1": "MPEG-1", "h261": "H.261",
+NAMES = {"jpeg": "JPEG", "webp": "WebP", "gif": "GIF palette", "rgb16": "16-bit colour", "mpeg1": "MPEG-1", "h261": "H.261",
          "h263": "H.263", "flv": "Sorenson Spark", "rv10": "RealVideo 1", "rv20": "RealVideo 2",
          "cinepak": "Cinepak", "msvideo1": "MS Video 1", "roq": "RoQ", "svq1": "Sorenson Video",
          "dv_pal": "DV PAL", "dv_ntsc": "DV NTSC"}
@@ -360,10 +390,13 @@ def _describe(s: dict) -> str:
     f = s["format"]
     if f == "jpeg":
         return f"JPEG q{s.get('quality', 50)} {s.get('subsampling', '420')}"
+    if f == "webp":
+        return f"WebP q{s.get('quality', 80)}"
     if f == "gif":
-        return f"GIF {s.get('colours', 256)} colours" + ("" if s.get("dither", True) else " no dither")
+        pal = {"mediancut": "", "maxcoverage": " max coverage", "octree": " octree"}[s.get("palette", "mediancut")]
+        return f"GIF {s.get('colours', 256)} colours{pal}" + (" dithered" if s.get("dither") else "")
     if f == "rgb16":
-        return f"16-bit {s.get('depth', '555')}"
+        return f"16-bit {s.get('depth', '555')}" + (" dithered" if s.get("dither") == "ordered" else "")
     out = NAMES[f]
     if VIDEO[f][4] == "q" or "quality" in s:
         out += f" q{s.get('quality', 50)}"
@@ -378,7 +411,7 @@ def describe_at(s: dict) -> str:
     at = s.get("at")
     if not at:
         return ""
-    box = "×".join(str(at.get(k) or "any") for k in ("width", "height"))
+    box = f"{at['percent']:g}%" if at.get("percent") else "×".join(str(at.get(k) or "any") for k in ("width", "height"))
     return f" at {box} ({at.get('down', 'area')}/{at.get('up', 'bicubic')})"
 
 
@@ -392,20 +425,25 @@ def _slug_at(s: dict) -> str:
         return ""
     from .recipe import KERNEL_SHORT
     d, u = at.get("down", "area"), at.get("up", "bicubic")
-    return f"@{at.get('width') or ''}x{at.get('height') or ''}{KERNEL_SHORT.get(d, d)}{KERNEL_SHORT.get(u, u)}"
+    box = f"{at['percent']:g}pc".replace(".", "p") if at.get("percent") else f"{at.get('width') or ''}x{at.get('height') or ''}"
+    return f"@{box}{KERNEL_SHORT.get(d, d)}{KERNEL_SHORT.get(u, u)}"
 
 
 def _slug(s: dict) -> str:
     f = s["format"]
-    short = {"jpeg": "jpg", "gif": "gif", "rgb16": "r16", "mpeg1": "m1v", "h261": "h261", "h263": "h263",
+    short = {"jpeg": "jpg", "webp": "wbp", "gif": "gif", "rgb16": "r16", "mpeg1": "m1v", "h261": "h261", "h263": "h263",
              "flv": "spark", "rv10": "rv1", "rv20": "rv2", "cinepak": "cvid", "msvideo1": "msv1", "roq": "roq",
              "svq1": "svq1", "dv_pal": "dvp", "dv_ntsc": "dvn"}[f]
     if f == "jpeg":
         return f"{short}{s.get('quality', 50)}{s.get('subsampling', '420')}"
+    if f == "webp":
+        return f"{short}{s.get('quality', 80)}"
     if f == "gif":
-        return f"{short}{s.get('colours', 256)}" + ("" if s.get("dither", True) else "nd")
+        # "nd" kept for steps saved with dither false, so their folder names stay
+        pal = {"mediancut": "", "maxcoverage": "mc", "octree": "oct"}[s.get("palette", "mediancut")]
+        return f"{short}{s.get('colours', 256)}{pal}" + ("d" if s.get("dither") else "nd" if s.get("dither") is False else "")
     if f == "rgb16":
-        return f"{short}{s.get('depth', '555')}"
+        return f"{short}{s.get('depth', '555')}" + ("od" if s.get("dither") == "ordered" else "")
     out = short + (str(s.get("quality", 50)) if VIDEO[f][4] == "q" or "quality" in s else "")
     if s.get("strips"):
         out += f"s{s['strips']}"
@@ -423,25 +461,35 @@ def validate(s: dict, where: str) -> None:
     if "at" in s:
         from .kernels import METHODS as KMETHODS
         at = s["at"]
-        if not isinstance(at, dict) or set(at) - {"width", "height", "down", "up"}:
-            raise RecipeError(f"{where}: 'at' takes width, height, down and up")
-        dims = [at.get(k) for k in ("width", "height") if at.get(k) is not None]
-        if not dims or any(not isinstance(v, int) or isinstance(v, bool) or not 8 <= v <= 8192 for v in dims):
-            raise RecipeError(f"{where}: compressing at a size needs a width and/or height of 8 to 8192")
+        if not isinstance(at, dict) or set(at) - {"width", "height", "percent", "down", "up"}:
+            raise RecipeError(f"{where}: 'at' takes width, height (or percent), down and up")
+        if "percent" in at:
+            pc = at["percent"]
+            if "width" in at or "height" in at:
+                raise RecipeError(f"{where}: compress at a percentage or at a width/height, not both")
+            if not isinstance(pc, (int, float)) or isinstance(pc, bool) or not 1 <= pc <= 100:
+                raise RecipeError(f"{where}: the percentage to compress at must be 1 to 100")
+        else:
+            dims = [at.get(k) for k in ("width", "height") if at.get(k) is not None]
+            if not dims or any(not isinstance(v, int) or isinstance(v, bool) or not 8 <= v <= 8192 for v in dims):
+                raise RecipeError(f"{where}: compressing at a size needs a width and/or height of 8 to 8192, or a percent")
         for k, dflt, extra in (("down", "area", ("dpid",)), ("up", "bicubic", ())):
             if at.get(k, dflt) not in KMETHODS + extra:
                 raise RecipeError(f"{where}: unknown {k} method {at.get(k)!r} for compressing at a size")
-    if f == "jpeg" or (f in VIDEO and VIDEO[f][4] == "q") or (f in VIDEO and VIDEO[f][4] == "frame" and "quality" in s):
+    if f in ("jpeg", "webp") or (f in VIDEO and VIDEO[f][4] == "q") or (f in VIDEO and VIDEO[f][4] == "frame" and "quality" in s):
         allowed.add("quality")
         q = s.get("quality", 50)
-        if not isinstance(q, int) or isinstance(q, bool) or not 1 <= q <= 100:
-            raise RecipeError(f"{where}: compression quality must be a whole number from 1 to 100")
+        lo = 0 if f == "webp" else 1
+        if not isinstance(q, int) or isinstance(q, bool) or not lo <= q <= 100:
+            raise RecipeError(f"{where}: compression quality must be a whole number from {lo} to 100")
     if f == "jpeg":
         allowed.add("subsampling")
         if s.get("subsampling", "420") not in SUBSAMPLING:
             raise RecipeError(f"{where}: JPEG colour must be 444, 422 or 420")
     if f == "gif":
-        allowed |= {"colours", "dither"}
+        allowed |= {"colours", "dither", "palette"}
+        if s.get("palette", "mediancut") not in PALETTES:
+            raise RecipeError(f"{where}: GIF palette must be one of {', '.join(PALETTES)}")
         c = s.get("colours", 256)
         if not isinstance(c, int) or isinstance(c, bool) or not 2 <= c <= 256:
             raise RecipeError(f"{where}: GIF colours must be 2 to 256")
@@ -457,7 +505,9 @@ def validate(s: dict, where: str) -> None:
         if not isinstance(dz, int) or isinstance(dz, bool) or not 0 <= dz <= 1024:
             raise RecipeError(f"{where}: DV dead zone must be a whole number from 0 to 1024")
     if f == "rgb16":
-        allowed.add("depth")
+        allowed |= {"depth", "dither"}
+        if s.get("dither", "none") not in ("none", "ordered"):
+            raise RecipeError(f"{where}: 16-bit colour dither must be none or ordered")
         if s.get("depth", "555") not in ("555", "565"):
             raise RecipeError(f"{where}: 16-bit colour depth must be 555 or 565")
     extra = set(s) - allowed
