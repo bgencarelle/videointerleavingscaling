@@ -30,7 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from .engine import Controls, Progress, StopRequested, pick_device, plan_sizes, run_pass, source_identity
+from .engine import Controls, describe_recipe, Progress, StopRequested, pick_device, plan_sizes, run_pass, source_identity
 from .imageio import list_frames, probe
 from .models import ModelManager
 from .recipe import Recipe, RecipeError
@@ -1131,7 +1131,7 @@ class App:
                 "folder": str(folder), "rel": rel, "source": folder.parent.name,
                 "name": info.get("name", ""), "slug": info.get("slug", ""), "code": info.get("code", ""),
                 "complete": rel in done, "date": done.get(rel, {}).get("date", ""),
-                "gan": done.get(rel, {}).get("gan", ""), "description": done.get(rel, {}).get("cycles", ""),
+                "gan": done.get(rel, {}).get("gan", ""), "description": done.get(rel, {}).get("cycles") or _describe(info),
                 "iterations": info.get("iterations"), "saves": saves,
                 "save_dirs": [str(folder / f"c{n:04d}") for n in saves],
                 "chained_from": info.get("source", {}).get("chained_from"),
@@ -1189,6 +1189,14 @@ class App:
         if p.suffix.lower() not in (".png", ".webp", ".jpg", ".jpeg"):
             return False
         return any(p.is_relative_to(r) for r in self.allowed_roots())
+
+
+def _describe(info: dict) -> str:
+    """The catalog's one-line summary, for a pass with no catalog row yet (running or stopped)."""
+    try:
+        return describe_recipe(Recipe.from_dict(_saved_recipe(info)))
+    except Exception:
+        return ""
 
 
 def _saved_recipe(info: dict) -> dict:

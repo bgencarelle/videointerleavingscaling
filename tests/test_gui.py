@@ -378,6 +378,12 @@ def test_results_housekeeping(server):
     assert _wait(call, job["id"], {"done", "failed"})["status"] == "done"
     (p,) = call("/api/results?out=" + quote(str(out)))["passes"]
     assert p["star"] is False and p["note"] == ""
+    described = p["description"]
+    assert described.startswith("lead-in: ")
+    (out / "catalog.csv").rename(out / "catalog.bak")   # as a stopped pass: no catalog row yet
+    (q,) = call("/api/results?out=" + quote(str(out)))["passes"]
+    assert not q["complete"] and q["description"] == described   # the same line, made from its recipe
+    (out / "catalog.bak").rename(out / "catalog.csv")
     call("/api/results/note", {"folder": p["folder"], "star": True})
     call("/api/results/note", {"folder": p["folder"], "note": "nice ghosts"})
     (p,) = call("/api/results?out=" + quote(str(out)))["passes"]

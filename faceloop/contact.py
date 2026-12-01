@@ -27,10 +27,10 @@ from PIL import Image, ImageDraw, ImageFont
 
 ROW_H = 240
 PAD = 6
-LABEL_H = 40
-TITLE_H = 24
+LABEL_H = 90
+TITLE_H = 40
 DETAIL = 0.25     # the enlarged middle: this share of the width and height
-NAME_W = 110
+NAME_W = 150
 BG = (24, 24, 24)
 FG = (230, 230, 230)
 DIM = (150, 150, 150)
@@ -73,7 +73,7 @@ def step_label(s: dict) -> str:
     if op == "rotate":
         return f"turn {s['angle']}°"
     if op == "mirror":
-        return "mirror " + ("↔" if s.get("axis", "x") == "x" else "↕")
+        return "mirror " + ("left-right" if s.get("axis", "x") == "x" else "top-bottom")   # the sheet font has no arrows
     if op == "compress":
         from .compress import describe
         return describe(s)
@@ -95,8 +95,8 @@ def sheet_label(s: dict) -> str:
     return step_label(s).split("->")[0].strip()
 
 
-def _wrap(text: str, width: int, font, draw) -> list[str]:
-    """Up to two lines that fit `width` pixels; the second is cut with ... ."""
+def _wrap(text: str, width: int, font, draw, lines_max: int = 2) -> list[str]:
+    """Up to `lines_max` lines that fit `width` pixels; the last is cut with ... ."""
     words, lines, cur = text.split(" "), [], ""
     for w in words:
         t = (cur + " " + w).strip()
@@ -106,8 +106,8 @@ def _wrap(text: str, width: int, font, draw) -> list[str]:
             lines.append(cur)
             cur = w
     lines.append(cur)
-    if len(lines) > 2:
-        lines = [lines[0], " ".join(lines[1:])]
+    if len(lines) > lines_max:
+        lines = lines[:lines_max - 1] + [" ".join(lines[lines_max - 1:])]
     if draw.textlength(lines[-1], font=font) > width:
         while lines[-1] and draw.textlength(lines[-1] + "...", font=font) > width:
             lines[-1] = lines[-1][:-1]
@@ -207,19 +207,19 @@ def build_sheet(cdir: Path, labels: list[str] | None, title: str = "") -> Image.
     H = top + LABEL_H + len(names) * 2 * (ROW_H + PAD) + PAD
     sheet = Image.new("RGB", (W, H), BG)
     draw = ImageDraw.Draw(sheet)
-    f_lab, f_small = _font(13), _font(11)
+    f_lab, f_small = _font(22), _font(19)   # big enough to read when the sheet is shown at half size
     if title:
-        draw.text((6, 4), title, fill=FG, font=_font(15))
+        draw.text((6, 6), title, fill=FG, font=_font(26))
     x = NAME_W
     for c in cols:
         lab = labels[c] if labels and c < len(labels) else f"step {c}"
-        for k, line in enumerate(_wrap(lab, widths[c], f_lab, draw)):
-            draw.text((x + 2, top + 3 + k * 16), line, fill=FG, font=f_lab)
+        for k, line in enumerate(_wrap(lab, widths[c], f_lab, draw, 3)):
+            draw.text((x + 2, top + 4 + k * 27), line, fill=FG, font=f_lab)
         x += widths[c] + PAD
     for r, n in enumerate(names):
         for part in (0, 1):
             y = top + LABEL_H + (2 * r + part) * (ROW_H + PAD)
-            draw.text((6, y + 4), n[:16] if part == 0 else "middle, enlarged", fill=DIM, font=f_small)
+            draw.multiline_text((6, y + 4), n[:13] if part == 0 else "middle,\nenlarged", fill=DIM, font=f_small, spacing=4)
             x = NAME_W
             for c in cols:
                 p = files[n].get(c)
@@ -232,7 +232,7 @@ def build_sheet(cdir: Path, labels: list[str] | None, title: str = "") -> Image.
                         w = round(im.width * ROW_H / im.height)
                         sheet.paste(im.resize((w, ROW_H), Image.NEAREST), (x, y))
                     if part == 0:
-                        draw.text((x + 3, y + ROW_H - 15), size_txt, fill=FG, font=f_small,
+                        draw.text((x + 4, y + ROW_H - 24), size_txt, fill=FG, font=f_small,
                                   stroke_width=2, stroke_fill=(0, 0, 0))
                 x += widths[c] + PAD
     return sheet
