@@ -66,9 +66,44 @@ class _Unshuffled(torch.nn.Module):
         return y[..., :h * self.scale, :w * self.scale]
 
 
+class _StaticDySample(torch.nn.Module):
+    """spandrel's DySample (the learned upsampler in RealPLKSR _dysample
+    models) with the frame size as plain numbers, for the converter; the
+    same sums otherwise."""
+
+    def __init__(self, d: torch.nn.Module):
+        super().__init__()
+        self.scale, self.groups, self.end_convolution = d.scale, d.groups, d.end_convolution
+        self.offset, self.scope = d.offset, d.scope
+        if d.end_convolution:
+            self.end_conv = d.end_conv
+        self.register_buffer("init_pos", d.init_pos)
+
+    def forward(self, x):
+        F = torch.nn.functional
+        offset = self.offset(x) * self.scope(x).sigmoid() * 0.5 + self.init_pos
+        B, _, H, W = (int(v) for v in offset.shape)
+        s = self.scale
+        offset = offset.view(B, 2, -1, H, W)
+        ch = torch.arange(H, dtype=x.dtype) + 0.5
+        cw = torch.arange(W, dtype=x.dtype) + 0.5
+        coords = torch.stack(torch.meshgrid([cw, ch], indexing="ij")).transpose(1, 2).unsqueeze(1).unsqueeze(0)
+        norm = torch.tensor([float(W), float(H)], dtype=x.dtype).view(1, 2, 1, 1, 1)
+        coords = 2 * (coords + offset) / norm - 1
+        coords = (F.pixel_shuffle(coords.reshape(B, -1, H, W), s).view(B, 2, -1, s * H, s * W)
+                  .permute(0, 2, 3, 4, 1).contiguous().flatten(0, 1))
+        out = F.grid_sample(x.reshape(B * self.groups, -1, H, W), coords, mode="bilinear",
+                            align_corners=False, padding_mode="border").view(B, -1, s * H, s * W)
+        return self.end_conv(out) if self.end_convolution else out
+
+
 def _traceable(module: torch.nn.Module) -> torch.nn.Module:
     if getattr(module, "shuffle_factor", None) and isinstance(getattr(module, "model", None), torch.nn.Module):
         return _Unshuffled(module)
+    for name, sub in list(module.named_modules()):
+        if type(sub).__name__ == "DySample" and name:
+            parent = module.get_submodule(name.rsplit(".", 1)[0]) if "." in name else module
+            setattr(parent, name.rsplit(".", 1)[-1], _StaticDySample(sub))
     return module
 
 

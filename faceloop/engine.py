@@ -303,7 +303,7 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
     elif op == "model":
         if ctx.models is None:
             raise RecipeError("model step used but no models are available")
-        model = ctx.models.get(step["model"], x.device, ctx.precision)
+        model = ctx.models.get(step["model"], x.device, ctx.precision, **({"dn": step["dn"]} if "dn" in step else {}))
         x = model(x).clamp_(0, 1)   # in place: finish frames can be huge
         t = _target(step, src, cur, loop)
         if t is not None:

@@ -385,6 +385,38 @@ function defaultForKind(kind) {
   return defaultStep("resize");
 }
 const EDI_SCALES = {scale3x: [3, 9], hqx: [2, 3, 4], scalefx: [3, 9]};
+// AI image upscalers: one entry per network; its trained versions (scale, denoise strength) are settings
+const NET_GROUPS = [
+  ["faithful (trained on photos and video)", [["w2x-photo", "waifu2x photo"], ["realesrnet", "RealESRNet (smooth)"], ["span-pix", "SPAN (accurate, fast)"], ["irn", "IRN · matched shrink & enlarge"],
+    ["vsr", "BasicVSR · video ×4"], ["nnedi3", "NNEDI3 · small net from deinterlacing"]]],
+  ["sharpening, invents detail (trained on photos)", [["realesrgan", "Real-ESRGAN"], ["general", "Real-ESRGAN general (compact)"],
+    ["span-repair", "SPAN repair (resize & JPEG damage, fast)"], ["realplksr", "RealPLKSR photo"]]],
+  ["drawn look (trained on anime)", [["w2x-cunet", "waifu2x CUnet"], ["w2x-anime", "waifu2x anime"], ["rcugan", "Real-CUGAN"],
+    ["realesrgan-anime", "Real-ESRGAN anime"], ["animevideo", "Real-ESRGAN anime video (compact)"], ["realplksr-artfaces", "RealPLKSR painted faces"]]]];
+const NET_DEFAULT = {"w2x-photo": "w2x-photo", realesrnet: "realesrnet-x4", realesrgan: "realesrgan-x4plus", general: "realesr-general-x4v3",
+  "w2x-cunet": "w2x-cunet", "w2x-anime": "w2x-anime", rcugan: "rcugan-x2", "realesrgan-anime": "realesrgan-x4plus-anime", animevideo: "realesr-animevideov3",
+  "span-pix": "span-pix-x4", "span-repair": "span-multijpg-x4", realplksr: "realplksr-webphoto-x4", "realplksr-artfaces": "realplksr-artfaces-x4"};
+const STRENGTH_LABEL = {none: "no denoise", "0": "denoise 0", "1": "denoise 1", "2": "denoise 2", "3": "denoise 3",
+  cons: "conservative", dn1: "denoise 1×", dn2: "denoise 2×", dn3: "denoise 3×"};
+const VERSION_LABEL = {se: "standard", pro: "pro (v3)", nose: "nose", webphoto: "web photos (noise, lens blur, JPEG/WebP)",
+  nomos2: "Nomos2 (JPEG, keeps depth of field)"};
+function netOf(id) {   // model id -> {net, scale, strength, version}
+  let m;
+  if ((m = id.match(/^w2x-cunet-denoise-n(\d)$/))) return {net: "w2x-cunet", scale: 1, strength: m[1]};
+  if ((m = id.match(/^w2x-(photo|anime|cunet)(?:-n(\d))?$/))) return {net: "w2x-" + m[1], scale: 2, strength: m[2] ?? "none"};
+  if ((m = id.match(/^rcugan-(?:(pro|nose)-)?x(\d)(?:-(cons|dn\d))?$/))) return {net: "rcugan", version: m[1] || "se", scale: +m[2], strength: m[3] || "none"};
+  if ((m = id.match(/^realesrgan-x(\d)plus$/))) return {net: "realesrgan", scale: +m[1]};
+  if (id === "realesrnet-x4") return {net: "realesrnet", scale: 4};
+  if (id === "realesrgan-x4plus-anime") return {net: "realesrgan-anime", scale: 4};
+  if (id === "realesr-animevideov3") return {net: "animevideo", scale: 4};
+  if (id === "realesr-general-x4v3" || id === "realesr-general-wdn-x4v3") return {net: "general", scale: 4};
+  if (id === "span-pix-x4") return {net: "span-pix", scale: 4};
+  if ((m = id.match(/^span-multijpg-x(\d)$/))) return {net: "span-repair", scale: +m[1]};
+  if (id === "realplksr-artfaces-x4") return {net: "realplksr-artfaces", scale: 4};
+  if ((m = id.match(/^realplksr-(webphoto|nomos2)-x(\d)$/))) return {net: "realplksr", version: m[1], scale: +m[2]};
+  return {net: id, scale: 0};
+}
+function netModels(net) { return MODELS.filter(m => netOf(m.id).net === net); }
 const EDI_CENTRABLE = ["dcci", "nedi", "icbi", "eedi2", "nnedi3", "2xsai", "super2xsai", "supereagle"];
 // what each thing does: shown under each step and setting (header "Hints" hides them)
 const HINT = {
@@ -441,6 +473,22 @@ const HINT = {
   },
   chroma: {"420": "4:2:0: half the colour resolution both ways (DVD, most video).", "422": "4:2:2: half the colour across (broadcast video).",
     "411": "4:1:1: a quarter across (DV): colour smears sideways.", "410": "4:1:0: a quarter across and half down (YUV9): very smeary colour."},
+  net: {"w2x-photo": "waifu2x trained on photos, accuracy (no invented detail): clean, a little soft. Denoise levels remove more JPEG-style noise.",
+    realesrnet: "Real-ESRGAN's network before its GAN training: trained for accuracy, so smooth and soft rather than sharp.",
+    irn: "A learned shrink and its matching enlarge: the shrink hides detail the enlarge brings back. Mixed with other steps it invents texture. SAIN (2023) is IRN's successor, trained so its small image survives JPEG or WebP: pair it with the compression step.",
+    vsr: "BasicVSR, a video upscaler ×4: can borrow detail from neighbouring frames (memory). Three trainings: REDS and Vimeo bicubic, Vimeo blurred.",
+    nnedi3: "A small neural net from video deinterlacing, used for doubling: clean, smooth diagonals.",
+    realesrgan: "Real-ESRGAN, the full network for real photos (×4, or ×2): repairs blur, noise and JPEG damage and invents crisp detail and skin-like texture.",
+    general: "Real-ESRGAN's small general network (×4): like Real-ESRGAN, lighter and faster. Denoise strength 0 keeps the noise, 1 cleans it; in between blends the two trained versions.",
+    "w2x-cunet": "waifu2x's best network, trained on anime art: clean lines and flat areas. ×1 is denoise only.",
+    "w2x-anime": "waifu2x's simpler anime network: flatter, more posterised than CUnet.",
+    rcugan: "Real-CUGAN, trained on a million anime frames: strong cel-like flattening and crisp lines. Versions: standard, pro (newer, more detail), nose. Conservative keeps closest to the input; denoise levels flatten more.",
+    "realesrgan-anime": "Real-ESRGAN trained on anime images (×4): bold outlines, flattened shading.",
+    animevideo: "Real-ESRGAN's tiny anime-video network (×4): fast, soft cel shading.",
+    "span-pix": "SPAN (2024, won the NTIRE efficient super-resolution challenge for speed and quality), this version trained for accuracy on photos shrunk with mixed filters (bilinear, Mitchell, Lanczos, Gaussian, box): faithful, soft, very fast.",
+    "span-repair": "SPAN trained to undo resizing damage (down-up, bicubic, bilinear, box, nearest, Lanczos) and JPEG down to quality 40: sharpens what loops and the compression step do. Very fast.",
+    realplksr: "RealPLKSR (2024), community-trained for real photos: big receptive field, crisp edges, photographic texture. Web photos: trained on noise, lens blur and JPEG/WebP. Nomos2: JPEG, keeps soft backgrounds soft.",
+    "realplksr-artfaces": "RealPLKSR trained on painted portraits (the MetFaces museum collection): faces come out painterly, brush-like."},
   compress: {jpeg: "JPEG: 8×8 blocks, ringing around edges, colour bleeding at 4:2:0. Low quality = big flat blocks.",
     gif: "GIF: every frame squeezed into its own palette; with dither the missing colours become dot patterns, without it they band. Palettes change frame to frame, so colours flicker.",
     rgb16: "16-bit colour as on 90s Macs and PCs: 32 (or 64 for green) levels per channel; smooth gradients band.",
@@ -474,7 +522,7 @@ function stepHint(s) {
   else if (s.op === "chroma") sub = HINT.chroma[s.mode || "420"];
   else if (s.op === "compress") sub = HINT.compress[s.format];
   else if (s.op === "video") sub = HINT.video[s.mode || "fields"];
-  else if (s.op === "model") { const m = MODELS.find(x => x.id === s.model); sub = m && m.description; }
+  else if (s.op === "model") { const m = MODELS.find(x => x.id === s.model); sub = (HINT.net[netOf(s.model).net] || "") + (m ? ` <span style="opacity:.7">· ${esc(m.id)}: ${esc(m.description || "")}</span>` : ""); }
   if (sub && (["resize", "chroma", "video", "xbr", "compress"].includes(s.op) || s.method === "nnedi3")) return sub;   // the method says it all
   return sub ? `${sub} <span style="opacity:.7">· ${h}</span>` : h;
 }
@@ -557,20 +605,10 @@ function stepHTML(s, i, n) {
     opSel += `<select data-k="edge">${EDI_GROUPS.map(([g, ms]) => `<optgroup label="${g}">` +
       ms.map(([v, t]) => opt(v, t, cur === v, `title="${esc(HINT.edi[v] || "")}"`)).join("") + "</optgroup>").join("")}</select>`;
   } else if (kind === "ai") {
-    const cur = s.op === "model" ? "model:" + s.model : (s.op === "edi" ? "nnedi3" : s.op);
-    const fam = {};
-    MODELS.filter(m => !["irn", "vsr"].includes(m.family)).forEach(m => (fam[m.family] = fam[m.family] || []).push(m));
-    let h = "";
-    for (const [f, list] of Object.entries(fam)) {
-      h += `<optgroup label="image upscaler: ${esc(f)}">` + list.map(m => {
-        const tag = m.label === "accuracy" ? "accuracy" : (m.label === "GAN" ? "GAN" : "unlabelled");
-        return opt("model:" + m.id, `${m.id} · x${m.scale ?? "?"} · ${tag}${m.downloaded ? "" : " (not downloaded)"}`,
-                   cur === "model:" + m.id, m.downloaded ? "" : "disabled");
-      }).join("") + "</optgroup>";
-    }
-    h += `<optgroup label="other AI">` + opt("irn", "IRN · matched shrink & enlarge pair", cur === "irn") +
-         opt("vsr", "BasicVSR · video upscaler x4", cur === "vsr") +
-         opt("nnedi3", "NNEDI3 · small neural net from deinterlacing, x2/x4/x8", cur === "nnedi3") + "</optgroup>";
+    const cur = s.op === "model" ? netOf(s.model).net : (s.op === "edi" ? "nnedi3" : s.op);
+    const have = net => ["irn", "vsr", "nnedi3"].includes(net) || netModels(net).some(m => m.downloaded);
+    const h = NET_GROUPS.map(([g, nets]) => `<optgroup label="${g}">` + nets.map(([v, t]) =>
+      opt(v, t + (have(v) ? "" : " (not downloaded)"), cur === v, `title="${esc(HINT.net[v] || "")}" ${have(v) || cur === v ? "" : "disabled"}`)).join("") + "</optgroup>").join("");
     opSel += `<select class="model" data-k="ai">${h}</select>`;
   } else if (kind === "fx") {
     const cur = s.op === "chroma" ? "chroma" : s.op === "rotate" ? "rotate" : s.op === "compress" ? "compress" : s.op === "mirror" ? "mirror" : s.mode;
@@ -606,13 +644,29 @@ function stepHTML(s, i, n) {
       (NO_FP(s.method) ? "" : `
       <label class="muted"><input type="checkbox" data-k="fixed_point" ${s.fixed_point ? "checked" : ""}> fixed-point</label>`);
   } else if (s.op === "model") {
-    f = "";
+    const me = netOf(s.model), all = netModels(me.net);
+    const sel = (k, vals, label) => vals.length < 2 ? "" : `<select data-k="${k}">${vals.map(v => opt(String(v), label(v), String(me[k.slice(1)]) === String(v))).join("")}</select>`;
+    const uniq = a => [...new Set(a)];
+    const fits = (m, keys) => keys.every(k => String(netOf(m.id)[k]) === String(me[k]));
+    f = sel("nversion", uniq(all.map(m => netOf(m.id).version).filter(Boolean)).map(v => v), v => VERSION_LABEL[v] || v).replace('data-k="nversion"', 'data-k="nversion" title="Real-CUGAN trainings"');
+    f += sel("nscale", uniq(all.filter(m => fits(m, me.version ? ["version"] : [])).map(m => netOf(m.id).scale)).sort((a, b) => a - b), v => v === 1 ? "×1 (denoise only)" : "×" + v);
+    const strengths = uniq(all.filter(m => fits(m, me.version ? ["version", "scale"] : ["scale"])).map(m => netOf(m.id).strength).filter(v => v !== undefined));
+    f += sel("nstrength", strengths.sort((a, b) => (a === "none" ? -1 : b === "none" ? 1 : a < b ? -1 : 1)), v => STRENGTH_LABEL[v] || v);
+    if (me.net === "general") {
+      const dn = s.model === "realesr-general-wdn-x4v3" ? 0 : (s.dn ?? 1);
+      f += `<label class="muted" title="0 = keep the noise (weak-denoise version), 1 = strong denoise; between: the two blended, as the official tool does">denoise
+        <input data-k="dn" type="number" min="0" max="1" step="0.1" style="width:56px" value="${dn}"></label>`;
+    }
+    const m = MODELS.find(x => x.id === s.model);
+    if (m && !m.downloaded) f += ` <span class="err">not downloaded</span>`;
   } else if (s.op === "irn") {
     const v = s.variant || "standard";
-    const id = v === "plus" ? `irnplus-x${s.scale}` : (v === "finetune" ? `irn-x${s.scale}-finetune` : `irn-x${s.scale}`);
+    const id = v === "plus" ? `irnplus-x${s.scale}` : v === "finetune" ? `irn-x${s.scale}-finetune`
+      : v === "sain" ? `sain-x${s.scale}-jpeg` : v === "sain-webp" ? `sain-x${s.scale}-webp` : `irn-x${s.scale}`;
     const have = MODELS.find(m => m.id === id);
-    const scales = {standard: [2, 4, 8], plus: [4], finetune: [2]}[v];
-    f = `<select data-k="variant">${[["standard", "IRN"], ["plus", "IRN+ (GAN)"], ["finetune", "IRN finetune (JPEG-robust)"]]
+    const scales = {standard: [2, 4, 8], plus: [4], finetune: [2], sain: [2, 4], "sain-webp": [2]}[v];
+    f = `<select data-k="variant">${[["standard", "IRN"], ["plus", "IRN+ (GAN)"], ["finetune", "IRN finetune (JPEG-robust)"],
+          ["sain", "SAIN (2023, survives JPEG)"], ["sain-webp", "SAIN WebP (survives WebP)"]]
           .map(([val, t]) => `<option value="${val}" ${v === val ? "selected" : ""}>${t}</option>`).join("")}</select>
       <select data-k="direction"><option value="down" ${s.direction === "down" ? "selected" : ""}>shrink</option>
         <option value="up" ${s.direction === "up" ? "selected" : ""}>enlarge</option></select>
@@ -684,9 +738,10 @@ function stepHTML(s, i, n) {
 function renderSteps(el, list, empty = "no steps") {
   el.innerHTML = list.map((s, i) => stepHTML(s, i, list.length)).join("") || `<div class="muted">${empty}</div>`;
   el.querySelectorAll(".step").forEach(row => {
-    const i = +row.dataset.i;
+    const i = +row.dataset.i, drawn = list[i];
     row.querySelectorAll("[data-k]").forEach(inp => inp.addEventListener("change", () => {
       const k = inp.dataset.k, s = list[i];
+      if (s !== drawn) return;   // a late change (e.g. a number box losing focus) from a row already redrawn for another step
       if (k === "kind") { list[i] = forList(list, defaultForKind(inp.value), i); render(); return; }
       if (k === "edge") {
         const v = inp.value;
@@ -699,7 +754,10 @@ function renderSteps(el, list, empty = "no steps") {
       }
       if (k === "ai") {
         const v = inp.value;
-        if (v.startsWith("model:")) { if (s.op === "model") s.model = v.slice(6); else list[i] = {op: "model", model: v.slice(6)}; }
+        if (NET_DEFAULT[v]) {
+          const pick = MODELS.find(m => m.id === NET_DEFAULT[v] && m.downloaded) || netModels(v).find(m => m.downloaded) || {id: NET_DEFAULT[v]};
+          list[i] = {op: "model", model: pick.id, ...(s.op === "model" && s.width !== undefined ? {width: s.width} : {})};
+        }
         else if (v === "nnedi3") list[i] = {op: "edi", method: "nnedi3", scale: 2};
         else list[i] = defaultStep(v);
         render(); return;
@@ -734,7 +792,7 @@ function renderSteps(el, list, empty = "no steps") {
       else if (k === "order" && s.op === "vsr") { if (inp.value === "normal") delete s.order; else s.order = inp.value; }
       else if (k === "variant") {
         if (inp.value === "standard") delete s.variant; else s.variant = inp.value;
-        const sc = {standard: [2, 4, 8], plus: [4], finetune: [2]}[inp.value];
+        const sc = {standard: [2, 4, 8], plus: [4], finetune: [2], sain: [2, 4], "sain-webp": [2]}[inp.value];
         if (!sc.includes(s.scale)) s.scale = sc[0];
         render(); return;
       }
@@ -745,6 +803,18 @@ function renderSteps(el, list, empty = "no steps") {
       else if (k === "center") { if (inp.checked) delete s.center; else s.center = false; }
       else if (k === "quality") { if (inp.value === "fast") delete s.quality; else s.quality = "best"; }
       else if (k === "angle") s.angle = +inp.value;
+      else if (["nversion", "nscale", "nstrength"].includes(k)) {   // another trained version of the same network
+        const me = netOf(s.model), key = k.slice(1), want = {...me, [key]: key === "scale" ? +inp.value : inp.value};
+        const all = netModels(me.net), score = m => { const o = netOf(m.id); return ["version", "scale", "strength"].reduce((n, q) => n + (String(o[q]) === String(want[q]) ? (q === key ? 100 : 1) : 0), 0) + (m.downloaded ? 0.5 : 0); };
+        s.model = all.slice().sort((a, b) => score(b) - score(a))[0].id;
+        render(); return;
+      }
+      else if (k === "dn") {
+        const v = Math.max(0, Math.min(1, Math.round((parseFloat(inp.value) || 0) * 100) / 100));
+        s.model = "realesr-general-x4v3";
+        if (v >= 1) delete s.dn; else s.dn = v;
+        inp.value = v;
+      }
       else if (k === "format" && s.op === "compress") {
         const v = inp.value;
         list[i] = v === "jpeg" ? defaultStep("compress") : v === "gif" ? {op: "compress", format: "gif", colours: 256}
@@ -1452,9 +1522,17 @@ async function loadModels() {
   const f = $("#mFilter").value.trim().toLowerCase(), have = $("#mHave").checked;
   const list = MODELS.filter(x => (!have || x.downloaded) && (!f || (x.id + " " + x.family + " " + x.description).toLowerCase().includes(f)));
   $("#mTotal").textContent = `${MODELS.filter(x => x.downloaded).length} of ${MODELS.length} downloaded · ${fmtBytes(MODELS.reduce((a, x) => a + x.bytes, 0))} on disk`;
-  let fam = "", rows = "";
+  // grouped like the AI menu: by look, then network
+  const netKey = x => x.family === "irn" ? "irn" : x.family === "vsr" ? "vsr" : netOf(x.id).net;
+  const order = [];
+  NET_GROUPS.forEach(([g, nets], gi) => nets.forEach(([k, t], ni) => order.push({k, t, g, at: gi * 100 + ni})));
+  const where = x => order.find(o => o.k === netKey(x)) || {k: netKey(x), t: netKey(x), g: "other", at: 9999};
+  list.sort((a, b) => where(a).at - where(b).at);
+  let grp = "", net = "", rows = "";
   for (const x of list) {
-    if (x.family !== fam) { fam = x.family; rows += `<tr><td colspan="5" style="color:var(--accent);font-size:12px;padding-top:14px">${esc(fam)}</td></tr>`; }
+    const w = where(x);
+    if (w.g !== grp) { grp = w.g; rows += `<tr><td colspan="5" style="color:var(--accent);font-size:13px;padding-top:18px">${esc(grp)}</td></tr>`; }
+    if (w.k !== net) { net = w.k; rows += `<tr><td colspan="5" style="font-size:12px;padding-top:8px"><b>${esc(w.t)}</b></td></tr>`; }
     const d = x.download;
     let act;
     if (d && d.status === "running") act = `<div class="bar"><i style="width:${d.total ? (d.got / d.total * 100).toFixed(0) : 2}%"></i></div><span class="muted">${fmtBytes(d.got)}${d.total ? " of " + fmtBytes(d.total) : ""}</span>`;

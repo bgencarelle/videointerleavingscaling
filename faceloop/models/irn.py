@@ -153,6 +153,84 @@ class InvRescaleNet(nn.Module):
         return out
 
 
+class EnhancedInvBlock(nn.Module):
+    """SAIN's block (Yang et al., AAAI 2023, github.com/yang-jin-hai/SAIN,
+    commit e361d7a, codes/models/modules/inv_arch.py; Apache License 2.0):
+    an invertible block that also gives a small image, LR = x1 + E(x2)."""
+
+    def __init__(self, channel_num, channel_split_num, clamp=1.0):
+        super().__init__()
+        self.split_len1 = channel_split_num
+        self.split_len2 = channel_num - channel_split_num
+        self.clamp = clamp
+        self.E = DenseBlock(self.split_len2, self.split_len1)
+        self.F = DenseBlock(self.split_len2, self.split_len1)
+        self.G = DenseBlock(self.split_len1, self.split_len2)
+        self.H = DenseBlock(self.split_len1, self.split_len2)
+        self.mul_inverse = False   # see InvBlockExp
+
+    def lr(self, x):
+        x1, x2 = x.narrow(1, 0, self.split_len1), x.narrow(1, self.split_len1, self.split_len2)
+        return x1 + self.E(x2)
+
+    def forward(self, x, rev=False):
+        x1, x2 = x.narrow(1, 0, self.split_len1), x.narrow(1, self.split_len1, self.split_len2)
+        if not rev:
+            lr = x1 + self.E(x2)
+            y1 = lr - self.F(x2)
+            s = self.clamp * (torch.sigmoid(self.H(y1)) * 2 - 1)
+            y2 = x2.mul(torch.exp(s)) + self.G(y1)
+        else:
+            s = self.clamp * (torch.sigmoid(self.H(x1)) * 2 - 1)
+            y2 = (x2 - self.G(x1)) * torch.exp(-s) if self.mul_inverse else (x2 - self.G(x1)).div(torch.exp(s))
+            lr = x1 + self.F(y2)
+            y1 = lr - self.E(y2)
+        return torch.cat((y1, y2), 1)
+
+
+class SAINet(nn.Module):
+    """SAIN: like IRN, one invertible network both ways, trained so its small
+    image survives JPEG (or WebP). Down: Haar, then the enhanced blocks; the
+    small image is the last block's LR (the compression-simulating blocks
+    after it are for training). Up: the small image plus z back through the
+    compression blocks, the enhanced blocks and Haar. The authors sample z
+    from a learned mixture of Gaussians; its spreads came out ~0, so z is
+    the mixture's mean here (repeatable)."""
+
+    def __init__(self, scale: int, e_blocks: int, v_blocks: int, channel_in=3, channel_out=3, gmm_components=5):
+        super().__init__()
+        cur = channel_in
+        haar = []
+        for _ in range(int(math.log(scale, 2))):
+            haar.append(HaarDownsampling(cur))
+            cur *= 4
+        self.haar_operations = nn.ModuleList(haar)
+        self.down_operations = nn.ModuleList(EnhancedInvBlock(cur, channel_out) for _ in range(e_blocks))
+        self.comp_operations = nn.ModuleList(InvBlockExp(cur, channel_out) for _ in range(v_blocks))
+        self.gmm = nn.Module()
+        self.gmm.gmm_para = nn.Parameter(torch.zeros(3, gmm_components), requires_grad=False)
+
+    def z_mean(self) -> float:
+        pis, mus, _ = self.gmm.gmm_para.detach().float()
+        return float((pis.softmax(0) * mus).sum())
+
+    def forward(self, x, rev=False):
+        out = x
+        if not rev:
+            for op in self.haar_operations:
+                out = op(out)
+            for op in self.down_operations[:-1]:
+                out = op(out)
+            return self.down_operations[-1].lr(out)
+        for op in reversed(self.comp_operations):
+            out = op(out, True)
+        for op in reversed(self.down_operations):
+            out = op(out, True)
+        for op in reversed(self.haar_operations):
+            out = op(out, True)
+        return out
+
+
 class _Down(nn.Module):
     """Shrink at a fixed (already padded) size, for Core ML."""
 
@@ -167,13 +245,13 @@ class _Down(nn.Module):
 class _Up(nn.Module):
     """Enlarge at a fixed size with z = 0, for Core ML."""
 
-    def __init__(self, net, scale, h, w):
+    def __init__(self, net, scale, h, w, z: float = 0.0):
         super().__init__()
         self.net = net
         for m in net.modules():
-            if isinstance(m, InvBlockExp):
+            if hasattr(m, "mul_inverse"):
                 m.mul_inverse = True
-        self.register_buffer("z", torch.zeros(1, 3 * (scale * scale - 1), h, w))
+        self.register_buffer("z", torch.full((1, 3 * (scale * scale - 1), h, w), float(z)))
 
     def forward(self, x):
         return self.net(torch.cat((x, self.z), 1), rev=True)
@@ -197,7 +275,9 @@ SETUP = {"seconds": 0.0}  # total time spent choosing engines (converting, test 
 
 
 class IRN(nn.Module):
-    def __init__(self, path: Path, scale: int):
+    z = 0.0                         # the latent used when enlarging (IRN: 0, its mean)
+
+    def __init__(self, path: Path, scale: int, arch: str = "irn"):
         super().__init__()
         if scale not in (2, 4, 8):
             raise ValueError("IRN scale must be 2, 4 or 8")
@@ -206,13 +286,16 @@ class IRN(nn.Module):
         self.notes: list[str] = []      # what was chosen, for the pass log
         self.precision = "fp32"         # requested: "fp16" allows the Neural Engine
         self.scale = scale
-        self.net = InvRescaleNet(scale)
+        # SAIN's test configs: x2 e_blocks 5, v_blocks 3; x4 10 and 6
+        self.net = InvRescaleNet(scale) if arch == "irn" else SAINet(scale, *({2: (5, 3), 4: (10, 6)}[scale]))
         sd = torch.load(str(path), map_location="cpu", weights_only=True)
         if isinstance(sd, dict) and "state_dict" in sd:
             sd = sd["state_dict"]
         sd = {k[7:] if k.startswith("module.") else k: v for k, v in sd.items()}
         self.net.load_state_dict(sd, strict=True)
         self.net.eval().requires_grad_(False)
+        if arch == "sain":
+            self.z = self.net.z_mean()
 
     # ------------------------------------------------------------ running
     # IRN holds ~140 channels per pixel inside its blocks, so a whole batch
@@ -237,7 +320,7 @@ class IRN(nn.Module):
     def _up_raw(self, x, net=None):
         s = self.scale
         n, c, h, w = x.shape
-        z = torch.zeros(n, c * (s * s - 1), h, w, device=x.device, dtype=x.dtype)
+        z = torch.full((n, c * (s * s - 1), h, w), self.z, device=x.device, dtype=x.dtype)
         return (net or self.net)(torch.cat((x, z), 1), rev=True)
 
     def _tiled(self, fn, x, down: bool):
@@ -356,7 +439,7 @@ class IRN(nn.Module):
             ph, pw = h + (-h) % s, w + (-w) % s
             module, shape = _Down(copy.deepcopy(self.net)), (1, 3, ph, pw)
         else:
-            module, shape = _Up(copy.deepcopy(self.net), s, h, w), (1, 3, h, w)
+            module, shape = _Up(copy.deepcopy(self.net), s, h, w, self.z), (1, 3, h, w)
         mix = ("-keep32-" + hashlib.sha256(",".join(sorted(keep_fp32)).encode()).hexdigest()[:6]) if keep_fp32 else ""
         name = f"{self.path.stem}-{tag}-{d}-{shape[3]}x{shape[2]}-{precision}{mix}-v{FORMAT_VERSION}.mlpackage"
         pkg = convert(module, shape, self.path.parent / "coreml" / name, precision, keep_fp32)
@@ -434,7 +517,8 @@ class IRN(nn.Module):
         t_setup = time.time()
         key = self._choice_key(d, h, w)
         try:
-            again = self._reuse(d, x, best, cands, self._load_choices().get(key))
+            from . import engines
+            again = None if engines.RETEST else self._reuse(d, x, best, cands, self._load_choices().get(key))
             if again is not None:
                 return again
             eng = self._choose_from(d, x, best, cands)

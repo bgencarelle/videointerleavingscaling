@@ -309,20 +309,34 @@ class ModelManager:
             os.replace(tmp, dest)
 
     # ---------------------------------------------------------- loading
-    def get(self, mid: str, device: torch.device, precision: str = "fp32") -> ModelRunner:
+    def get(self, mid: str, device: torch.device, precision: str = "fp32", dn: float | None = None) -> ModelRunner:
         """precision "fp16" runs the model in half precision: float16 where the
-        model supports it, else bfloat16, else full precision (see runner.dtype)."""
-        key = (mid, str(device), precision)
+        model supports it, else bfloat16, else full precision (see runner.dtype).
+        dn: denoise strength for a model in recipe.BLENDS (1 = the model, 0 =
+        its weak-denoise twin, between: the weights blended, as the official
+        Real-ESRGAN tool does)."""
+        from ..recipe import BLENDS
+        if dn is not None and mid in BLENDS and dn <= 0:
+            mid, dn = BLENDS[mid], None
+        if dn is not None and (mid not in BLENDS or dn >= 1):
+            dn = None
+        key = (mid, str(device), precision, dn)
         with self._lock:
             if key in self._loaded:
                 self._loaded.move_to_end(key)
                 return self._loaded[key]
             runner = self._load(mid, device)
+            tag = mid
+            if dn is not None:
+                twin = self._load(BLENDS[mid], device).module.state_dict()
+                sd = runner.module.state_dict()
+                runner.module.load_state_dict({k: v * dn + twin[k] * (1 - dn) for k, v in sd.items()})
+                tag = f"{mid}-dn{dn:g}"
             if precision == "fp16":
                 from .engines import attach
                 info = self.catalog[mid]
                 if info.files and info.family not in ("irn", "vsr"):
-                    attach(runner, mid, self.weights_dir / info.files[0]["path"], self.weights_dir / "coreml")
+                    attach(runner, tag, self.weights_dir / info.files[0]["path"], self.weights_dir / "coreml")
                 self._make_half(runner)
             self._loaded[key] = runner
             while len(self._loaded) > self._keep:
@@ -436,7 +450,7 @@ class ModelManager:
                     raise FileNotFoundError(f"{mid} weights missing: put {fn} in "
                                             f"{self.weights_dir / 'irn'} (from the authors' Google Drive)")
                 from .irn import IRN
-                net = IRN(self.weights_dir / "irn" / fn, info.scale).to(device)
+                net = IRN(self.weights_dir / "irn" / fn, info.scale, info.args.get("arch", "irn")).to(device)
                 if precision == "fp16":
                     net.make_half(device)
                 self._loaded[key] = net
