@@ -1638,12 +1638,7 @@ def _update_catalog(out_root: Path, source_label: str, folder: Path, recipe: Rec
         with open(path, newline="", encoding="utf-8") as f:
             rows = [r for r in csv.DictReader(f)
                     if not (r.get("code") == recipe.code() and r.get("source") == source_label)]
-    fin = ", ".join(_describe_step(s) for s in recipe.finish)
-    fin = (fin or "area") if recipe.land_on_source else (fin + ", no landing" if fin else "none")
-    cyc = ("lead-in: " + ", ".join(_describe_step(s) for s in recipe.lead_in) + " | "
-           + " | ".join(f"{k}: " + ", ".join(_describe_step(s) for s in recipe.cycles[k])
-                        for k in dict.fromkeys(recipe.pattern))
-           + f" | finish: {fin}")
+    cyc = describe_recipe(recipe)
     rows.append({
         "code": recipe.code(), "source": source_label, "folder": str(folder.relative_to(out_root)),
         "slug": recipe.slug(gan), "name": recipe.name, "pattern": ",".join(recipe.pattern),
@@ -1659,6 +1654,16 @@ def _update_catalog(out_root: Path, source_label: str, folder: Path, recipe: Rec
         wr.writeheader()
         wr.writerows(rows)
     os.replace(tmp, path)
+
+
+def describe_recipe(recipe: Recipe) -> str:
+    """One line for the catalog and the results cards: lead-in | each cycle | finish."""
+    fin = ", ".join(_describe_step(s) for s in recipe.finish)
+    fin = (fin or "area") if recipe.land_on_source else (fin + ", no landing" if fin else "none")
+    return ("lead-in: " + ", ".join(_describe_step(s) for s in recipe.lead_in) + " | "
+            + " | ".join(f"{k}: " + ", ".join(_describe_step(s) for s in recipe.cycles[k])
+                         for k in dict.fromkeys(recipe.pattern))
+            + f" | finish: {fin}")
 
 
 def _describe_step(s: dict) -> str:

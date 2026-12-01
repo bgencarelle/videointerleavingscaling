@@ -34,6 +34,8 @@
   button.primary { background: var(--accent); color: #111; border-color: var(--accent); font-weight: 600; }
   button.small { padding: 2px 7px; font-size: 12px; }
   button:disabled { opacity: .45; cursor: default; }
+  button.danger { color: var(--bad); }
+  button.danger:hover { border-color: var(--bad); }
   .muted { color: var(--dim); font-size: 12px; }
   .err { color: var(--bad); font-size: 12px; }
   .steps { display: flex; flex-direction: column; gap: 6px; }
@@ -41,10 +43,13 @@
   .step .ctl { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; min-width: 0; }
   .step .n { color: var(--dim); width: 18px; font-size: 12px; text-align: right; }
   .step .size { font-family: var(--mono); font-size: 12px; color: var(--accent); text-align: right; max-width: 300px; }
-  .step .btns { display: flex; gap: 4px; flex: none; }
+  .step .btns { display: flex; gap: 4px; flex: none; min-width: 178px; justify-content: flex-end; }   /* same width on every row, so the sizes line up */
+  .step .ctl > * { max-width: 100%; }
   .step .size .e { color: var(--dim); }
   .step .hint { grid-column: 2 / -1; margin-top: -2px; }
-  .hint { color: var(--dim); font-size: 12px; line-height: 1.35; }
+  .hint { color: #b8b8b8; font-size: 13px; line-height: 1.5; max-width: 110ch; }
+  .hint b { color: var(--fg); font-weight: 600; }
+  .hint ul { margin: 2px 0 0; padding-left: 18px; } .hint li { margin: 1px 0; }
   body.nohints .hint { display: none; }
   #hintBtn.on { border-color: var(--accent); color: var(--fg); }
   .step.land { background: none; border-style: dashed; color: var(--dim); font-size: 12px; }
@@ -98,6 +103,20 @@
   .strip img { height: 72px; border-radius: 4px; background: #000; cursor: zoom-in; }
   .live { display: flex; gap: 10px; align-items: flex-start; margin-top: 6px; }
   .live img { height: 90px; border-radius: 4px; background: #000; cursor: zoom-in; }
+  tr.mgroup td { cursor: pointer; user-select: none; }
+  tr.mgroup td:hover { color: var(--fg); }
+  /* narrower windows: the side panel goes on top, steps put their size on a line of its own */
+  @media (max-width: 1100px) {
+    .build { grid-template-columns: minmax(0, 1fr); }
+    aside { position: static; order: -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 0 14px; }
+  }
+  @media (max-width: 900px) {
+    .step { grid-template-columns: 20px minmax(0, 1fr) auto; }
+    .step .btns { grid-column: 3; grid-row: 1; min-width: 0; }
+    .step .size { grid-column: 2 / -1; grid-row: 2; text-align: left; max-width: none; }
+    .step .hint { grid-row: 3; }
+    input.path { min-width: 0; }
+  }
 </style>
 </head>
 <body>
@@ -112,7 +131,7 @@
   </nav>
   <span class="dev" id="dev"></span>
   <span class="muted" id="updNote" style="font-size:12px;max-width:40ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></span>
-  <button class="small" id="hintBtn" title="show or hide the explanations under each step and setting">Hints</button>
+  <button class="small" id="hintBtn" title="show or hide the explanations under each step and setting">Hints: on</button>
   <button class="small" id="updBtn" title="get the latest code from GitHub on the Mac running faceloop, then restart it; a running pass stops at a resume point and continues afterwards">Update + restart</button>
 </header>
 
@@ -124,11 +143,11 @@
    <section>
     <h2>Folders</h2>
     <div class="row"><label class="f">Source</label>
-      <input class="path" id="src" placeholder="/Users/ben/git/BG_faceSource">
+      <input class="path" id="src" placeholder="the folder of source frames (type a path or Choose…)">
       <button id="pickSrc">Choose…</button></div>
     <div class="row"><span class="muted" id="srcInfo"></span></div>
     <div class="row"><label class="f">Output</label>
-      <input class="path" id="out" placeholder="/Users/ben/faceloop-runs">
+      <input class="path" id="out" placeholder="where passes are saved (type a path or Choose…)">
       <button id="pickOut">Choose…</button></div>
     <div class="row"><label class="f">Name</label><input id="name" placeholder="optional label (goes in the folder name)" style="flex:1"></div>
    </section>
@@ -146,32 +165,14 @@
     <div id="cycles"></div>
     <div class="row"><button class="small" id="addCycle">+ cycle</button></div>
     <div class="row"><label class="f">Pattern</label>
-      <input id="pattern" style="width:220px" placeholder="A, B">
+      <input id="pattern" style="width:220px">
       <span class="muted" id="patternView"></span></div>
     <div class="hint">The order the cycles run in, repeated: "A, B" runs A, B, A, B … ; "A, A, B" runs A twice for every B.</div>
     <div class="row">
       <label class="f">Cycles total</label><input class="num" id="iterations" type="number" min="1" value="200">
       <label class="f" style="min-width:auto">save every</label><input class="num" id="saveEvery" type="number" min="1" value="25">
       <span class="muted" id="savesView"></span></div>
-    <div class="hint">Cycles total: how many cycles run in all. Save every: a copy is saved (through the Finish) after that many cycles.</div>
-    <div class="row">
-      <label class="f">Rounding</label>
-      <select id="rounding"><option value="srgb">8-bit after each step, like saving a file (sRGB)</option>
-        <option value="linear">8-bit in linear light (harsh shadow banding)</option></select></div>
-    <div class="hint">After every step the frame is rounded to 8 bits, so the loss builds up the way it would saving and reopening a file each time.</div>
-    <div class="row">
-      <label class="f">AI models</label>
-      <select id="precision"><option value="fp16">fastest: half precision (GPU and Neural Engine, each model timed; bf16 or full where a model needs it)</option>
-        <option value="fp32">full precision (fp32: slower, GPU only)</option></select></div>
-    <div class="hint">How the AI steps calculate. The fastest setting is the default: half precision, and for each model and frame size whichever of the GPU and the Neural Engine is faster (timed the first time; the log says which). It usually can't be told apart from full precision.</div>
-    <div class="row">
-      <label class="f">Plain resizes</label>
-      <select id="light"><option value="encoded">on the stored values (colours stay steady)</option><option value="linear">in linear light (slowly brightens over many cycles)</option></select></div>
-    <div class="hint">Stored values blend the file's numbers directly, like most apps, and keep the colours steady however many cycles run. Linear light blends like real light (bright edges stay bright), but in a loop textured areas slowly get brighter.</div>
-    <div class="row">
-      <label class="f">AI colour</label>
-      <label><input type="checkbox" id="hold"> hold the colours steady in the cycles</label></div>
-    <div class="hint">Every kind of step shifts colour a little on each pass, and a loop piles that up: AI models (waifu2x darkens, IRN turns pink), old video codecs (Cinepak turns green, MPEG-1 darkens), and classic filters in combination (nearest shrink then bicubic grow lifts the darks; Super Eagle and hq2x darken). This keeps each cycle step's broad colour and brightness at what went in, and leaves its detail, edges, blocks, noise and texture as the step made them. The lead-in and finish run once, so they're left alone.</div>
+    <div class="hint"><b>Cycles total:</b> how many cycles run in all. <b>Save every:</b> a copy is saved (through the Finish) after that many cycles.</div>
    </section>
 
    <section>
@@ -187,6 +188,31 @@
       <select id="format"><option value="webp">WebP q95 + sharp_yuv</option><option value="png">PNG (lossless)</option></select></div>
     <div class="hint">WebP files are much smaller and look the same at q95; PNG keeps every value exactly.</div>
    </section>
+   <section>
+    <h2>Pass settings <small class="muted">for the whole pass</small></h2>
+    <div class="row">
+      <label class="f">Rounding</label>
+      <select id="rounding"><option value="srgb">8-bit after each step, like saving a file (sRGB)</option>
+        <option value="linear">8-bit in linear light (harsh shadow banding)</option></select></div>
+    <div class="hint">After every step the frame is rounded to 8 bits, so the loss builds up the way it would saving and reopening a file each time.</div>
+    <div class="row">
+      <label class="f">AI models</label>
+      <select id="precision"><option value="fp16">fastest: half precision (default)</option>
+        <option value="fp32">full precision (slower, GPU only)</option></select></div>
+    <div class="hint">How the AI steps calculate. <b>Fastest</b> uses half precision, and for each model and frame size whichever of the GPU and the Neural Engine is faster: it's timed the first time, and the log says which. A model that needs more precision gets bf16 or full precision by itself. It usually can't be told apart from <b>full precision</b> (fp32).</div>
+    <div class="row">
+      <label class="f">Plain resizes</label>
+      <select id="light"><option value="encoded">on the stored values (colours stay steady)</option><option value="linear">in linear light (slowly brightens over many cycles)</option></select></div>
+    <div class="hint"><b>Stored values</b> blend the file's numbers directly, like most apps, and keep the colours steady however many cycles run.
+      <b>Linear light</b> blends like real light (bright edges stay bright), but in a loop textured areas slowly get brighter.</div>
+    <div class="row">
+      <label class="f">Colour</label>
+      <label><input type="checkbox" id="hold"> hold the colours steady in the cycles</label></div>
+    <div class="hint">Every kind of step shifts colour a little on each pass, and a loop piles that up. With this on, each cycle step keeps the broad colour and brightness of what went in; its detail, edges, blocks, noise and texture stay as the step made them. The lead-in and finish run once, so they're left alone.
+      <ul><li>AI models: waifu2x darkens, IRN turns pink</li>
+        <li>old video codecs: Cinepak turns green, MPEG-1 darkens</li>
+        <li>classic filters in combination: nearest shrink then bicubic grow lifts the darks; Super Eagle and hq2x darken</li></ul></div>
+   </section>
   </div>
 
   <aside>
@@ -197,10 +223,12 @@
     <div class="fname" id="fname">–</div>
     <div id="errors" class="err" style="margin-top:8px"></div>
     <div class="row" style="margin-top:12px">
-      <button class="primary" id="estimate">Estimate & queue…</button>
+      <button class="primary" id="estimate">Estimate & queue…</button></div>
+    <div class="muted" id="whyNot"></div>
+    <div class="row" style="margin-top:8px">
+      <button class="small" id="undo" title="undo (⌘Z)">↶ undo</button><button class="small" id="redo" title="redo (⇧⌘Z)">↷ redo</button>
       <span style="flex:1"></span>
-      <button class="small" id="undo" title="undo (⌘Z)">↶</button><button class="small" id="redo" title="redo (⇧⌘Z)">↷</button>
-      <button class="small" id="jsonBtn" title="the recipe as text: copy, or paste one in">JSON</button></div>
+      <button class="small" id="jsonBtn" title="the recipe as text: copy, or paste one in">Recipe as JSON</button></div>
    </section>
    <section>
     <h2>Quick try <small class="muted">a few frames, right here; nothing queued</small></h2>
@@ -230,7 +258,7 @@
 <div class="tab" id="tab-queue">
   <section>
    <div class="row" style="margin:0">
-     <label class="f" style="min-width:auto">Leave for the Mac</label>
+     <label class="f" style="min-width:auto">Spare for other apps</label>
      <span id="reserveBtns"></span>
      <span class="muted" id="reserveNote"></span></div>
   </section>
@@ -244,7 +272,7 @@
 <!-- ============================================================ LOG -->
 <div class="tab" id="tab-models">
   <section>
-   <h2>Models <small class="muted">weights in <span id="mWeights" style="font-family:var(--mono)"></span></small></h2>
+   <h2>Models <small class="muted">click a group to fold it · weights in <span id="mWeights" style="font-family:var(--mono)"></span></small></h2>
    <div class="row"><input id="mFilter" placeholder="filter" style="width:220px"><label class="muted"><input type="checkbox" id="mHave"> only downloaded</label>
      <span id="mTotal" class="muted" style="margin-left:auto"></span></div>
    <table><thead><tr><th>Model</th><th>Scale</th><th>Kind</th><th>Size</th><th></th></tr></thead><tbody id="mBody"></tbody></table>
@@ -914,6 +942,7 @@ function render() {
   renderSteps($("#finish"), state.finish);
   $("#name").value = state.name;
   $("#pattern").value = state.pattern.join(", ");
+  $("#pattern").placeholder = Object.keys(state.cycles).join(", ");
   $("#iterations").value = state.iterations;
   $("#saveEvery").value = state.save_every;
   $("#rounding").value = state.rounding;
@@ -1023,7 +1052,11 @@ async function doPreview() {
   putSizes($("#finish"), sz && sz.finish, state.finish);
   $("#savedSize").textContent = sz && sz.saved ? `· saved at ${sz.saved[0]}×${sz.saved[1]}`
     + (sz.src && (sz.saved[0] !== sz.src[0] || sz.saved[1] !== sz.src[1]) ? ` (source is ${sz.src[0]}×${sz.src[1]})` : "") : "";
-  $("#estimate").disabled = !(p.ok && src && $("#out").value.trim());
+  const out = $("#out").value.trim();
+  $("#estimate").disabled = !(p.ok && src && out);
+  const why = [!src && "a source folder", !out && "an output folder"].filter(Boolean);
+  $("#whyNot").textContent = why.length ? `To queue, choose ${why.join(" and ")} (under Folders).`
+    : !p.ok ? "To queue, fix what's in red above." : "";
 }
 
 // ------------------------------------------------------------------ inputs
@@ -1053,8 +1086,8 @@ function bind() {
   };
   $("#src").onchange = () => loadSource();
   $("#out").onchange = () => changed();
-  $("#pickSrc").onclick = async () => { const r = await api("/api/pick_folder", {prompt: "Source frames"}).catch(e => alert(e.message)); if (r && r.path) { $("#src").value = r.path; loadSource(); } };
-  $("#pickOut").onclick = async () => { const r = await api("/api/pick_folder", {prompt: "Output folder"}).catch(e => alert(e.message)); if (r && r.path) { $("#out").value = r.path; changed(); } };
+  $("#pickSrc").onclick = async () => { const r = await api("/api/pick_folder", {prompt: "Source frames"}).catch(e => say(e.message)); if (r && r.path) { $("#src").value = r.path; loadSource(); } };
+  $("#pickOut").onclick = async () => { const r = await api("/api/pick_folder", {prompt: "Output folder"}).catch(e => say(e.message)); if (r && r.path) { $("#out").value = r.path; changed(); } };
   $("#estimate").onclick = estimateAndQueue;
   $("#presetSave").onclick = async () => {
     try { const r = await api("/api/presets/save", {name: $("#presetName").value, recipe: recipe()}); $("#presetMsg").textContent = `saved "${r.name}"`; loadPresets(r.name); }
@@ -1073,12 +1106,12 @@ function bind() {
   };
   $("#recentList").onfocus = loadRecent;
   $("#presetDel").onclick = async () => {
-    const n = $("#presetList").value; if (!n || !confirm(`Delete preset "${n}"?`)) return;
+    const n = $("#presetList").value; if (!n || !await ask(`Delete the preset "${n}"?`, "Delete", true)) return;
     await api("/api/presets/delete", {name: n}); loadPresets();
   };
   document.querySelectorAll("header nav button").forEach(b => b.onclick = () => showTab(b.dataset.tab));
   $("#resLoad").onclick = loadResults;
-  $("#resPick").onclick = async () => { const r = await api("/api/pick_folder", {prompt: "Output folder"}).catch(e => alert(e.message)); if (r && r.path) { $("#resOut").value = r.path; loadResults(); } };
+  $("#resPick").onclick = async () => { const r = await api("/api/pick_folder", {prompt: "Output folder"}).catch(e => say(e.message)); if (r && r.path) { $("#resOut").value = r.path; loadResults(); } };
   $("#resFilter").oninput = renderResults;
   $("#resSize").onchange = e => $("#cards").style.setProperty("--cardw", e.target.value);
 }
@@ -1148,14 +1181,27 @@ async function loadPresets(select) {
 }
 
 // ------------------------------------------------------------------ estimate + queue
-function dialog(title, html, okText) {
+function dialog(title, html, okText, cancelText = "Cancel", danger = false) {
   return new Promise(res => {
-    const d = $("#dlg"); $("#dlgTitle").textContent = title; $("#dlgBody").innerHTML = html;
+    const d = $("#dlg"); $("#dlgTitle").textContent = title; $("#dlgTitle").style.display = title ? "" : "none"; $("#dlgBody").innerHTML = html;
     $("#dlgOk").textContent = okText || "OK"; $("#dlgOk").style.display = okText === null ? "none" : "";
+    $("#dlgOk").className = danger ? "danger" : "primary";
+    $("#dlgCancel").textContent = cancelText || "Cancel"; $("#dlgCancel").style.display = cancelText === null ? "none" : "";
     $("#dlgOk").onclick = () => { d.close(); res(true); };
     $("#dlgCancel").onclick = () => { d.close(); res(false); };
+    d.oncancel = () => res(false);   // Escape
+    if (d.open) d.close();
     d.showModal();
   });
+}
+// the page's own versions of alert / confirm / prompt
+const say = (msg, title = "faceloop") => dialog(title, `<div style="white-space:pre-wrap;max-width:60ch">${esc(msg)}</div>`, "OK", null);
+const ask = (msg, okText = "OK", danger = false) => dialog("", `<div style="white-space:pre-wrap;max-width:60ch">${esc(msg)}</div>`, okText, "Cancel", danger);
+async function askText(msg, value = "", okText = "Save") {
+  const go = dialog("", `<div style="margin-bottom:8px">${esc(msg)}</div><input id="dlgIn" style="width:100%">`, okText);
+  const inp = $("#dlgIn"); inp.value = value; inp.focus(); inp.select();
+  inp.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); $("#dlgOk").click(); } };
+  return (await go) ? inp.value : null;
 }
 
 async function queueIt(estimate) {
@@ -1164,7 +1210,7 @@ async function queueIt(estimate) {
     await api("/api/queue/add", {recipe: recipe(), source: src, out, estimate});
     if (window.Notification && Notification.permission === "default") Notification.requestPermission().catch(() => {});
     showTab("queue");
-  } catch (e) { alert(e.message); }
+  } catch (e) { say(e.message); }
 }
 
 async function estimateAndQueue() {
@@ -1172,11 +1218,11 @@ async function estimateAndQueue() {
   const d = $("#dlg");
   let eid = null, done = false;
   const noEst = `<button id="dlgNoEst">Queue without estimate</button>`;
-  $("#dlgTitle").textContent = "Measuring…";
+  $("#dlgTitle").textContent = "Measuring…"; $("#dlgTitle").style.display = "";
   $("#dlgBody").innerHTML = `<span class="spin"></span> <span id="estProg">starting</span>
     <div class="muted" style="margin-top:8px">Times a small sample on the GPU; stops by itself after 90 s at most.</div>
     <div class="row" style="margin-top:10px">${noEst}</div>`;
-  $("#dlgOk").style.display = "none";
+  $("#dlgOk").style.display = "none"; $("#dlgCancel").textContent = "Cancel"; $("#dlgCancel").style.display = "";
   const cancel = async () => { done = true; if (eid) await api("/api/estimate/cancel", {id: eid}).catch(() => {}); d.close(); };
   $("#dlgCancel").onclick = cancel;
   d.oncancel = cancel;  // Escape key
@@ -1255,7 +1301,7 @@ async function loadQueue() {
   let r; try { r = await api("/api/queue"); } catch (e) { return; }
   const th = r.throttle;
   if (th) {
-    const names = {off: "Off (full speed)", "10": "10%", "25": "25%"};
+    const names = {off: "none (full speed)", "10": "10%", "25": "25%"};
     $("#reserveBtns").innerHTML = `<span class="seg">${th.levels.map(l => `<button class="small ${l === th.level ? "on" : ""}" data-res="${l}">${names[l]}</button>`).join("")}</span>`;
     $("#reserveNote").textContent = (th.level === "off" ? "faceloop uses everything it can" :
       `the GPU idles ${th.level}% of the time in short gaps, fewer CPU threads`) +
@@ -1295,8 +1341,8 @@ async function loadQueue() {
     if (j) openViewer(j.name || j.slug, savesToSets(j.saves || []));
   });
   document.querySelectorAll("[data-q]").forEach(x => x.onclick = async () => {
-    if (x.dataset.q === "remove" && !confirm("Remove this job from the queue? (Its files stay.)")) return;
-    try { await api("/api/queue/action", {id: x.dataset.id, action: x.dataset.q}); } catch (e) { alert(e.message); }
+    if (x.dataset.q === "remove" && !await ask("Remove this job from the queue? Its files stay.", "Remove")) return;
+    try { await api("/api/queue/action", {id: x.dataset.id, action: x.dataset.q}); } catch (e) { say(e.message); }
     loadQueue();
   });
 }
@@ -1333,55 +1379,57 @@ function renderResults() {
         ${p.gan === "yes" ? `<span class="badge gan">GAN</span>` : ""}
         <button class="small" data-star="${RESULTS.indexOf(p)}" title="star" style="color:${p.star ? "var(--accent)" : "var(--dim)"}">${p.star ? "★" : "☆"}</button>
         <span style="flex:1"></span>${p.save_dirs.length ? `<button class="small" data-view="${RESULTS.indexOf(p)}">View</button>` : ""}
-        ${p.source_folder ? `<button class="small" data-usesrc="${RESULTS.indexOf(p)}" title="Build page: use the frames this pass was made from as the input (${esc(p.source_folder)}); the recipe there stays">Load its input</button>` : ""}
-        <button class="small" data-use="${RESULTS.indexOf(p)}" title="Build page: put this pass's recipe there (steps and settings); the input there stays">Load its recipe</button>
+        <button class="small" data-use="${RESULTS.indexOf(p)}" title="Build page: put this pass's recipe there (steps and settings); the source folder there stays">Load its recipe</button>
         <button class="small" data-preset="${RESULTS.indexOf(p)}" title="save this pass's recipe as a preset (Build page, Presets)">Save as preset</button></div>
       <div class="row" style="margin:4px 0 0"><span class="desc" style="margin:0;flex:1;cursor:text" data-note="${RESULTS.indexOf(p)}" title="click to edit">${p.note ? "✎ " + esc(p.note) : `<span style="opacity:.6">+ note</span>`}</span>
-        <button class="small" data-rsize="${RESULTS.indexOf(p)}" title="disk space">size?</button>
-        <button class="small" data-reveal="${RESULTS.indexOf(p)}">Finder</button>
-        <button class="small" data-rdel="${RESULTS.indexOf(p)}">Delete</button></div>
+        <button class="small" data-rsize="${RESULTS.indexOf(p)}" title="how much disk space this pass takes">Disk size</button>
+        <button class="small" data-reveal="${RESULTS.indexOf(p)}" title="show the folder in the Finder">Finder</button>
+        <button class="small danger" data-rdel="${RESULTS.indexOf(p)}" style="margin-left:12px" title="delete this pass and everything it saved">Delete</button></div>
       <div class="slug">${esc(p.source)}/${esc(p.slug)}_${esc(p.code)}</div>
       <div class="desc">${esc(p.description)}</div>
       ${p.chained_from ? `<div class="desc">ran on the output of: ${esc(p.chained_from)}</div>` : ""}
-      <div class="desc">saved loops (click to run a new pass on them):
-        ${p.save_dirs.map((d, k) => `<button class="small" data-src="${esc(d)}" title="use ${esc(d)} as the source">c${p.saves[k]} ▸</button>`).join(" ") || "none yet"}</div>
+      ${p.save_dirs.length || p.source_folder ? `<div class="row" style="margin:6px 0 0"><span class="desc" style="margin:0">Load as input:</span>
+        <select data-insel="${RESULTS.indexOf(p)}" title="which frames become the source in Build (the recipe there stays)">
+          ${p.save_dirs.map((d, k) => [d, k]).reverse().map(([d, k], j) => `<option value="${esc(d)}">its output at c${p.saves[k]}${j === 0 ? " (latest)" : ""}</option>`).join("")}
+          ${p.source_folder ? `<option value="${esc(p.source_folder)}">the frames it was made from</option>` : ""}</select>
+        <button class="small" data-insrc="${RESULTS.indexOf(p)}">Load</button></div>` : ""}
       ${sheetsHTML(p)}
       ${p.sample ? `<div class="desc" style="margin-top:6px">last saved frame:</div><a href="${fileUrl(p.sample)}" target="_blank"><img class="sample" loading="lazy" src="${thumbUrl(p.sample, 640)}"></a>` : ""}
     </div>`).join("") || `<div class="muted">No passes here yet.</div>`;
   document.querySelectorAll("[data-use]").forEach(b => b.onclick = () => { loadRecipe(RESULTS[+b.dataset.use].recipe); showTab("build"); });
-  document.querySelectorAll("[data-usesrc]").forEach(b => b.onclick = () => {
-    $("#src").value = RESULTS[+b.dataset.usesrc].source_folder; showTab("build"); loadSource(); });
   document.querySelectorAll("[data-preset]").forEach(b => b.onclick = async () => {
     const p = RESULTS[+b.dataset.preset];
-    const name = prompt("Save this pass's recipe as the preset:", p.name || p.slug.slice(0, 60));
+    const name = await askText("Save this pass's recipe as the preset:", p.name || p.slug.slice(0, 60));
     if (!name) return;
     try { const r = await api("/api/presets/save", {name, recipe: p.recipe}); loadPresets(r.name); b.textContent = `saved "${r.name}"`; }
-    catch (e) { alert(e.message); }
+    catch (e) { say(e.message); }
   });
   document.querySelectorAll("[data-sheet]").forEach(b => b.onclick = () => { SHEET_SEL[b.dataset.sheet] = +b.dataset.n; renderResults(); });
   const P = el => RESULTS[+el.dataset[Object.keys(el.dataset)[0]]];
   document.querySelectorAll("[data-star]").forEach(b => b.onclick = async () => {
-    const p = P(b); try { Object.assign(p, await api("/api/results/note", {folder: p.folder, star: !p.star})); } catch (e) { alert(e.message); } renderResults(); });
+    const p = P(b); try { Object.assign(p, await api("/api/results/note", {folder: p.folder, star: !p.star})); } catch (e) { say(e.message); } renderResults(); });
   document.querySelectorAll("[data-note]").forEach(b => b.onclick = async () => {
-    const p = P(b); const t = prompt("Note for this pass", p.note || ""); if (t === null) return;
-    try { Object.assign(p, await api("/api/results/note", {folder: p.folder, note: t})); } catch (e) { alert(e.message); } renderResults(); });
+    const p = P(b); const t = await askText("Note for this pass", p.note || ""); if (t === null) return;
+    try { Object.assign(p, await api("/api/results/note", {folder: p.folder, note: t})); } catch (e) { say(e.message); } renderResults(); });
   document.querySelectorAll("[data-rsize]").forEach(b => b.onclick = async () => {
     const p = P(b); b.textContent = "…";
     try { const r = await api("/api/results/size?folder=" + encodeURIComponent(p.folder)); p.bytes = r.bytes; b.textContent = fmtBytes(r.bytes) + ` · ${r.files.toLocaleString()} files`; }
-    catch (e) { b.textContent = "size?"; alert(e.message); } });
-  document.querySelectorAll("[data-reveal]").forEach(b => b.onclick = () => api("/api/reveal", {path: P(b).folder}).catch(e => alert(e.message)));
+    catch (e) { b.textContent = "Disk size"; say(e.message); } });
+  document.querySelectorAll("[data-reveal]").forEach(b => b.onclick = () => api("/api/reveal", {path: P(b).folder}).catch(e => say(e.message)));
   document.querySelectorAll("[data-rdel]").forEach(b => b.onclick = async () => {
     const p = P(b);
     let size = ""; try { size = fmtBytes((await api("/api/results/size?folder=" + encodeURIComponent(p.folder))).bytes); } catch (e) {}
-    if (!confirm(`Delete this pass and everything it saved${size ? " (" + size + ")" : ""}?\n\n${p.folder}\n\nThis can't be undone.`)) return;
-    try { await api("/api/results/delete", {folder: p.folder}); } catch (e) { alert(e.message); return; }
+    if (!await ask(`Delete this pass and everything it saved${size ? " (" + size + ")" : ""}?\n\n${p.folder}\n\nThis can't be undone.`, "Delete", true)) return;
+    try { await api("/api/results/delete", {folder: p.folder}); } catch (e) { say(e.message); return; }
     loadResults();
   });
   document.querySelectorAll("[data-view]").forEach(b => b.onclick = () => {
     const p = RESULTS[+b.dataset.view];
     openViewer(p.name || p.source, p.save_dirs.map((d, k) => ({label: `c${String(p.saves[k]).padStart(4, "0")}`, dir: d})));
   });
-  document.querySelectorAll("[data-src]").forEach(b => b.onclick = () => { $("#src").value = b.dataset.src; showTab("build"); loadSource(); });
+  document.querySelectorAll("[data-insrc]").forEach(b => b.onclick = () => {
+    const sel = document.querySelector(`[data-insel="${b.dataset.insrc}"]`);
+    $("#src").value = sel.value; showTab("build"); loadSource(); });
 }
 
 // ------------------------------------------------------------------ viewer
@@ -1532,6 +1580,7 @@ function bindResultsTools() {
 
 // ------------------------------------------------------------------ models tab
 let mTimer = null;
+const MFOLD = new Set((() => { try { return JSON.parse(localStorage.getItem("faceloop.mfold") || "[]"); } catch (e) { return []; } })());   // folded groups
 const fmtBytes = b => b >= 1024 ** 3 ? (b / 1024 ** 3).toFixed(1) + " GB" : b >= 1024 ** 2 ? (b / 1024 ** 2).toFixed(0) + " MB" : b ? (b / 1024).toFixed(0) + " KB" : "";
 async function loadModels() {
   let m; try { m = await api("/api/models"); } catch (e) { return; }
@@ -1546,9 +1595,16 @@ async function loadModels() {
   const where = x => order.find(o => o.k === netKey(x)) || {k: netKey(x), t: netKey(x), g: "other", at: 9999};
   list.sort((a, b) => where(a).at - where(b).at);
   let grp = "", net = "", rows = "";
+  const open = g => f || !MFOLD.has(g);   // filtering by text shows everything that matches
   for (const x of list) {
     const w = where(x);
-    if (w.g !== grp) { grp = w.g; rows += `<tr><td colspan="5" style="color:var(--accent);font-size:13px;padding-top:18px">${esc(grp)}</td></tr>`; }
+    if (w.g !== grp) {
+      grp = w.g;
+      const inG = list.filter(y => where(y).g === grp), got = inG.filter(y => y.downloaded).length;
+      rows += `<tr class="mgroup" data-mg="${esc(grp)}"><td colspan="5" style="color:var(--accent);font-size:13px;padding-top:18px">${open(grp) ? "▾" : "▸"} ${esc(grp)}
+        <span class="muted" style="margin-left:8px">${got} of ${inG.length} downloaded</span></td></tr>`;
+    }
+    if (!open(grp)) continue;
     if (w.k !== net) { net = w.k; rows += `<tr><td colspan="5" style="font-size:12px;padding-top:8px"><b>${esc(w.t)}</b></td></tr>`; }
     const d = x.download;
     let act;
@@ -1559,14 +1615,18 @@ async function loadModels() {
     if (d && d.status === "failed") act += ` <span class="err">${esc(d.error)}</span>`;
     rows += `<tr><td><b style="font-family:var(--mono);font-size:12px">${esc(x.id)}</b><div class="muted">${esc(x.description)}</div></td>
       <td>${x.scale ? "×" + x.scale : ""}</td><td>${x.label === "GAN" ? `<span class="badge gan">GAN</span>` : `<span class="muted">${esc(x.label)}</span>`}</td>
-      <td class="muted">${fmtBytes(x.bytes)}</td><td style="white-space:nowrap">${act}</td></tr>`;
+      <td class="muted" style="white-space:nowrap">${fmtBytes(x.bytes)}</td><td style="white-space:nowrap">${act}</td></tr>`;
   }
   $("#mBody").innerHTML = rows || `<tr><td class="muted" colspan="5">nothing matches</td></tr>`;
+  document.querySelectorAll("[data-mg]").forEach(r => r.onclick = () => {
+    const g = r.dataset.mg; if (MFOLD.has(g)) MFOLD.delete(g); else MFOLD.add(g);
+    try { localStorage.setItem("faceloop.mfold", JSON.stringify([...MFOLD])); } catch (e) {}
+    loadModels(); });
   document.querySelectorAll("[data-mdl]").forEach(b => b.onclick = async () => {
-    try { await api("/api/models/download", {id: b.dataset.mdl}); } catch (e) { alert(e.message); } loadModels(); });
+    try { await api("/api/models/download", {id: b.dataset.mdl}); } catch (e) { say(e.message); } loadModels(); });
   document.querySelectorAll("[data-mdel]").forEach(b => b.onclick = async () => {
-    if (!confirm(`Delete the weights of ${b.dataset.mdel}?`)) return;
-    try { await api("/api/models/delete", {id: b.dataset.mdel}); } catch (e) { alert(e.message); } loadModels(); });
+    if (!await ask(`Delete the weights of ${b.dataset.mdel}?`, "Delete", true)) return;
+    try { await api("/api/models/delete", {id: b.dataset.mdel}); } catch (e) { say(e.message); } loadModels(); });
   const busy = MODELS.some(x => x.download && x.download.status === "running");
   clearTimeout(mTimer); if (busy && $("#tab-models").classList.contains("on")) mTimer = setTimeout(loadModels, 1000);
 }
@@ -1578,13 +1638,13 @@ async function loadEngines() {
     <td class="muted">${esc(c.size)}</td><td>${c.engine === "Neural Engine" ? `<span class="badge ok">Neural Engine</span>` : esc(c.engine)}</td>
     <td><button class="small" data-ereset="${esc(c.model)}">Test again</button></td></tr>`).join("");
   document.querySelectorAll("[data-ereset]").forEach(b => b.onclick = async () => {
-    try { await api("/api/models/engines/reset", {id: b.dataset.ereset}); } catch (err) { alert(err.message); } loadEngines(); });
+    try { await api("/api/models/engines/reset", {id: b.dataset.ereset}); } catch (err) { say(err.message); } loadEngines(); });
 }
 function bindModels() {
   $("#mFilter").oninput = loadModels; $("#mHave").onchange = loadModels;
   $("#eResetAll").onclick = async () => {
-    if (!confirm("Forget every engine choice and delete the converted networks? They're converted and timed again when next used.")) return;
-    try { await api("/api/models/engines/reset", {all: true}); } catch (err) { alert(err.message); } loadEngines();
+    if (!await ask("Forget every engine choice and delete the converted networks? They're converted and timed again when next used.", "Clear all")) return;
+    try { await api("/api/models/engines/reset", {all: true}); } catch (err) { say(err.message); } loadEngines();
   };
 }
 
@@ -1612,7 +1672,9 @@ async function loadLog() {
 function renderLog() {
   const pre = $("#logText");
   const atEnd = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
-  pre.textContent = LOG.env + "\n" + "-".repeat(60) + "\n" + logLines().join("\n");
+  const body = logLines().join("\n");
+  pre.textContent = (LOG.env || "") + "\n" + "-".repeat(60) + "\n" + (body.trim() ? body
+    : $("#logErrors").checked ? "No errors or warnings." : "Nothing logged yet: passes, estimates and errors show up here.");
   if (atEnd) pre.scrollTop = pre.scrollHeight;
 }
 function latestLines() {
@@ -1635,7 +1697,7 @@ function bindLog() {
   $("#logCopyAll").onclick = async () => { await loadLog(); copyText(LOG.env + "\n\n" + logLines().join("\n")); };
   $("#logCopyLast").onclick = async () => { await loadLog(); copyText(LOG.env + "\n\n" + latestLines().join("\n")); };
   $("#logErrors").onchange = renderLog;
-  $("#logClear").onclick = async () => { if (!confirm("Clear the log?")) return; await api("/api/log/clear", {}); logSize = 0; loadLog(); };
+  $("#logClear").onclick = async () => { if (!await ask("Clear the log?", "Clear")) return; await api("/api/log/clear", {}); logSize = 0; loadLog(); };
 }
 
 // ------------------------------------------------------------------ update + restart
@@ -1658,12 +1720,12 @@ function watchUpdate() {
     if (st.state === "failed") {
       clearInterval(updTimer); $("#updBtn").disabled = false;
       $("#updNote").textContent = "update failed (hover, or see the Log)";
-      alert(st.message);
+      say(st.message);
     }
   }, 1000);
 }
 function bindHints() {
-  const apply = on => { document.body.classList.toggle("nohints", !on); $("#hintBtn").classList.toggle("on", on); };
+  const apply = on => { document.body.classList.toggle("nohints", !on); $("#hintBtn").classList.toggle("on", on); $("#hintBtn").textContent = on ? "Hints: on" : "Hints: off"; };
   let on = true;
   try { on = localStorage.getItem("faceloop.hints") !== "off"; } catch (e) {}
   apply(on);
@@ -1671,12 +1733,12 @@ function bindHints() {
 }
 function bindUpdate() {
   $("#updBtn").onclick = async () => {
-    if (!confirm("Get the latest faceloop from GitHub on the Mac running it, then restart it?\n\n" +
+    if (!await ask("Get the latest faceloop from GitHub on the Mac running it, then restart it?\n\n" +
                  "A running pass stops at the next resume point and continues after the restart. " +
-                 "Quick tries are stopped. This page reloads by itself, keeping what's in Build.")) return;
+                 "Quick tries are stopped. This page reloads by itself, keeping what's in Build.", "Update + restart")) return;
     $("#updBtn").disabled = true;
     try { const st = await api("/api/update", {}); $("#updNote").textContent = st.message; watchUpdate(); }
-    catch (e) { $("#updBtn").disabled = false; alert(e.message); }
+    catch (e) { $("#updBtn").disabled = false; say(e.message); }
   };
 }
 

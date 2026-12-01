@@ -73,6 +73,8 @@ in front of the command turns that off, `=1` fuses everything fusable.
   - one or more cycles of steps (each step is a method plus a size)
   - the pattern (e.g. `A, B`), the number of cycles, and how often to save
   - the finish (a copy at each save, landed on the source size or left where it ends)
+  - pass settings: rounding, AI precision, how plain resizes blend, and
+    holding the colours steady
 
   Every step shows the size it produces, and the folder name updates as you
   go. Save and load your own presets. **Recent** lists finished passes
@@ -90,7 +92,7 @@ in front of the command turns that off, `=1` fuses everything fusable.
   running pass shows its latest saved frame (View saves opens the viewer).
   The browser can notify you when a pass ends (it asks the first time you
   queue one), and the tab title shows the progress.
-  - "Leave for the Mac" (Off / 10% / 25%) keeps the Mac responsive while a
+  - "Spare for other apps" (none / 10% / 25%) keeps the Mac responsive while a
     pass runs, by idling the GPU in short gaps and using fewer CPU threads.
     The output doesn't change, only the speed.
   - faceloop always leaves 4 GB of memory free, so the Mac doesn't start
@@ -113,15 +115,15 @@ in front of the command turns that off, `=1` fuses everything fusable.
     playback at any fps (space), and a comparison with another loop or
     another pass, side by side or with a wipe that follows the mouse (W).
   - ☆ stars a pass, "+ note" adds a note (both kept in the pass folder's
-    `notes.json` and searchable), "size?" shows its disk use, Finder shows
+    `notes.json` and searchable), "Disk size" shows its disk use, Finder shows
     it in the Finder, Delete removes it and its catalog row.
-  - "Load its input" makes the frames the pass was made from the Build
-    tab's input; "Load its recipe" puts its recipe (steps and settings) on
-    the Build tab, ready to tweak; each leaves the other alone, so both
-    together set up the same pass again. "Save as preset" keeps the recipe
-    as a preset.
-  - The saved-loop buttons (c25 ▸, c200 ▸, ...) make that loop the source of
-    a new pass, so passes chain.
+  - "Load its recipe" puts its recipe (steps and settings) on the Build
+    tab, ready to tweak; "Save as preset" keeps the recipe as a preset.
+  - "Load as input" makes one of its saved loops (c25, c200, ...; the latest
+    is picked first) the Build tab's source, so passes chain; the last
+    choice, "the frames it was made from", is the pass's own source. It
+    leaves the recipe alone, so that plus "Load its recipe" sets up the
+    same pass again.
 - **Models:** every model with its size on disk: download (with
   progress), delete, or a link where weights are fetched by hand. Below it,
   which engine (Neural Engine or the GPU) each model got for each frame size,

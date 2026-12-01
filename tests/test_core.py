@@ -680,3 +680,16 @@ def test_contact_sheets_per_saved_loop(tmp_path):
     assert got == ["c0002_A.png", "c0002_B.png", "c0004_A.png", "c0004_B.png", "c0005_A.png", "c0005_B.png"]
     from faceloop.gui import _sheets_by_save
     assert sorted(_sheets_by_save(res.folder)) == ["2", "4", "5"]
+
+
+def test_contact_labels_readable():
+    """Sheet labels: plain text the sheet font can draw, wrapped to up to three lines."""
+    from PIL import Image, ImageDraw
+    from faceloop.contact import _font, _wrap, step_label
+    assert step_label({"op": "mirror", "axis": "x"}) == "mirror left-right"
+    assert step_label({"op": "mirror", "axis": "y"}) == "mirror top-bottom"
+    draw, f = ImageDraw.Draw(Image.new("RGB", (8, 8))), _font(22)
+    text = "nearest in 10 px steps to 30 then JPEG at quality 30 with 4:2:0 colour"
+    lines = _wrap(text, 180, f, draw, 3)
+    assert len(lines) == 3 and all(draw.textlength(t, font=f) <= 180 for t in lines)
+    assert len(_wrap(text, 180, f, draw)) == 2   # two lines unless asked
