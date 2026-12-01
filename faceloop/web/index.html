@@ -386,13 +386,16 @@ function defaultForKind(kind) {
 }
 const EDI_SCALES = {scale3x: [3, 9], hqx: [2, 3, 4], scalefx: [3, 9]};
 // AI image upscalers: one entry per network; its trained versions (scale, denoise strength) are settings
+// grouped by what they do to a face (from how each was trained, see the hints), mildest first in each group
 const NET_GROUPS = [
-  ["faithful (trained on photos and video)", [["w2x-photo", "waifu2x photo"], ["realesrnet", "RealESRNet (smooth)"], ["span-pix", "SPAN (accurate, fast)"], ["irn", "IRN · matched shrink & enlarge"],
-    ["vsr", "BasicVSR · video ×4"], ["nnedi3", "NNEDI3 · small net from deinterlacing"]]],
-  ["sharpening, invents detail (trained on photos)", [["realesrgan", "Real-ESRGAN"], ["general", "Real-ESRGAN general (compact)"],
-    ["span-repair", "SPAN repair (resize & JPEG damage, fast)"], ["realplksr", "RealPLKSR photo"]]],
-  ["drawn look (trained on anime)", [["w2x-cunet", "waifu2x CUnet"], ["w2x-anime", "waifu2x anime"], ["rcugan", "Real-CUGAN"],
-    ["realesrgan-anime", "Real-ESRGAN anime"], ["animevideo", "Real-ESRGAN anime video (compact)"], ["realplksr-artfaces", "RealPLKSR painted faces"]]]];
+  ["faithful: no invented detail (trained for accuracy on photos and video)", [["realesrnet", "RealESRNet (smooth)"], ["w2x-photo", "waifu2x photo"],
+    ["span-pix", "SPAN accurate (fast)"], ["nnedi3", "NNEDI3 · small net from deinterlacing"], ["vsr", "BasicVSR · video ×4"]]],
+  ["learned shrink & enlarge pairs", [["irn", "IRN / IRN+ / SAIN"]]],
+  ["sharpening, invents photographic detail (trained on photos)", [["span-repair", "SPAN repair (resize & JPEG damage, fast)"],
+    ["general", "Real-ESRGAN general (compact)"], ["realesrgan", "Real-ESRGAN"], ["realplksr", "RealPLKSR photo (slow)"]]],
+  ["drawn or painted look (trained on anime and paintings)", [["w2x-cunet", "waifu2x CUnet"], ["w2x-anime", "waifu2x anime"],
+    ["animevideo", "Real-ESRGAN anime video (compact)"], ["rcugan", "Real-CUGAN"], ["realesrgan-anime", "Real-ESRGAN anime"],
+    ["realplksr-artfaces", "RealPLKSR painted faces (slow)"]]]];
 const NET_DEFAULT = {"w2x-photo": "w2x-photo", realesrnet: "realesrnet-x4", realesrgan: "realesrgan-x4plus", general: "realesr-general-x4v3",
   "w2x-cunet": "w2x-cunet", "w2x-anime": "w2x-anime", rcugan: "rcugan-x2", "realesrgan-anime": "realesrgan-x4plus-anime", animevideo: "realesr-animevideov3",
   "span-pix": "span-pix-x4", "span-repair": "span-multijpg-x4", realplksr: "realplksr-webphoto-x4", "realplksr-artfaces": "realplksr-artfaces-x4"};
@@ -487,8 +490,8 @@ const HINT = {
     animevideo: "Real-ESRGAN's tiny anime-video network (×4): fast, soft cel shading.",
     "span-pix": "SPAN (2024, won the NTIRE efficient super-resolution challenge for speed and quality), this version trained for accuracy on photos shrunk with mixed filters (bilinear, Mitchell, Lanczos, Gaussian, box): faithful, soft, very fast.",
     "span-repair": "SPAN trained to undo resizing damage (down-up, bicubic, bilinear, box, nearest, Lanczos) and JPEG down to quality 40: sharpens what loops and the compression step do. Very fast.",
-    realplksr: "RealPLKSR (2024), community-trained for real photos: big receptive field, crisp edges, photographic texture. Web photos: trained on noise, lens blur and JPEG/WebP. Nomos2: JPEG, keeps soft backgrounds soft.",
-    "realplksr-artfaces": "RealPLKSR trained on painted portraits (the MetFaces museum collection): faces come out painterly, brush-like."},
+    realplksr: "RealPLKSR (2024), community-trained for real photos: big receptive field, crisp edges, photographic texture. Web photos: trained on noise, lens blur and JPEG/WebP. Nomos2: JPEG, keeps soft backgrounds soft. Slow: its very large filters gain little on the Neural Engine (about 0.13 s a 162×216 frame on the Mac mini).",
+    "realplksr-artfaces": "RealPLKSR trained on painted portraits (the MetFaces museum collection): faces come out painterly, brush-like. Slow (about 0.15 s a 162×216 frame on the Mac mini)."},
   compress: {jpeg: "JPEG: 8×8 blocks, ringing around edges, colour bleeding at 4:2:0. Low quality = big flat blocks.",
     gif: "GIF: every frame squeezed into its own palette; with dither the missing colours become dot patterns, without it they band. Palettes change frame to frame, so colours flicker.",
     rgb16: "16-bit colour as on 90s Macs and PCs: 32 (or 64 for green) levels per channel; smooth gradients band.",
@@ -561,7 +564,10 @@ function defaultStep(op) {
   if (op === "compress") return {op, format: "jpeg", quality: 30, subsampling: "420"};
   if (op === "video") return {op, mode: "fields", field: "alternate", rebuild: "linear"};
   if (op === "vsr") return {op, model: "basicvsr-reds4"};
-  if (op === "irn") return {op, direction: "down", scale: 2};
+  if (op === "irn") {   // IRN's weights are a manual download; SAIN's download with the button
+    const have = id => (MODELS.find(m => m.id === id) || {}).downloaded;
+    return !have("irn-x2") && have("sain-x2-jpeg") ? {op, direction: "down", scale: 2, variant: "sain"} : {op, direction: "down", scale: 2};
+  }
   return {op: "resize", method: "bicubic", width: "loop"};
 }
 
@@ -1327,7 +1333,9 @@ function renderResults() {
         ${p.gan === "yes" ? `<span class="badge gan">GAN</span>` : ""}
         <button class="small" data-star="${RESULTS.indexOf(p)}" title="star" style="color:${p.star ? "var(--accent)" : "var(--dim)"}">${p.star ? "★" : "☆"}</button>
         <span style="flex:1"></span>${p.save_dirs.length ? `<button class="small" data-view="${RESULTS.indexOf(p)}">View</button>` : ""}
-        <button class="small" data-use="${RESULTS.indexOf(p)}">Load into Build</button></div>
+        ${p.source_folder ? `<button class="small" data-usesrc="${RESULTS.indexOf(p)}" title="Build page: use the frames this pass was made from as the input (${esc(p.source_folder)}); the recipe there stays">Load its input</button>` : ""}
+        <button class="small" data-use="${RESULTS.indexOf(p)}" title="Build page: put this pass's recipe there (steps and settings); the input there stays">Load its recipe</button>
+        <button class="small" data-preset="${RESULTS.indexOf(p)}" title="save this pass's recipe as a preset (Build page, Presets)">Save as preset</button></div>
       <div class="row" style="margin:4px 0 0"><span class="desc" style="margin:0;flex:1;cursor:text" data-note="${RESULTS.indexOf(p)}" title="click to edit">${p.note ? "✎ " + esc(p.note) : `<span style="opacity:.6">+ note</span>`}</span>
         <button class="small" data-rsize="${RESULTS.indexOf(p)}" title="disk space">size?</button>
         <button class="small" data-reveal="${RESULTS.indexOf(p)}">Finder</button>
@@ -1341,6 +1349,15 @@ function renderResults() {
       ${p.sample ? `<div class="desc" style="margin-top:6px">last saved frame:</div><a href="${fileUrl(p.sample)}" target="_blank"><img class="sample" loading="lazy" src="${thumbUrl(p.sample, 640)}"></a>` : ""}
     </div>`).join("") || `<div class="muted">No passes here yet.</div>`;
   document.querySelectorAll("[data-use]").forEach(b => b.onclick = () => { loadRecipe(RESULTS[+b.dataset.use].recipe); showTab("build"); });
+  document.querySelectorAll("[data-usesrc]").forEach(b => b.onclick = () => {
+    $("#src").value = RESULTS[+b.dataset.usesrc].source_folder; showTab("build"); loadSource(); });
+  document.querySelectorAll("[data-preset]").forEach(b => b.onclick = async () => {
+    const p = RESULTS[+b.dataset.preset];
+    const name = prompt("Save this pass's recipe as the preset:", p.name || p.slug.slice(0, 60));
+    if (!name) return;
+    try { const r = await api("/api/presets/save", {name, recipe: p.recipe}); loadPresets(r.name); b.textContent = `saved "${r.name}"`; }
+    catch (e) { alert(e.message); }
+  });
   document.querySelectorAll("[data-sheet]").forEach(b => b.onclick = () => { SHEET_SEL[b.dataset.sheet] = +b.dataset.n; renderResults(); });
   const P = el => RESULTS[+el.dataset[Object.keys(el.dataset)[0]]];
   document.querySelectorAll("[data-star]").forEach(b => b.onclick = async () => {

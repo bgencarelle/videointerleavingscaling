@@ -115,8 +115,11 @@ in front of the command turns that off, `=1` fuses everything fusable.
   - ☆ stars a pass, "+ note" adds a note (both kept in the pass folder's
     `notes.json` and searchable), "size?" shows its disk use, Finder shows
     it in the Finder, Delete removes it and its catalog row.
-  - "Load into Build" copies a pass's recipe back to the Build tab, ready to
-    tweak.
+  - "Load its input" makes the frames the pass was made from the Build
+    tab's input; "Load its recipe" puts its recipe (steps and settings) on
+    the Build tab, ready to tweak; each leaves the other alone, so both
+    together set up the same pass again. "Save as preset" keeps the recipe
+    as a preset.
   - The saved-loop buttons (c25 ▸, c200 ▸, ...) make that loop the source of
     a new pass, so passes chain.
 - **Models:** every model with its size on disk: download (with

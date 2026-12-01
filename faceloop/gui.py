@@ -1098,10 +1098,7 @@ class App:
         folder = Path(body["folder"]).expanduser().resolve()
         if not any(folder.is_relative_to(r) for r in self.allowed_roots()):
             raise ValueError("not a pass in a known output folder")
-        info = json.loads((folder / "recipe.json").read_text(encoding="utf-8"))
-        keep = ("name", "lead_in", "cycles", "pattern", "iterations", "save_every", "finish",
-                "land_on_source", "rounding", "light", "precision", "output")
-        return {k: info[k] for k in keep if k in info}
+        return _saved_recipe(json.loads((folder / "recipe.json").read_text(encoding="utf-8")))
 
     def api_results(self, q):
         out = q.get("out", [""])[0] or self.settings.read().get("out", "")
@@ -1138,12 +1135,10 @@ class App:
                 "iterations": info.get("iterations"), "saves": saves,
                 "save_dirs": [str(folder / f"c{n:04d}") for n in saves],
                 "chained_from": info.get("source", {}).get("chained_from"),
+                "source_folder": info.get("source", {}).get("folder"),   # the frames the pass was made from
                 "contact": [str(p) for p in sorted(folder.glob("contact_*.png"))],   # passes before sheets per save
                 "sheets": _sheets_by_save(folder),
-                "sample": sample, "recipe": {k: info.get(k) for k in
-                                             ("name", "lead_in", "cycles", "pattern", "iterations",
-                                              "save_every", "finish", "land_on_source", "rounding",
-                                              "light", "precision", "output")},
+                "sample": sample, "recipe": _saved_recipe(info),
                 "mtime": rec.stat().st_mtime,
                 **_read_notes(folder),
             })
@@ -1194,6 +1189,12 @@ class App:
         if p.suffix.lower() not in (".png", ".webp", ".jpg", ".jpeg"):
             return False
         return any(p.is_relative_to(r) for r in self.allowed_roots())
+
+
+def _saved_recipe(info: dict) -> dict:
+    """A pass's recipe.json as a recipe to load: everything the pass ran on
+    (colour hold, an old pass-wide turn ...), the bookkeeping left out."""
+    return {k: v for k, v in info.items() if k not in ("code", "slug", "engine", "source", "version")}
 
 
 def _sheets_by_save(folder: Path) -> dict:

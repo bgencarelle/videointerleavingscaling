@@ -294,6 +294,7 @@ class IRN(nn.Module):
         sd = {k[7:] if k.startswith("module.") else k: v for k, v in sd.items()}
         self.net.load_state_dict(sd, strict=True)
         self.net.eval().requires_grad_(False)
+        self.label = "SAIN" if arch == "sain" else ("IRN+" if "+" in self.path.name else "IRN")
         if arch == "sain":
             self.z = self.net.z_mean()
 
@@ -531,7 +532,7 @@ class IRN(nn.Module):
         if name is None:
             return None
         h, w = x.shape[-2:]
-        what = f"IRN x{self.scale} {'shrink' if d == 'down' else 'enlarge'} of {w}x{h} frames"
+        what = f"{self.label} x{self.scale} {'shrink' if d == 'down' else 'enlarge'} of {w}x{h} frames"
         if name == "torch":
             self.notes.append(f"{what} runs on {torch_eng.label} (chosen on an earlier run)")
             return torch_eng
@@ -565,7 +566,7 @@ class IRN(nn.Module):
             if "memory" not in str(e).lower():
                 raise
             _free(dev)
-            self.notes.append(f"IRN x{self.scale} at {w}x{h}: not enough memory to test engines, "
+            self.notes.append(f"{self.label} x{self.scale} at {w}x{h}: not enough memory to test engines, "
                               "staying on PyTorch")
             return best
         torch_ms = best.ms
@@ -592,7 +593,7 @@ class IRN(nn.Module):
             finally:
                 out = None
                 _free(dev)
-        self.notes.append(f"IRN x{self.scale} {'shrink' if d == 'down' else 'enlarge'} of {w}x{h} frames runs on "
+        self.notes.append(f"{self.label} x{self.scale} {'shrink' if d == 'down' else 'enlarge'} of {w}x{h} frames runs on "
                           f"{best.label}: {best.ms:.1f} ms per frame (PyTorch {torch_ms:.1f} ms, off by "
                           f"{torch_diff * 255:.2f}/255 on average; tried "
                           + "; ".join(tried) + ")")
