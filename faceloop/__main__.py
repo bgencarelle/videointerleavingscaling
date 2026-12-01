@@ -120,6 +120,34 @@ class EstimateCancelled(Exception):
     pass
 
 
+def picture_dependent(step: dict) -> bool:
+    """Steps whose time depends on what's in the frame: the deinterlacer
+    enlargers decide per pixel how much work it needs (nnedi3's prescreener
+    sends easy pixels to a cubic, EEDI2 searches further along busy edges),
+    so as a loop piles up fine detail they get slower cycle by cycle; timed
+    on clean source frames they come out low (nnedi3 best: 22 ms per frame in
+    cycle 1 of a pass, 81 by cycle 11)."""
+    return step.get("op") == "edi" and step.get("method") in ("nnedi3", "eedi2")
+
+
+def cycle_curve(times: list[float], base: float, iterations: int, ceiling: float | None = None) -> list[float]:
+    """Each cycle's time as a share of the first cycles' (`base`), for cycles
+    1..iterations: as measured on frames run through the loop (`times`, one per
+    cycle), then staying at the recent level (the last five, averaged: small
+    samples are noisy), never above `ceiling` (the slowest the steps can get).
+    The rise doesn't simply go on: nnedi3 best through nearest and xBR on a
+    face rose to about 4.5x by cycle 20 and settled near 3x by cycle 40, with
+    no prescreener at all 8.7x; continuing the rise overshoots."""
+    if not times or base <= 0:
+        return [1.0] * iterations
+    r = [max(t / base, 0.0) for t in times]
+    k = min(5, len(r))
+    level = sum(r[-k:]) / k
+    if ceiling:
+        level = min(level, ceiling / base)
+    return (r + [level] * iterations)[:iterations]
+
+
 def bench(recipe, source: Path, frames: int | None = None, cycles: int | None = None, device=None,
           models=None, profile: bool = True, should_stop=None, budget: float = 30.0, on_progress=None):
     """Time a sample of frames through a few cycles; return estimates plus a
@@ -211,7 +239,55 @@ def bench(recipe, source: Path, frames: int | None = None, cycles: int | None = 
         if time.time() - t_start > budget and i >= plen:
             break
     per = (time.time() - t) / (done * n)
+    per_first = per
     cycles = done
+    check()
+
+    # picture-dependent steps: run a few frames on through the loop, timing
+    # each cycle, so the estimate follows them as they slow down
+    later = None
+    if recipe.iterations > cycles and any(picture_dependent(st) for k in dict.fromkeys(recipe.pattern)
+                                          for st in cycles_eff[k]):
+        from .eedi import PRESCREEN
+        horizon = min(recipe.iterations, 60)
+        xw = lead_in_chunked(arrs[:n_warm], recipe, ctx, chunk, device)
+        times, t_age = [], time.time()
+        for i in range(1, horizon + 1):
+            check()
+            say(f"timing later cycles ({i} of up to {horizon}, on {n_warm} frames): this recipe slows down as the loop adds detail")
+            ctx.cycle = i
+            sync()
+            t1 = time.time()
+            xw = run_cycle(xw, cycles_eff[recipe.cycle_at(i)], ctx)
+            sync()
+            times.append((time.time() - t1) / n_warm)
+            if time.time() - t_age > max(10.0, budget) and i >= max(2 * plen, 6):
+                break
+        ceiling = None
+        if any(st.get("method") == "nnedi3" for k in dict.fromkeys(recipe.pattern) for st in cycles_eff[k]
+               if st.get("op") == "edi"):
+            check()
+            say("timing the slowest nnedi3 can get (every pixel through its network)")
+            tok = PRESCREEN.set(0)
+            try:
+                worst = 0.0
+                for k in dict.fromkeys(recipe.pattern):
+                    sync()
+                    t1 = time.time()
+                    run_cycle(xw, cycles_eff[k], ctx)
+                    sync()
+                    worst += (time.time() - t1) / n_warm
+                ceiling = max(worst / plen, max(times))   # timing noise: never below what was seen
+            finally:
+                PRESCREEN.reset(tok)
+        ctx.cycle = 1
+        base = sum(times[:cycles]) / len(times[:cycles])
+        curve = cycle_curve(times, base, recipe.iterations, ceiling)
+        per = per_first * sum(curve) / len(curve)
+        later = {"first_ms": per_first * 1000, "measured_to": len(times),
+                 "last_ms": per_first * curve[len(times) - 1] * 1000,
+                 "ceiling_ms": per_first * ceiling / base * 1000 if ceiling else None,
+                 "end_ms": per_first * curve[-1] * 1000, "average_ms": per * 1000}
     check()
     say("timing the finish")
     k_fin = min(n, chunk, 8)
@@ -259,13 +335,26 @@ def bench(recipe, source: Path, frames: int | None = None, cycles: int | None = 
         "seconds_taken": time.time() - t_start,
         "device": str(device), "frames_timed": n, "cycles_timed": cycles, "batch_size": bs, "chunk": chunk,
         "sec_per_frame_cycle": per, "sec_per_frame_finish": per_finish, "sec_per_frame_lead": per_lead,
+        "sec_per_frame_first_cycles": per_first, "later_cycles": later,
         "frames": total_frames, "iterations": recipe.iterations, "loop": str(ctx.loop),
         "est_seconds": (per * recipe.iterations + per_finish * saves + per_lead) * total_frames,
         "est_bytes": avg * total_frames * saves, "saves": saves, "size": str(src), "steps": steps,
         "saved_size": f"{fin[0].shape[1]}x{fin[0].shape[0]}" if len(fin) else str(src),
         "precision": recipe.precision,
-        "notes": models.take_notes(set(), recipe.model_ids()) if models is not None and hasattr(models, "take_notes") else [],
+        "notes": ([_later_note(later, recipe.iterations)] if later else [])
+                 + (models.take_notes(set(), recipe.model_ids()) if models is not None and hasattr(models, "take_notes") else []),
     }
+
+
+def _later_note(lc: dict, iterations: int) -> str:
+    s = (f"This recipe slows down as the loop adds detail (its deinterlacer enlarger works harder on busy "
+         f"pictures): {lc['first_ms']:.0f} ms per frame in the first cycles, {lc['last_ms']:.0f} by cycle "
+         f"{lc['measured_to']}")
+    if lc["ceiling_ms"]:
+        s += f", at most {lc['ceiling_ms']:.0f} (every pixel through nnedi3's network)"
+    if iterations > lc["measured_to"]:
+        s += f"; about {lc['end_ms']:.0f} by cycle {iterations}"
+    return s + f". The estimate uses the average over the pass, {lc['average_ms']:.0f} ms."
 
 
 def cmd_bench(args):
@@ -283,7 +372,8 @@ def cmd_bench(args):
                 device=pick_device(args.device), models=mm)
     print(f"device {res['device']}, source {res['frames']} frames at {res['size']}, loop size {res['loop']}")
     print(f"timed {res['frames_timed']} frames x {res['cycles_timed']} cycles: "
-          f"{res['sec_per_frame_cycle'] * 1000:.1f} ms per frame per cycle, "
+          f"{res['sec_per_frame_cycle'] * 1000:.1f} ms per frame per cycle"
+          f"{' (pass average)' if res.get('later_cycles') else ''}, "
           f"finish {res['sec_per_frame_finish'] * 1000:.1f} ms per frame per save")
     print(f"estimated pass: {_fmt_secs(res['est_seconds'])} for {res['iterations']} cycles, "
           f"disk {_fmt_bytes(res['est_bytes'])} ({res['saves']} saved loops)")

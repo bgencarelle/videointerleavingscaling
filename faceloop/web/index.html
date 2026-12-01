@@ -47,6 +47,10 @@
   .step .ctl > * { max-width: 100%; }
   .step .size .e { color: var(--dim); }
   .step .hint { grid-column: 2 / -1; margin-top: -2px; }
+  .step .onote { grid-column: 2 / -1; margin-top: -2px; font-size: 13px; line-height: 1.45; color: var(--dim); }
+  .step .onote.differs { color: var(--accent); }
+  .step .onote b { font-weight: 600; }
+  .step.orient { border-color: #5a4a2a; }
   .hint { color: #b8b8b8; font-size: 13px; line-height: 1.5; max-width: 110ch; }
   .hint b { color: var(--fg); font-weight: 600; }
   .hint ul { margin: 2px 0 0; padding-left: 18px; } .hint li { margin: 1px 0; }
@@ -115,6 +119,7 @@
     .step .btns { grid-column: 3; grid-row: 1; min-width: 0; }
     .step .size { grid-column: 2 / -1; grid-row: 2; text-align: left; max-width: none; }
     .step .hint { grid-row: 3; }
+    .step .onote { grid-row: 4; }
     input.path { min-width: 0; }
   }
 </style>
@@ -392,9 +397,13 @@ const EDI_GROUPS = [
   ["sharpening, strong halos", [["icbi", "ICBI"]]],
 ];
 // the four step types, and which one a step belongs to
-const KINDS = [["resize", "resize"], ["edge", "edge & pixel-art upscaler"], ["ai", "AI"], ["fx", "colour & video effect"]];
+const KINDS = [["resize", "resize"], ["edge", "edge & pixel-art upscaler"], ["ai", "AI"], ["fx", "colour & video effect"], ["orient", "turn / mirror"]];
+const ORIENTS = [["r90", "turn 90° counter-clockwise", {op: "rotate", angle: 90}], ["r270", "turn 90° clockwise", {op: "rotate", angle: 270}],
+  ["r180", "turn 180°", {op: "rotate", angle: 180}], ["mx", "mirror left ↔ right", {op: "mirror", axis: "x"}], ["my", "mirror top ↕ bottom", {op: "mirror", axis: "y"}]];
+const orientKey = s => s.op === "mirror" ? ((s.axis || "x") === "x" ? "mx" : "my") : "r" + (((+s.angle % 360) + 360) % 360);
 function kindOf(s) {
   if (s.op === "resize") return "resize";
+  if (s.op === "rotate" || s.op === "mirror") return "orient";
   if (s.op === "xbr" || (s.op === "edi" && s.method !== "nnedi3")) return "edge";
   if (["model", "irn", "vsr"].includes(s.op) || s.op === "edi") return "ai";
   return "fx";
@@ -410,6 +419,7 @@ function defaultForKind(kind) {
   if (kind === "edge") return {op: "edi", method: "dcci", scale: 2};
   if (kind === "ai") return defaultStep("model");
   if (kind === "fx") return defaultStep("chroma");
+  if (kind === "orient") return defaultStep("rotate");
   return defaultStep("resize");
 }
 const EDI_SCALES = {scale3x: [3, 9], hqx: [2, 3, 4], scalefx: [3, 9]};
@@ -461,8 +471,8 @@ const HINT = {
     chroma: "Lowers the colour resolution like a video codec; brightness stays sharp, the size doesn't change.",
     video: "Old video effects: interlacing, or squeezing one axis and stretching it back.",
     compress: "Saves each frame in memory in a lossy format and reads it back, like a real file. Block edges move a few pixels each cycle, so they spread over the frame instead of digging into the same lines; the picture itself doesn't move.",
-    mirror: "Flips the frames (lossless). The steps after it work on the mirrored picture, so anything that leans one way (nearest's choices, pixel-art rules, the edge methods' creep, interlace fields, AI grain) leans the other way. If this part doesn't flip them back itself, it does so automatically at its end, so saved frames stand like the source and masks still fit.",
-    rotate: "Turns the frames (lossless). The steps after it work on the turned picture, so interlace lines, sideways colour smear, pixel-art creep and AI grain run the other way. Sizes after a quarter turn are the turned frame's. If this part doesn't turn them back itself, it does so automatically at its end, so saved frames stand like the source and masks still fit.",
+    mirror: "Flips the frames (lossless). The steps after it work on the mirrored picture, so anything that leans one way (nearest's choices, pixel-art rules, the edge methods' creep, interlace fields, AI grain) leans the other way; the ↻ lines say which steps that changes. If this part doesn't flip them back itself, it does so automatically at its end, so saved frames stand like the source and masks still fit.",
+    rotate: "Turns the frames (lossless). The steps after it work on the turned picture, so interlace lines, sideways colour smear, pixel-art creep and AI grain run the other way; the ↻ lines say which steps that changes. Sizes after a quarter turn are the turned frame's. If this part doesn't turn them back itself, it does so automatically at its end, so saved frames stand like the source and masks still fit.",
   },
   resize: {
     nearest: "Copies the nearest pixel: blocky, no blending; shrinking skips pixels (aliasing).",
@@ -490,8 +500,8 @@ const HINT = {
     dcci: "DCCI: fills new pixels along the stronger edge direction; smooth, clean edges.",
     nedi: "NEDI: predicts new pixels from how the image itself varies nearby; sharp edges, can speckle in noise.",
     icbi: "ICBI: refines in rounds to keep curves smooth; soft and artifact-free.",
-    eedi2: "EEDI2 (deinterlacer): edge-directed, crisp, can make odd connections. CPU.",
-    nnedi3: "NNEDI3: a small neural net from deinterlacing that doubles the size; very clean edges. CPU; 'best' is much slower.",
+    eedi2: "EEDI2 (deinterlacer): edge-directed, crisp, can make odd connections. CPU. Gets slower as a loop adds detail (the estimate allows for it).",
+    nnedi3: "NNEDI3: a small neural net from deinterlacing that doubles the size; very clean edges. CPU; 'best' is much slower. Gets slower each cycle as the loop adds detail: smooth areas skip the net, busy ones don't (best: 22 ms per frame in the first cycle of a pass, 81 by cycle 11). The estimate allows for it.",
     xbr: "xBR (Hyllian): turns stair-step diagonals into clean lines, keeps flat areas flat.",
     mmpx: "MMPX: pixel-art upscaler that keeps shapes and only uses colours already there.",
     scale2x: "Scale2x / EPX: the classic emulator rule; rounds corners, only copies pixels.",
@@ -556,6 +566,103 @@ function stepHint(s) {
   else if (s.op === "model") { const m = MODELS.find(x => x.id === s.model); sub = (HINT.net[netOf(s.model).net] || "") + (m ? ` <span style="opacity:.7">· ${esc(m.id)}: ${esc(m.description || "")}</span>` : ""); }
   if (sub && (["resize", "chroma", "video", "xbr", "compress"].includes(s.op) || s.method === "nnedi3")) return sub;   // the method says it all
   return sub ? `${sub} <span style="opacity:.7">· ${h}</span>` : h;
+}
+// ---- which steps work differently on turned or mirrored frames
+// Measured by running each step on frames turned / mirrored and turning the result back,
+// against the step on upright frames (mean difference in 8-bit levels, a face at 48×48):
+// the same (0, or a stray level from rounding): the plain resize filters except Nearest
+// when it skips pixels and the wavelets; MMPX, Scale2x/3x, 2xSaI, hqx, xBR; GIF, 16-bit
+// colour; 4:2:0 and 4:1:0 colour. Different: wavelets (3–7 levels on a shrink), DCCI, NEDI,
+// ICBI (0.2–0.4), EEDI2 and NNEDI3 (1–1.4), Super Eagle, Super xBR, ScaleFX; JPEG and the
+// video codecs (2–11: the blocks fall elsewhere); AI nets (SPAN 1.7, Real-ESRGAN 2.7, SAIN 5.5);
+// Nearest shrinking by an uneven factor (0.5–1, single pixels jump). Only when turned a
+// quarter: 4:2:2 and 4:1:1 colour (6.5), squash (8.5), Super 2xSaI (3.7). Interlace fields:
+// turned a quarter or flipped top to bottom (10–14).
+function facings(list) {   // which way the frames face as each step starts (the part turns them back at its end)
+  let m = [[0, 1, 2], [3, 4, 5]], by = [];
+  const out = [];
+  const face = () => m.length === 2 ? {swap: false, fx: m[0][0] % 3 === 2, fy: m[0][0] >= 3, by: [...by]}
+                                    : {swap: true, fx: false, fy: false, by: [...by]};
+  list.forEach((s, i) => {
+    out.push(face());
+    if (s.op === "rotate") for (let k = (((+s.angle % 360) + 360) % 360) / 90; k > 0; k--)
+      m = m[0].map((_, c) => m.map(r => r[m[0].length - 1 - c]));
+    if (s.op === "mirror") m = (s.axis || "x") === "y" ? [...m].reverse() : m.map(r => [...r].reverse());
+    if (s.op === "rotate" || s.op === "mirror") by.push(i + 1);
+  });
+  out.push(face());   // after the last step
+  return out;
+}
+const upright = f => !f.swap && !f.fx && !f.fy;
+function stepName(s) {
+  if (s.op === "resize") return (KERNEL_LABEL[s.method] || s.method).replace(/ \(.*\)$/, "");
+  if (s.op === "xbr") return "xBR";
+  if (s.op === "edi") { for (const [, ms] of EDI_GROUPS) for (const [v, t] of ms) if (v === s.method) return t.replace(/ \(.*\)$/, ""); return s.method; }
+  if (s.op === "model") return s.model;
+  if (s.op === "irn") return s.variant && s.variant.startsWith("sain") ? "SAIN" : "IRN";
+  if (s.op === "vsr") return "BasicVSR";
+  if (s.op === "chroma") return (s.mode || "420").replace(/(\d)(\d)(\d)/, "$1:$2:$3") + " colour";
+  if (s.op === "compress") { for (const [, fs] of COMPRESS) for (const [v, t] of fs) if (v === s.format) return t.replace(/ \(.*\)$/, ""); return s.format; }
+  if (s.op === "video") return s.mode === "squash" ? "squash" : "interlace fields";
+  return s.op;
+}
+// null: not turned / not a step this applies to; else [differs, why]
+function turnEffect(s, f, row) {
+  if (upright(f) || s.op === "rotate" || s.op === "mirror") return null;
+  const any = [true], same = [false];
+  if (s.op === "resize") {
+    if (["wavelet53", "wavelet97"].includes(s.method)) return [true, "wavelets split the picture on a grid that starts at the top-left corner"];
+    if (s.method === "nearest") {
+      if (!row) return [true, "when it shrinks, the pixels it skips are counted from the top-left corner (enlarging by whole numbers is the same)"];
+      const whole = row.width >= row.from[0] && row.height >= row.from[1] && row.width % row.from[0] === 0 && row.height % row.from[1] === 0;
+      return whole ? same : [true, "the pixels it skips are counted from the top-left corner, so other pixels go"];
+    }
+    return same;
+  }
+  if (s.op === "edi") {
+    if (["mmpx", "scale2x", "scale3x", "2xsai", "hqx"].includes(s.method)) return same;
+    if (s.method === "super2xsai") return f.swap ? [true, "its rules lean one way across and another down"] : same;
+    if (["dcci", "nedi", "icbi", "eedi2", "nnedi3"].includes(s.method)) return [true, "it fills rows and columns in a fixed order, so its edges creep the other way"];
+    return [true, "its rules favour one direction, so its shapes lean the other way"];
+  }
+  if (s.op === "xbr") return same;
+  if (["model", "irn", "vsr"].includes(s.op)) return [true, "a neural net isn't the same turned: the grain and detail it adds fall differently"];
+  if (s.op === "chroma") return ["422", "411"].includes(s.mode) && f.swap ? [true, "it shares colour only sideways, so turned it smears up and down on the face"] : same;
+  if (s.op === "compress") return ["gif", "rgb16"].includes(s.format) ? same : [true, "its blocks start at the top-left corner, so they fall in other places on the face"];
+  if (s.op === "video") {
+    if (s.mode === "squash") return f.swap ? [true, "it squashes the other way on the face"] : same;
+    return f.swap ? [true, "it keeps every other column of the face instead of every other row"]
+      : f.fy ? [true, "flipped top to bottom, it keeps the other field"] : same;
+  }
+  return any;
+}
+function putTurnNotes(el, list, rows) {
+  const fs = facings(list);
+  el.querySelectorAll(".step:not(.land)").forEach((row, i) => {
+    const note = row.querySelector("[data-onote]"), s = list[i];
+    if (!note || !s) return;
+    let html = "", differs = false;
+    if (s.op === "rotate" || s.op === "mirror") {
+      const hit = [], fine = [];
+      for (let j = i + 1; j < list.length; j++) {
+        const e = turnEffect(list[j], fs[j], rows && rows[j]);
+        if (e) (e[0] ? hit : fine).push(`${j + 1} ${esc(stepName(list[j]))}`);
+      }
+      if (hit.length || fine.length) {
+        differs = hit.length > 0;
+        html = `↻ ${hit.length ? `<b>Works differently this way round:</b> step ${hit.join(", ")}.` : ""}
+          ${fine.length ? `The same either way: step ${fine.join(", ")}.` : ""}`;
+      } else html = upright(fs[i + 1]) ? "↻ The frames face the way they started after this step." : "↻ No step runs turned after this one; the part turns the frames back at its end.";
+    } else {
+      const e = turnEffect(s, fs[i], rows && rows[i]);
+      if (e) {
+        differs = e[0];
+        const by = fs[i].by, what = fs[i].swap ? "Turned" : fs[i].fx && fs[i].fy ? "Turned upside down" : "Mirrored";
+        html = `↻ ${what} by step${by.length > 1 ? "s " + by.slice(0, -1).join(", ") + " and " + by.at(-1) : " " + by[0]}: ${e[0] ? `<b>works differently this way round</b>: ${e[1]}.` : "works the same either way."}`;
+      }
+    }
+    note.innerHTML = html; note.classList.toggle("differs", differs); note.style.display = html ? "" : "none";
+  });
 }
 const COMPRESS = [["still images", [["jpeg", "JPEG"], ["gif", "GIF palette"], ["rgb16", "16-bit colour"]]],
   ["90s video codecs (every frame a keyframe)", [["mpeg1", "MPEG-1 (Video CD)"], ["h261", "H.261 (video calls)"], ["h263", "H.263 (video calls)"],
@@ -645,11 +752,12 @@ function stepHTML(s, i, n) {
       opt(v, t + (have(v) ? "" : " (not downloaded)"), cur === v, `title="${esc(HINT.net[v] || "")}" ${have(v) || cur === v ? "" : "disabled"}`)).join("") + "</optgroup>").join("");
     opSel += `<select class="model" data-k="ai">${h}</select>`;
   } else if (kind === "fx") {
-    const cur = s.op === "chroma" ? "chroma" : s.op === "rotate" ? "rotate" : s.op === "compress" ? "compress" : s.op === "mirror" ? "mirror" : s.mode;
+    const cur = s.op === "chroma" ? "chroma" : s.op === "compress" ? "compress" : s.mode;
     opSel += `<select data-k="fx">${opt("chroma", "colour resolution (like video codecs)", cur === "chroma")}
       ${opt("fields", "interlace: keep one field", cur === "fields")}${opt("squash", "squash & stretch", cur === "squash")}
-      ${opt("compress", "compression (JPEG, GIF, 90s video)", cur === "compress")}
-      ${opt("rotate", "turn the frames", cur === "rotate")}${opt("mirror", "mirror the frames", cur === "mirror")}</select>`;
+      ${opt("compress", "compression (JPEG, GIF, 90s video)", cur === "compress")}</select>`;
+  } else if (kind === "orient") {
+    opSel += `<select data-k="orient">${ORIENTS.map(([v, t]) => opt(v, t, orientKey(s) === v)).join("")}</select>`;
   }
   let f = "";
   const w = `<select data-k="wmode">${widthOptions(s, CHOICES.get(s))}</select>`;
@@ -751,26 +859,23 @@ function stepHTML(s, i, n) {
       <label class="muted"><input type="checkbox" data-k="dither" ${s.dither === false ? "" : "checked"}> dither</label>`;
     if (s.format === "rgb16") f += `
       <select data-k="depth">${[["555", "5-5-5 (Mac 'thousands')"], ["565", "5-6-5 (PC high colour)"]].map(([v, t]) => opt(v, t, (s.depth || "555") === v)).join("")}</select>`;
-  } else if (s.op === "mirror") {
-    f = `<select data-k="axis">${[["x", "left ↔ right"], ["y", "top ↕ bottom"]].map(([v, t]) => opt(v, t, (s.axis || "x") === v)).join("")}</select>`;
-  } else if (s.op === "rotate") {
-    f = `<select data-k="angle">${[[90, "90° counter-clockwise"], [180, "180°"], [270, "90° clockwise"]].map(([v, t]) => `<option value="${v}" ${s.angle === v ? "selected" : ""}>${t}</option>`).join("")}</select>`;
   } else if (s.op === "chroma") {
     f = `<select data-k="mode">${CHROMA.map(([v, t]) => `<option ${s.mode === v ? "selected" : ""} value="${v}">${t}</option>`).join("")}</select>
       <select data-k="matrix"><option value="601" ${(s.matrix || "601") === "601" ? "selected" : ""}>BT.601</option><option value="709" ${s.matrix === "709" ? "selected" : ""}>BT.709</option></select>`;
   }
-  return `<div class="step" data-i="${i}"><span class="n">${i + 1}</span><div class="ctl">${opSel}${f}</div>
+  return `<div class="step${kind === "orient" ? " orient" : ""}" data-i="${i}"><span class="n">${i + 1}</span><div class="ctl">${opSel}${f}</div>
     <span class="size" data-size></span>
     <span class="btns"><button class="small" data-mv="-1" ${i === 0 ? "disabled" : ""}>↑</button>
     <button class="small" data-mv="1" ${i === n - 1 ? "disabled" : ""}>↓</button>
     ${OWN_SIZE.includes(s.op) ? `<button class="small" data-rafter title="this step keeps its own size; add a resize step after it to change it">+ resize</button>` : ""}
     <button class="small" data-dup title="duplicate this step">⧉</button>
     <button class="small" data-del>✕</button></span>
-    <div class="hint">${stepHint(s)}</div></div>`;
+    <div class="hint">${stepHint(s)}</div><div class="onote" data-onote></div></div>`;
 }
 
 function renderSteps(el, list, empty = "no steps") {
   el.innerHTML = list.map((s, i) => stepHTML(s, i, list.length)).join("") || `<div class="muted">${empty}</div>`;
+  putTurnNotes(el, list);
   el.querySelectorAll(".step").forEach(row => {
     const i = +row.dataset.i, drawn = list[i];
     row.querySelectorAll("[data-k]").forEach(inp => inp.addEventListener("change", () => {
@@ -798,10 +903,11 @@ function renderSteps(el, list, empty = "no steps") {
       }
       if (k === "fx") {
         const v = inp.value;
-        list[i] = v === "chroma" ? defaultStep("chroma") : v === "fields" ? defaultStep("video") : v === "rotate" ? defaultStep("rotate") : v === "compress" ? defaultStep("compress") : v === "mirror" ? defaultStep("mirror")
+        list[i] = v === "chroma" ? defaultStep("chroma") : v === "fields" ? defaultStep("video") : v === "compress" ? defaultStep("compress")
           : {op: "video", mode: "squash", axis: "x", factor: 0.5, down: "area", up: "bicubic"};
         render(); return;
       }
+      if (k === "orient") { list[i] = {...ORIENTS.find(o => o[0] === inp.value)[2]}; render(); return; }
       if (k === "lobes") { s.method = LANCZOS[+inp.value]; render(); return; }
       if (k === "wmode") {
         const v = inp.value;
@@ -836,7 +942,6 @@ function renderSteps(el, list, empty = "no steps") {
       else if (k === "iterations") { const v = parseInt(inp.value, 10); if (v === 200 || isNaN(v)) delete s.iterations; else s.iterations = Math.max(10, Math.min(1000, v)); }
       else if (k === "center") { if (inp.checked) delete s.center; else s.center = false; }
       else if (k === "quality") { if (inp.value === "fast") delete s.quality; else s.quality = "best"; }
-      else if (k === "angle") s.angle = +inp.value;
       else if (["nversion", "nscale", "nstrength"].includes(k)) {   // another trained version of the same network
         const me = netOf(s.model), key = k.slice(1), want = {...me, [key]: key === "scale" ? +inp.value : inp.value};
         const all = netModels(me.net), score = m => { const o = netOf(m.id); return ["version", "scale", "strength"].reduce((n, q) => n + (String(o[q]) === String(want[q]) ? (q === key ? 100 : 1) : 0), 0) + (m.downloaded ? 0.5 : 0); };
@@ -1021,6 +1126,7 @@ function putSizes(el, rows, list, landLabel) {
                            SIZES.set(st, {width: rows[i].width, height: rows[i].height}); }
     if (sel) sel.innerHTML = widthOptions(st, CHOICES.get(st));
   });
+  putTurnNotes(el, list, rows);
   el.querySelectorAll(".land:not(.auto)").forEach(x => x.remove());
   if (rows && rows.length > list.length) {
     const r = rows[rows.length - 1];
@@ -1255,9 +1361,11 @@ async function estimateAndQueue() {
       <span>Estimated time</span><b>${esc(est.est_text)}${est.reserve_note ? ` <span class="muted">(${esc(est.reserve_note)})</span>` : ""}</b>
       <span>Disk</span><span>${esc(est.disk_text)} (${est.saves} saved loops)</span>
       <span>Frames</span><span>${est.frames} at ${esc(est.size)}, loop size ${esc(est.loop)}</span>
-      <span>Per cycle</span><span>${(est.sec_per_frame_cycle * 1000).toFixed(1)} ms per frame</span>
+      <span>Per cycle</span><span>${est.later_cycles
+        ? `${est.later_cycles.first_ms.toFixed(1)} ms per frame at first, about ${est.later_cycles.end_ms.toFixed(1)} by the end (average ${est.later_cycles.average_ms.toFixed(1)})`
+        : `${(est.sec_per_frame_cycle * 1000).toFixed(1)} ms per frame`}</span>
       <span>Per save</span><span>${(est.sec_per_frame_finish * 1000).toFixed(1)} ms per frame (finish)</span>
-      <span>Measured</span><span>${est.frames_timed} frames × ${est.cycles_timed} cycles on ${esc(est.device)}, models in ${esc(est.precision)}, in ${est.seconds_taken.toFixed(0)} s</span>
+      <span>Measured</span><span>${est.frames_timed} frames × ${est.cycles_timed} cycles${est.later_cycles ? `, then a few frames for ${est.later_cycles.measured_to} cycles` : ""} on ${esc(est.device)}, models in ${esc(est.precision)}, in ${est.seconds_taken.toFixed(0)} s</span>
       <span>Saved at</span><span>${esc(est.saved_size || est.size)}</span>
     </div>
     ${(est.notes || []).map(n => `<div class="muted" style="margin-top:8px">${esc(n)}</div>`).join("")}
