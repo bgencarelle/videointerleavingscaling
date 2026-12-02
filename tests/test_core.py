@@ -714,3 +714,19 @@ def test_output_and_fixed_point_settings_checked():
                {"op": "resize", "method": "bicubic", "width": 16, "fixed_point": True, "coef_bits": 20}):
         with pytest.raises(RecipeError):
             Recipe.from_dict({**base, "cycles": {"A": [st]}}).validate()
+
+
+def test_time_left_leaves_out_getting_going(monkeypatch):
+    """A slow start (models, a resume point) isn't taken as the pace."""
+    import faceloop.engine as eng
+    now = [1000.0]
+    monkeypatch.setattr(eng.time, "time", lambda: now[0])
+    p = eng.Progress(frames_total=100, cycles=9)        # 1000 frame-steps with the lead-in
+    p.cycle, p.base = 2, 0.2
+    now[0] += 300                                        # five minutes getting going
+    assert p.eta_seconds() is None
+    p.stage_frames = 10                                  # the first frames are done
+    assert p.eta_seconds() is None                       # seen: the clock starts here
+    now[0] += 10
+    p.stage_frames = 20                                  # 10 frame-steps in 10 s
+    assert abs(p.eta_seconds() - 780) < 1e-6             # 780 left at that pace
