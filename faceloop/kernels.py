@@ -154,8 +154,10 @@ def _quant(v: float, bits: int) -> float:
 @lru_cache(maxsize=512)
 def weights_1d(n_in: int, n_out: int, method: str, antialias: bool = True,
                fixed_point: bool = False, phase_bits: int = 4, coef_bits: int = 6,
-               sigma: float = 0.5) -> torch.Tensor:
-    """Dense (n_out, n_in) float64 matrix whose rows sum to 1."""
+               sigma: float = 0.5, blur: float = 1.0) -> torch.Tensor:
+    """Dense (n_out, n_in) float64 matrix whose rows sum to 1. `blur`
+    stretches the filter (ImageMagick's filter:blur): below 1 sharper, with
+    tighter, stronger halos; above 1 softer."""
     if method not in METHODS or method in EWA:
         raise ValueError(f"unknown kernel {method!r}; choose from {METHODS}")
     if method in FREQUENCY:
@@ -193,7 +195,7 @@ def weights_1d(n_in: int, n_out: int, method: str, antialias: bool = True,
         f, support = (lambda t: math.exp(-t * t / (2 * sigma * sigma))), max(1.0, 3.0 * sigma)
     else:
         f, support = _FILTERS[method]
-    scale = max(s, 1.0) if antialias else 1.0  # widen filter when shrinking
+    scale = (max(s, 1.0) if antialias else 1.0) * blur  # widen filter when shrinking
     radius = support * scale
     for i in range(n_out):
         centre = (i + 0.5) * s  # in input units; input j centre = j + 0.5
@@ -362,7 +364,7 @@ class KernelResizer:
 
     def resize(self, x: torch.Tensor, width: int, height: int, method: str,
                antialias: bool = True, fixed_point: bool = False,
-               phase_bits: int = 4, coef_bits: int = 6, sigma: float = 0.5) -> torch.Tensor:
+               phase_bits: int = 4, coef_bits: int = 6, sigma: float = 0.5, blur: float = 1.0) -> torch.Tensor:
         """x: (N, C, H, W) float. Returns (N, C, height, width)."""
         n, c, h, w = x.shape
         if method in EWA:
@@ -375,6 +377,8 @@ class KernelResizer:
                       phase_bits=phase_bits, coef_bits=coef_bits)
             if method == "gaussian":
                 kw["sigma"] = float(sigma)
+            if blur != 1.0:
+                kw["blur"] = float(blur)
         if w != width:
             x = self._apply_w(x, self._mat(w, width, method, x.device, **kw))
             if fixed_point:

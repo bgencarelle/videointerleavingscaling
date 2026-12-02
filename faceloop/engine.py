@@ -189,7 +189,7 @@ def _kernel(x: torch.Tensor, target: Size, method: str, ctx: StepContext, **kw) 
 # is processed on its own.
 PIECE_BUDGET = 2 * 1024 ** 3                    # bytes of working memory per piece
 WORK_RAM_SHARE = 0.20     # stages between cycles stay in RAM when two fit in this share of it
-WORK_COPIES = {"xbr": 14, "dpid": 32, "chroma": 8, "resize": 6, "perceptual": 10,
+WORK_COPIES = {"xbr": 14, "dpid": 32, "chroma": 8, "enhance": 14, "composite": 60, "resize": 6, "perceptual": 10,
                "edi_mmpx": 40, "edi_dcci": 40, "edi_nedi": 90, "edi_icbi": 60, "edi_eedi2": 8, "edi_nnedi3": 8,
                "edi_scale2x": 12, "edi_scale3x": 12, "edi_2xsai": 30, "edi_super2xsai": 30, "edi_supereagle": 30,
                "edi_hqx": 6, "edi_superxbr": 60, "edi_scalefx": 120}
@@ -285,7 +285,7 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
         elif step["method"] == "perceptual":
             kw = {k: step[k] for k in ("patch",) if k in step}
         else:
-            kw = {k: step[k] for k in ("antialias", "fixed_point", "phase_bits", "coef_bits", "sigma") if k in step}
+            kw = {k: step[k] for k in ("antialias", "fixed_point", "phase_bits", "coef_bits", "sigma", "blur") if k in step}
             # a step's input is always whole 8-bit values when rounding in sRGB
             kw["_whole8"] = ctx.rounding == "srgb"
         t = _target(step, src, cur, loop)
@@ -352,11 +352,28 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
             x = _in_pieces(lambda p: squash(p, rs, step.get("axis", "x"), float(step["factor"]),
                                             step.get("down", "area"), step.get("up", "bicubic")),
                            x, cur.width * cur.height, "resize")
+    elif op == "sensor":
+        from .camera import sensor
+        x = sensor(x, step)
+    elif op == "composite":
+        from .analog import composite
+        x = _in_pieces(lambda p: composite(p, lambda t, w, h: _kernel(t, Size(w, h), "lanczos", ctx), step, ctx.cycle),
+                       x, max(cur.width * cur.height, 948 * 576), "composite")
+    elif op == "levels":
+        from .analog import levels
+        x = levels(x, step)
+    elif op == "enhance":
+        from .enhance import enhance
+        x = _in_pieces(lambda p: enhance(p, step), x, cur.width * cur.height, "enhance")
     elif op == "compress":
-        from .compress import compress, fit_size
+        from .compress import compress, fax_size, fit_size
         at = step.get("at")
-        if at:   # the way these ran at 352x240 or 176x144: shrink, compress there, enlarge back
+        if step["format"] == "fax":   # scanned onto the fax's raster, printed back as its dots
+            at = {"down": "area", "up": "nearest"}
+            tw, th = fax_size(cur.width, cur.height, step)
+        elif at:   # the way these ran at 352x240 or 176x144: shrink, compress there, enlarge back
             tw, th = fit_size(cur.width, cur.height, at)
+        if at:
             x = _in_pieces(lambda p: _kernel(compress(_kernel(p, Size(tw, th), at.get("down", "area"), ctx).clamp(0, 1),
                                                       step, ctx.cycle), cur, at.get("up", "bicubic"), ctx),
                            x, cur.width * cur.height, "resize")
@@ -370,7 +387,7 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
         raise RecipeError(f"unknown op {op!r}")
     if x_in is not None:
         # steps that work on the stored values drift there; resizes (and squash) in the light they blend in
-        stored = op in ("edi", "xbr", "compress", "chroma") or (op == "video" and step["mode"] == "fields")
+        stored = op in ("edi", "xbr", "compress", "chroma", "enhance", "sensor", "composite", "levels") or (op == "video" and step["mode"] == "fields")
         return _held(x, x_in, ctx, stored)
     return quantize(x, ctx.rounding, ctx.transfer)
 
@@ -884,7 +901,7 @@ def step_size(st: dict, cur: Size, src: Size, loop: Size | None, scale_of,
             return (tgt or cur), None, False
         raw = [cur.width * k, cur.height * k]
         return (tgt or Size(*raw)), raw, True
-    if op in ("chroma", "video", "compress", "mirror"):
+    if op in ("chroma", "video", "compress", "mirror", "enhance", "sensor", "composite", "levels"):
         return cur, None, True
     if op == "rotate":
         return (cur if int(st["angle"]) % 180 == 0 else _swap(cur)), None, True
@@ -1699,6 +1716,15 @@ def _describe_step(s: dict) -> str:
     if s["op"] == "compress":
         from .compress import describe
         return describe(s)
+    if s["op"] == "enhance":
+        from .enhance import describe as enhance_describe
+        return enhance_describe(s)
+    if s["op"] == "sensor":
+        from .camera import describe as sensor_describe
+        return sensor_describe(s)
+    if s["op"] in ("composite", "levels"):
+        from .analog import describe as analog_describe
+        return analog_describe(s)
     if s["op"] == "vsr":
         mem = s.get("memory", 1)
         how = ("each frame alone" if mem == 1 else

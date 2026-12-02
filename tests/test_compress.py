@@ -21,7 +21,8 @@ def test_every_format_keeps_the_size_and_repeats(fmt):
         y = compress_frame(a, st, cycle)
         assert y.shape == a.shape and y.dtype == np.uint8
         assert np.array_equal(y, compress_frame(a, st, cycle))
-        assert np.abs(y.astype(int) - a).mean() < 40
+        # fax is two-tone, so a colour gradient comes back far from itself
+        assert np.abs(y.astype(int) - a).mean() < (128 if fmt == "fax" else 40)
 
 
 def test_quality_matters():
@@ -247,3 +248,38 @@ def test_percent_size_and_slugs():
     for bad in ({"format": "gif", "palette": "kmeans"}, {"format": "rgb16", "dither": "fs"}, {"format": "webp", "quality": 101}):
         with pytest.raises(RecipeError):
             _recipe({"op": "compress", **bad})
+
+
+def test_webp_edge_filter():
+    from faceloop.compress import webp_filter_ok
+    if "webp" not in available() or not webp_filter_ok():
+        pytest.skip("needs libwebp")
+    a = _frame(96, 128)
+    st = {"format": "webp", "quality": 20}
+    # at its defaults the filter makes Pillow's frames, so steps without it are unchanged
+    assert np.array_equal(compress_frame(a, st), compress_frame(a, {**st, "filter_strength": 60, "filter_sharpness": 0}))
+    off, strong = (compress_frame(a, {**st, "filter_strength": v}) for v in (0, 100))
+    assert not np.array_equal(off, strong)
+    # off leaves block edges harder: bigger jumps across the 4x4 sub-block lines
+    jump = lambda y: np.abs(np.diff(y.astype(int), axis=1))[:, 3::4].mean()   # noqa: E731
+    assert jump(off) > jump(strong)
+    assert not np.array_equal(compress_frame(a, {**st, "filter_sharpness": 7}), compress_frame(a, st))
+    assert "wbp20fs0sh7" in _recipe({"op": "compress", "format": "webp", "quality": 20, "filter_strength": 0, "filter_sharpness": 7}).slug()
+    for bad in ({"filter_strength": 101}, {"filter_sharpness": 8}, {"filter_sharpness": 1.5}):
+        with pytest.raises(RecipeError):
+            _recipe({"op": "compress", "format": "webp", **bad})
+
+
+def test_h264_deblocking():
+    if "h264" not in available():
+        pytest.skip("no x264 in this PyAV")
+    a = _frame(96, 128)
+    lo, hi = (compress_frame(a, {"format": "h264", "quality": q}) for q in (5, 90))
+    assert _psnr(a, hi) > _psnr(a, lo) + 3
+    off, smooth = (compress_frame(a, {"format": "h264", "quality": 15, "deblock": d}) for d in ("off", 6))
+    assert not np.array_equal(off, smooth)
+    assert np.array_equal(compress_frame(a, {"format": "h264", "quality": 15}), compress_frame(a, {"format": "h264", "quality": 15, "deblock": 0}))
+    assert "avc15dbm3" in _recipe({"op": "compress", "format": "h264", "quality": 15, "deblock": -3}).slug()
+    for bad in ({"deblock": 7}, {"deblock": "on"}):
+        with pytest.raises(RecipeError):
+            _recipe({"op": "compress", "format": "h264", **bad})

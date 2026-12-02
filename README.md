@@ -278,7 +278,9 @@ A recipe is a JSON file with three parts:
   The size doesn't change, so there's no width.
 - `{"op": "compress", "format": "jpeg", "quality": 30}`: saved in a lossy
   format in memory and read back. `jpeg` (`quality` 50, `subsampling` 420),
-  `webp` (`quality` 0-100, 80 by default), `gif` (`colours` 256, `palette`
+  `webp` (`quality` 0-100, 80 by default; with faceloop's libwebp also
+  its edge filter: `filter_strength` 0-100, 60 by default, 0 = off, and
+  `filter_sharpness` 0 (sharpest, the default) to 7 (softest)), `gif` (`colours` 256, `palette`
   `mediancut` / `maxcoverage` / `octree`, `dither` true for
   Floyd-Steinberg, off by default: before, the dither setting was ignored
   by Pillow, so GIF steps were never dithered whatever it said), `rgb16`
@@ -288,11 +290,67 @@ A recipe is a JSON file with three parts:
   encoder's own default); `cinepak` also `strips` (1, 2, 3, 4, 8, 16, 32;
   fewer on frames too small for them); `msvideo1` (no settings in ffmpeg);
   `dv_pal` / `dv_ntsc` with a `deadzone` (0-1024, 7 by default: higher
-  drops more fine detail). Any format can run at a size, the way they were
+  drops more fine detail); `h264` (x264, each frame on its own) with a
+  `quality` and `deblock` -6 (block edges kept hard) to 6 (smoothed), 0 by
+  default, or `"off"`. More real codecs, each run by its own encoder and
+  decoder (ffmpeg's, through PyAV, every frame a keyframe), all with a
+  `quality`: `mpeg2` (DVD), `mpeg4` (DivX / Xvid), `msmpeg4v2`,
+  `msmpeg4v3` (DivX ;-) 3.11), `wmv7`, `wmv8`, `mjpeg`, `vp8`, `vp9` (libvpx)
+  and `av1` (SVT-AV1, decoded by dav1d; slow). `rpza` (Apple Video "Road
+  Pizza") takes a `threshold` 1-31 instead. Stills through their own
+  libraries: `jpeg2000` (OpenJPEG; `ratio` 2-500, 20 by default: how many
+  times smaller) and `avif` (libavif, `quality` 0-100; slow). `palette`
+  maps to a fixed system palette, as an 8-bit or 4-bit screen showed
+  pictures: `set` `websafe` (the default), `mac8`, `mac4`, `win16`, `win20`,
+  `ega`, `cga`; `dither` `fs` (Floyd-Steinberg, the default), `ordered`
+  (Bayer 8x8) or `none`. `fax` scans the frame onto a fax page (1728 dots
+  across; `page` 0.05-1 is how much of the page's width it fills, 0.25 by
+  default), at `resolution` `standard` (98 lines per inch down) or `fine`
+  (196), `mode` `photo` (dithered) or `text` (a threshold), sends it as
+  CCITT Group 3 through libtiff and prints it back dot for dot. Fax sets
+  its own size, so it takes no `at`. Any format can run at a size, the way they were
   used: `"at": {"width": 176, "height": 144, "down": "area", "up":
   "bicubic"}` fits the frames inside that box (keeping their shape), or
   `"at": {"percent": 25}` takes a share of the frame; either way they're
   compressed there and enlarged back, so the picture stays put.
+  Fed back into itself every cycle, a block codec walks the picture: it
+  leans each block towards the ones above and to its left. So in cycles
+  the block grid moves (back and forth over every position, in a fixed
+  scrambled order, in steps of two pixels where colour is at half
+  resolution) and every other cycle the codec gets the frame upside down
+  and gives it back turned the right way. Each pass is still the codec's
+  own; over 64 cycles nothing moves more than 0.2 px (WebP walked 3.5 px
+  before, H.264 1.2). Lead-in and finish run once and aren't moved or turned.
+- `{"op": "composite"}`: through a composite video signal and back, as a
+  TV decoded it: brightness and colour share one wire, colour on a
+  subcarrier, each with its broadcast bandwidth. `standard` `ntsc` (the
+  default; YIQ, 4.2 MHz) or `pal` (5 MHz, the phase switching each line),
+  `decoder` `notch` (the default: hanging dots, colour smear) or `comb`
+  (line comb, PAL with its delay line: rainbows on fine stripes). The
+  frame is sampled at four times the subcarrier (768 or 948 across; `lines`
+  `standard`, 480 / 576 down, or `frame` to keep the frame's own), and the dot pattern crawls from
+  cycle to cycle as on a screen. No noise is added.
+- `{"op": "sensor"}`: through a camera's colour filter and back: each
+  pixel keeps one of red, green or blue (`pattern` `rggb`, `bggr`, `grbg`,
+  `gbrg`) and OpenCV's demosaicing fills in the rest: `method` `bilinear`
+  (the default; zipper edges), `vng` or `ea` (edge-aware). Needs OpenCV
+  (`opencv-python-headless`, in requirements.txt).
+- `{"op": "levels"}`: a levels or gamma mix-up between systems: `mismatch`
+  `stretch` (video levels, 16-235, taken as full range, the default),
+  `squeeze` (full range taken as video levels), `mac_on_pc` or
+  `pc_on_mac` (a picture made for gamma 1.8 shown at 2.2, or the other way).
+- `{"op": "enhance", "mode": "edge"}`: sharpen, soften or edge-enhance,
+  size unchanged. `edge` (TV / VCR / DVD-mastering edge enhancement: an
+  unsharp mask on the brightness only, across the scan lines; `amount` 1,
+  `radius` 1.5 px), `unsharp` (Photoshop's unsharp mask, each colour;
+  `amount` 0.5, `radius` 1, `threshold` 0 levels), `soften` (a Gaussian blur
+  mixed in, `amount` 0-1) and `cas` (AMD's contrast-adaptive sharpening,
+  `amount` 0-1). `axis` `both` / `x` (across) / `y` (down) and `channels`
+  `luma` / `rgb` where they apply. In a loop it compounds.
+- Resizes with bilinear, the cubics, the Lanczos family, Hermite or Magic
+  Kernel take `"blur"`: 0.5-2, 1 by default; below 1 the filter is narrower
+  (sharper, tighter and stronger halos), above 1 wider (softer). The page's
+  "+ edge" button on a resize adds an edge-enhance step right after it.
 - Fixed-point resizes take `"phase_bits"` (1-8, 4 by default) and
   `"coef_bits"` (2-12, 6 by default). The saved frames' WebP quality
   (`"output": {"quality": 95, "sharp_yuv": true}`) is set under Finish.
