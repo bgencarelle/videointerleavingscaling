@@ -74,6 +74,7 @@ from typing import Any
 # Bump when pixel output for the same recipe would change.
 ENGINE_PIXELS_VERSION = 5
 
+BLURRABLE = ("bilinear", "bicubic", "lanczos", "lanczos2", "lanczos4", "lanczos8", "mitchell", "bspline", "hermite", "magic")
 KERNEL_SHORT = {"nearest": "near", "area": "area", "bilinear": "bil",
                 "bicubic": "bic", "lanczos": "lanc", "dpid": "dpid", "perceptual": "perc",
                 "lanczos2": "lanc2", "lanczos4": "lanc4", "lanczos8": "lanc8", "mitchell": "mitch",
@@ -301,6 +302,12 @@ class Recipe:
                             raise RecipeError(f"{where}: {k} is only for fixed-point")
                         if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
                             raise RecipeError(f"{where}: {k} must be {lo} to {hi}")
+                if "blur" in s:
+                    b = s["blur"]
+                    if s.get("method") not in BLURRABLE:
+                        raise RecipeError(f"{where}: sharper/softer (blur) is only for {', '.join(BLURRABLE)}")
+                    if not isinstance(b, (int, float)) or isinstance(b, bool) or not 0.5 <= b <= 2.0:
+                        raise RecipeError(f"{where}: blur must be 0.5 (sharper) to 2 (softer)")
                 if s.get("method") == "perceptual" and s.get("patch", 2) not in (2, 3, 4):
                     raise RecipeError(f"{where}: perceptual patch must be 2, 3 or 4")
                 if s.get("method") == "dpid":
@@ -402,6 +409,15 @@ class Recipe:
             elif op == "compress":
                 from .compress import validate as compress_validate
                 compress_validate(s, where)
+            elif op == "enhance":
+                from .enhance import validate as enhance_validate
+                enhance_validate(s, where)
+            elif op == "sensor":
+                from .camera import validate as sensor_validate
+                sensor_validate(s, where)
+            elif op in ("composite", "levels"):
+                from .analog import validate as analog_validate
+                analog_validate(s, where)
             elif op == "mirror":
                 if s.get("axis", "x") not in ("x", "y") or set(s) - {"op", "axis"}:
                     raise RecipeError(f"{where}: a mirror takes only an axis: x (left-right) or y (top-bottom)")
@@ -424,13 +440,13 @@ class Recipe:
     # ------------------------------------------------------- identity
     def pixel_identity(self) -> dict:
         """Everything that decides the saved pixels (not how many/when)."""
-        used = {k: self.cycles[k] for k in sorted(set(self.pattern))}
+        used = {k: [_ident_step(st) for st in self.cycles[k]] for k in sorted(set(self.pattern))}
         return {
             "v": ENGINE_PIXELS_VERSION,
-            "lead_in": self.lead_in,
+            "lead_in": [_ident_step(st) for st in self.lead_in],
             "cycles": used,
             "pattern": self.pattern,
-            "finish": self.finish,
+            "finish": [_ident_step(st) for st in self.finish],
             "rounding": self.rounding,
             "light": self.light,
             "output": self.output,
@@ -521,6 +537,14 @@ def _width_slug(w) -> str:
     return {"source": "S", "loop": "L", None: ""}.get(w, str(w))
 
 
+def _ident_step(s: dict) -> dict:
+    """A step as it counts for the folder code. Compression steps carry the
+    version of how they run (2: the grid no longer walks, the picture turns
+    every other cycle, colour converted symmetrically), so passes made before
+    and after don't share a folder; every other step is as written."""
+    return {**s, "_v": 2} if s.get("op") == "compress" else s
+
+
 def _step_slug(s: dict) -> str:
     ws = _width_slug(s.get("width"))
     if s.get("op") == "resize":
@@ -531,6 +555,8 @@ def _step_slug(s: dict) -> str:
             m += f"{s['sigma']:g}"
         if s["method"] == "perceptual" and s.get("patch", 2) != 2:
             m += f"p{s['patch']}"
+        if s.get("blur", 1.0) != 1.0:
+            m += f"b{s['blur']:g}".replace(".", "p")
         if s.get("antialias") is False:
             m += "NA"
         if s.get("fixed_point"):
@@ -580,6 +606,15 @@ def _step_slug(s: dict) -> str:
     if s.get("op") == "compress":
         from .compress import slug as compress_slug
         return compress_slug(s)
+    if s.get("op") == "enhance":
+        from .enhance import slug as enhance_slug
+        return enhance_slug(s)
+    if s.get("op") == "sensor":
+        from .camera import slug as sensor_slug
+        return sensor_slug(s)
+    if s.get("op") in ("composite", "levels"):
+        from .analog import slug as analog_slug
+        return analog_slug(s)
     if s.get("op") == "chroma":
         mx = "" if s.get("matrix", "601") == "601" else s["matrix"]
         return f"c{s.get('mode', '420')}{mx}"

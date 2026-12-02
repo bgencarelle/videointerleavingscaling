@@ -84,6 +84,8 @@ class _WebPMemoryWriter(ctypes.Structure):
 
 # indices into WebPConfig, which is all 4-byte ints/floats
 _CFG_METHOD = 2
+_CFG_FILTER_STRENGTH = 8
+_CFG_FILTER_SHARPNESS = 9
 _CFG_THREAD_LEVEL = 21
 _CFG_SHARP_YUV = 26
 
@@ -121,13 +123,18 @@ class LibWebP:
         lib.WebPPictureFree.argtypes = [ctypes.c_void_p]
         self._writer_fn = ctypes.cast(lib.WebPMemoryWrite, ctypes.c_void_p).value
 
-    def encode_rgb(self, rgb: np.ndarray, quality: float, sharp_yuv: bool, method: int = 4) -> bytes:
+    def encode_rgb(self, rgb: np.ndarray, quality: float, sharp_yuv: bool, method: int = 4, preset: int = 1,
+                   filter_strength: int | None = None, filter_sharpness: int | None = None) -> bytes:
         rgb = np.ascontiguousarray(rgb, dtype=np.uint8)
         h, w, _ = rgb.shape
         cfg = (ctypes.c_int32 * 128)()
-        if not self.lib.WebPConfigInitInternal(cfg, 1, ctypes.c_float(quality), _ABI):  # preset 1 = photo
+        if not self.lib.WebPConfigInitInternal(cfg, preset, ctypes.c_float(quality), _ABI):  # preset 1 = photo, 0 = default
             raise RuntimeError("WebPConfigInit failed (ABI mismatch?)")
         cfg[_CFG_METHOD] = int(method)
+        if filter_strength is not None:
+            cfg[_CFG_FILTER_STRENGTH] = int(filter_strength)
+        if filter_sharpness is not None:
+            cfg[_CFG_FILTER_SHARPNESS] = int(filter_sharpness)
         cfg[_CFG_THREAD_LEVEL] = 0
         cfg[_CFG_SHARP_YUV] = 1 if sharp_yuv else 0
         if not self.lib.WebPValidateConfig(cfg):

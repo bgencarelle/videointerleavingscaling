@@ -57,6 +57,8 @@ def step_label(s: dict) -> str:
             extra.append(f"λ{s.get('lambda', 1.0):g}")
         if s["method"] == "gaussian":
             extra.append(f"σ{s.get('sigma', 0.5):g}")
+        if s.get("blur", 1.0) != 1.0:
+            extra.append(("sharper" if s["blur"] < 1 else "softer") + f" x{s['blur']:g}")
         if s.get("gradual"):
             g = s["gradual"]
             extra.append("~" + {"px": f"{g['amount']:g}px", "pct": f"{g['amount']:g}%", "steps": f"{g['amount']:g}x"}[g["by"]]
@@ -77,6 +79,15 @@ def step_label(s: dict) -> str:
     if op == "compress":
         from .compress import describe
         return describe(s)
+    if op == "enhance":
+        from .enhance import describe as enhance_describe
+        return enhance_describe(s)
+    if op == "sensor":
+        from .camera import describe as sensor_describe
+        return sensor_describe(s)
+    if op in ("composite", "levels"):
+        from .analog import describe as analog_describe
+        return analog_describe(s)
     if op == "vsr":
         mem = s.get("memory", 1)
         return f"{s.get('model', 'basicvsr-reds4')} x4{' mem ' + str(mem) if mem != 1 else ''}->{ws or 'native'}"

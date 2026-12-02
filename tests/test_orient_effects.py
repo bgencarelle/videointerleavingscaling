@@ -12,18 +12,18 @@ MX, MY = {"op": "mirror", "axis": "x"}, {"op": "mirror", "axis": "y"}
 Q, H = {"op": "rotate", "angle": 90}, {"op": "rotate", "angle": 180}
 
 
-def _face():
-    yy, xx = torch.meshgrid(torch.linspace(0, 1, 48), torch.linspace(0, 1, 48), indexing="ij")
+def _face(h=48, w=48):
+    yy, xx = torch.meshgrid(torch.linspace(0, 1, h), torch.linspace(0, 1, w), indexing="ij")
     g = torch.Generator().manual_seed(5)
     base = torch.stack([0.5 + 0.3 * torch.sin(9 * xx + 4 * yy), 0.4 + 0.3 * yy * xx, 0.6 - 0.3 * torch.cos(7 * yy)])
-    return (base + 0.06 * torch.rand(3, 48, 48, generator=g)).clamp(0, 1)[None]
+    return (base + 0.06 * torch.rand(3, h, w, generator=g)).clamp(0, 1)[None]
 
 
-def _diff(step, t):
-    ctx = StepContext(src=Size(48, 48), transfer=Transfer(), light="encoded", rounding="srgb",
+def _diff(step, t, h=48, w=48):
+    ctx = StepContext(src=Size(w, h), transfer=Transfer(), light="encoded", rounding="srgb",
                       resizer=KernelResizer(), models=None)
     ctx.colour_hold = False
-    x = _face()
+    x = _face(h, w)
     ref = apply_step(x, dict(step), ctx)
     y = _orient(apply_step(_orient(x, t), dict(step), ctx), t, back=True)
     return ((y - ref).abs() * 255).mean().item()
@@ -44,9 +44,13 @@ def test_same_either_way():
 def test_different_way_round():
     for st in ({"op": "resize", "method": "nearest", "width": 21}, {"op": "resize", "method": "wavelet97", "width": 24},
                {"op": "edi", "method": "dcci", "scale": 2}, {"op": "compress", "format": "jpeg", "quality": 30}):
+        # JPEG on a frame whose blocks happen to fall the same either way up
+        # comes back the same mirrored (a DCT block flips cleanly), so give it a
+        # size that isn't a whole number of blocks, as a face crop rarely is
+        size = (50, 46) if st["op"] == "compress" else (48, 48)
         for t in (MX, MY, Q, H):
             # DCCI's creep is small on a smooth picture (0.08 here, 0.2 on a real face) but well above rounding
-            assert _diff(st, t) > (0.06 if st.get("method") == "dcci" else DIFF), (st, t)
+            assert _diff(st, t, *size) > (0.06 if st.get("method") == "dcci" else DIFF), (st, t)
 
 
 def test_only_some_ways_round():
