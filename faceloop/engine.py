@@ -575,6 +575,7 @@ class Progress:
     base: float = 0.0       # fraction already done when this run started (resume)
     folder: str = ""        # the pass folder, once known
     split: str = ""         # where the last stage's time went (as in the log)
+    _mark: tuple | None = field(default=None, repr=False)   # (time, fraction) when frames were first seen done
 
     def fraction(self) -> float:
         """Done so far: the lead-in counts as one more cycle's worth."""
@@ -586,11 +587,22 @@ class Progress:
         return min(1.0, done / (self.frames_total * (self.cycles + 1)))
 
     def eta_seconds(self) -> float | None:
+        """Time left at the rate frames have been getting done. Timed from
+        the first moment some were seen done, not from the start: getting
+        going (reading the frames, loading models, picking up a resume point)
+        can take a while, mostly after a restart, and counted in it made the
+        first estimates many times too long (hours for minutes of work)."""
         f = self.fraction()
         if f <= self.base:
             return None
-        el = time.time() - self.started
-        return el * (1 - f) / (f - self.base)
+        now = time.time()
+        if self._mark is None:
+            self._mark = (now, f)
+            return None
+        t1, f1 = self._mark
+        if f <= f1 or now - t1 < 1.0:
+            return None
+        return (now - t1) * (1 - f) / (f - f1)
 
 
 class Work:
