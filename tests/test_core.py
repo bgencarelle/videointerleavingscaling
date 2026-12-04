@@ -730,3 +730,21 @@ def test_time_left_leaves_out_getting_going(monkeypatch):
     now[0] += 10
     p.stage_frames = 20                                  # 10 frame-steps in 10 s
     assert abs(p.eta_seconds() - 780) < 1e-6             # 780 left at that pace
+
+
+def test_colour_hold_reference_is_where_the_loop_starts(tmp_path):
+    """The hold pulls toward each frame as the lead-in left it: shrinking
+    alone narrows the tones, and held toward the source file the loop would
+    be tugged back every cycle. A cycle that changes nothing stays unchanged."""
+    src, _ = _make_source(tmp_path, n=3, w=96, h=72)
+    base = {"lead_in": [{"op": "resize", "method": "area", "width": 24}], "pattern": ["A"], "iterations": 3,
+            "save_every": 3, "finish": [],
+            "cycles": {"A": [{"op": "resize", "method": "nearest", "width": 48},
+                             {"op": "resize", "method": "area", "width": "loop"}]}}   # 2x up, 2x down: unchanged
+    outs = {}
+    for hold in (0, 3):
+        r = Recipe.from_dict({**base, "colour_hold": hold})
+        res = run_pass(r, src, tmp_path / f"o{hold}", device=torch.device("cpu"), batch_size=3)
+        outs[hold] = _frames(res.folder)
+    assert outs[0].keys() == outs[3].keys()
+    assert all((outs[0][k] == outs[3][k]).all() for k in outs[0])

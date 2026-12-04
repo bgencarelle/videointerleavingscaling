@@ -63,8 +63,8 @@ class StepContext:
     models: object | None  # faceloop.models.ModelManager
     loop: Size | None = None  # size after the lead-in
     precision: str = "fp32"   # AI models: "fp32" | "fp16"
-    colour_hold: int = 3      # levels a step's tones may be pulled back toward the source frame's (hold.py); 0: off
-    marks: object | None = None   # the source frames' tone marks, (frames, 3, marks), read before the lead-in
+    colour_hold: int = 3      # levels a step's tones may be pulled back toward where the loop starts (hold.py); 0: off
+    marks: object | None = None   # each frame's tone marks after the lead-in, (frames, 3, marks)
     check: Callable[[], None] | None = None  # called before every step; may raise to stop
     cycle: int = 1            # which cycle is running (1-based; 0 in the lead-in)
     frame0: int = 0           # sequence position of the batch's first frame
@@ -342,8 +342,8 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
 
 def _held(y: torch.Tensor, x: torch.Tensor, ctx, stored: bool) -> torch.Tensor:
     """The step's output y, rounded as usual, its tones pulled toward the
-    source frame's by at most ctx.colour_hold levels (hold.py: ffmpeg's
-    curves). Each frame against its own source frame (ctx.marks, by sequence
+    frame's as the lead-in left it, by at most ctx.colour_hold levels
+    (hold.py: ffmpeg's curves). Each frame against its own (ctx.marks, by sequence
     position); without those (timing runs) against the step's input x."""
     import numpy as np
 
@@ -1381,9 +1381,13 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
         _log(f"resuming at {'the lead-in' if resume_stage == 0 else f'cycle {resume_stage}'}"
              f", frame {resume_done + 1} of {n}")
 
-    # the colour hold's reference: each source frame's tone marks (hold.py),
-    # read as the lead-in reads the frames; kept in .work/ for resuming
+    # the colour hold's reference: each frame's tone marks (hold.py) as it
+    # comes out of the lead-in, where the cycles start from (not the source
+    # file itself: shrinking it to the loop size alone moves its marks by up to
+    # 14 levels, unevenly between the colours, and the hold would tug every
+    # cycle toward a size the loop never has); kept in .work/ for resuming
     marks_file = work.path / "marks.npy"
+    marks_missing = 0
     if recipe.colour_hold > 0 and recipe.holds_colour() and recipe.iterations > 0:
         from .hold import MARKS, marks as tone_marks
         ctx.marks = None
@@ -1396,12 +1400,13 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
                 pass
         if ctx.marks is None:
             ctx.marks = np.zeros((n, 3, len(MARKS)))
-            upto = n if resume_stage > 0 else resume_done   # frames the lead-in won't read again
-            if upto:
-                _log(f"reading {upto} source frames' tones for the colour hold")
-                with ThreadPoolExecutor(max_workers=4) as rd:
-                    for k, (a, _icc) in enumerate(rd.map(load_frame, frames[:upto])):
-                        ctx.marks[k] = tone_marks(a)
+            marks_missing = n if resume_stage > 0 else resume_done   # frames the lead-in won't run again
+
+    def lead_in_marks(i, x):
+        """Marks of the lead-in's output for frames i.. (stored values)."""
+        a = (x.detach().clamp(0, 1) * 255).round().to(torch.uint8).permute(0, 2, 3, 1).cpu().numpy()
+        for k in range(a.shape[0]):
+            ctx.marks[i + k] = tone_marks(a[k])
 
     progress.frames_total = n
     progress.cycles = recipe.iterations
@@ -1453,12 +1458,12 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
             for k, (p, a) in enumerate(zip(frames[i:i + step], arrs)):
                 if a.shape[:2] != (h0, w0):
                     raise RecipeError(f"{p.name} is {a.shape[1]}x{a.shape[0]}, expected {w0}x{h0}")
-                if ctx.marks is not None:
-                    ctx.marks[i + k] = tone_marks(a)
             t1 = time.time()
             x = lead_in_chunked(arrs, recipe, ctx, chunk, device, lock)
             _sync(x.device)
             tm["steps"] += time.time() - t1
+            if ctx.marks is not None:
+                lead_in_marks(i, x)
             yield i, x
 
     def stage_cycle(ci, first):
@@ -1525,6 +1530,12 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
         completed = ci
         if recorder is not None and ci in save_pts:
             recorder.build(ci)
+
+    if marks_missing:   # a pass resumed without its marks (started before they were kept): the lead-in again
+        _log(f"running the lead-in again on {marks_missing} frames for the colour hold's reference")
+        for i in range(0, marks_missing, chunk):
+            arrs = [a for a, _icc in loader.map(load_frame, frames[i:min(marks_missing, i + chunk)])]
+            lead_in_marks(i, lead_in_chunked(arrs, recipe, ctx, chunk, device, lock))
 
     try:
         for ci in range(resume_stage, recipe.iterations + 1):
