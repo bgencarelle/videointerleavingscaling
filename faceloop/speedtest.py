@@ -83,7 +83,7 @@ def cases(models=None, only: set | None = None) -> list[dict]:
         f"fields linear at {LOOP.width}")
     add("video", {"op": "video", "mode": "squash", "axis": "x", "factor": 0.75, "down": "area", "up": "bicubic"},
         LOOP, f"squash x 0.75 at {LOOP.width}")
-    for mode in ("edge", "unsharp", "soften", "cas"):
+    for mode in ("unsharp", "gblur", "cas"):
         add("enhance", {"op": "enhance", "mode": mode}, LOOP, f"{mode} at {LOOP.width}")
     if models is not None:
         for mid, info in sorted(models.catalog.items()):

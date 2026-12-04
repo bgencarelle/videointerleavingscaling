@@ -11,7 +11,9 @@ The layers are written out here with the names of OpenMMLab's
 BasicVSRNet (mmagic / mmediting, Apache-2.0), so its released checkpoints
 load as they are; the maths follows BasicSR's basicvsr_arch.py and
 spynet_arch.py (Apache-2.0) line for line, and the result matches it
-(tests).
+(tests). Changed from the originals: rewritten for faceloop as one module,
+with the feeding below added (Apache-2.0, LICENSES/Apache-2.0.txt; see
+THIRD_PARTY_NOTICES.md).
 
 What faceloop adds is how the frames are fed (see run_vsr):
     memory      frames per window (default 1: every frame alone, no mixing).

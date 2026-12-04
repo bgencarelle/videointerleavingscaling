@@ -4,7 +4,9 @@ The architecture is ported from the authors' code (github.com/pkuxmq/
 Invertible-Image-Rescaling, commit 0ebe8f9d, codes/models/modules/
 Inv_arch.py and Subnet_constructor.py; Apache License 2.0), keeping the
 module names so their pretrained .pth files load unchanged. Training-only
-parts (Jacobians, initialisation) are left out.
+parts (Jacobians, initialisation) are left out. Changed from the original:
+rewritten for faceloop as described here (Apache-2.0, LICENSES/Apache-2.0.txt;
+see THIRD_PARTY_NOTICES.md).
 
 IRN is one invertible network used both ways:
 - down: run forward; the first 3 channels are the small image (the rest is

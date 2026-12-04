@@ -5,5 +5,4 @@ safetensors
 numpy>=1.26
 pillow>=10.4
 av>=12              # old video codecs for the compression step
-opencv-python-headless>=4.8   # camera sensor step (Bayer demosaicing)
 coremltools>=9.0; sys_platform == "darwin"  # IRN on the Neural Engine

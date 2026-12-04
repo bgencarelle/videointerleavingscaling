@@ -284,7 +284,8 @@ A recipe is a JSON file with three parts:
   `mediancut` / `maxcoverage` / `octree`, `dither` true for
   Floyd-Steinberg, off by default: before, the dither setting was ignored
   by Pillow, so GIF steps were never dithered whatever it said), `rgb16`
-  (`depth` 555 / 565, `dither` `"ordered"` for a Bayer 4x4 pattern), and 90s video codecs (need
+  (`depth` 555 / 565, by ffmpeg's own conversion, swscale, which
+  dithers with its own small ordered pattern), and 90s video codecs (need
   PyAV): `mpeg1`, `h261`, `h263`, `flv`, `rv10`, `rv20` with a `quality`;
   `cinepak`, `roq`, `svq1` with an optional `quality` (left out: the
   encoder's own default); `cinepak` also `strips` (1, 2, 3, 4, 8, 16, 32;
@@ -302,12 +303,14 @@ A recipe is a JSON file with three parts:
   times smaller) and `avif` (libavif, `quality` 0-100; slow). `palette`
   maps to a fixed system palette, as an 8-bit or 4-bit screen showed
   pictures: `set` `websafe` (the default), `mac8`, `mac4`, `win16`, `win20`,
-  `ega`, `cga`; `dither` `fs` (Floyd-Steinberg, the default), `ordered`
-  (Bayer 8x8) or `none`. `fax` scans the frame onto a fax page (1728 dots
+  `ega`, `cga`; mapped and dithered by ffmpeg's paletteuse, `dither` as
+  ffmpeg names them: `floyd_steinberg` (the default), `bayer` (ordered;
+  `bayer_scale` 0-5, 2 by default), `heckbert`, `sierra2`, `sierra2_4a`,
+  `sierra3`, `burkes`, `atkinson` or `none`. `fax` scans the frame onto a fax page (1728 dots
   across; `page` 0.05-1 is how much of the page's width it fills, 0.25 by
   default), at `resolution` `standard` (98 lines per inch down) or `fine`
-  (196), `mode` `photo` (dithered) or `text` (a threshold), sends it as
-  CCITT Group 3 through libtiff and prints it back dot for dot. Fax sets
+  (196), `mode` `photo` (dithered) or `text` (black or white at half grey), both
+  by Pillow, sends it as CCITT Group 3 through libtiff and prints it back dot for dot. Fax sets
   its own size, so it takes no `at`. Any format can run at a size, the way they were
   used: `"at": {"width": 176, "height": 144, "down": "area", "up":
   "bicubic"}` fits the frames inside that box (keeping their shape), or
@@ -319,38 +322,24 @@ A recipe is a JSON file with three parts:
   scrambled order, in steps of two pixels where colour is at half
   resolution) and every other cycle the codec gets the frame upside down
   and gives it back turned the right way. Each pass is still the codec's
-  own; over 64 cycles nothing moves more than 0.2 px (WebP walked 3.5 px
+  own; over 64 cycles nothing moves more than about 0.2 px (WebP walked 3.5 px
   before, H.264 1.2). Lead-in and finish run once and aren't moved or turned.
-- `{"op": "composite"}`: through a composite video signal and back, as a
-  TV decoded it: brightness and colour share one wire, colour on a
-  subcarrier, each with its broadcast bandwidth. `standard` `ntsc` (the
-  default; YIQ, 4.2 MHz) or `pal` (5 MHz, the phase switching each line),
-  `decoder` `notch` (the default: hanging dots, colour smear) or `comb`
-  (line comb, PAL with its delay line: rainbows on fine stripes). The
-  frame is sampled at four times the subcarrier (768 or 948 across; `lines`
-  `standard`, 480 / 576 down, or `frame` to keep the frame's own), and the dot pattern crawls from
-  cycle to cycle as on a screen. No noise is added.
-- `{"op": "sensor"}`: through a camera's colour filter and back: each
-  pixel keeps one of red, green or blue (`pattern` `rggb`, `bggr`, `grbg`,
-  `gbrg`) and OpenCV's demosaicing fills in the rest: `method` `bilinear`
-  (the default; zipper edges), `vng` or `ea` (edge-aware). Needs OpenCV
-  (`opencv-python-headless`, in requirements.txt).
-- `{"op": "levels"}`: a levels or gamma mix-up between systems: `mismatch`
-  `stretch` (video levels, 16-235, taken as full range, the default),
-  `squeeze` (full range taken as video levels), `mac_on_pc` or
-  `pc_on_mac` (a picture made for gamma 1.8 shown at 2.2, or the other way).
-- `{"op": "enhance", "mode": "edge"}`: sharpen, soften or edge-enhance,
-  size unchanged. `edge` (TV / VCR / DVD-mastering edge enhancement: an
-  unsharp mask on the brightness only, across the scan lines; `amount` 1,
-  `radius` 1.5 px), `unsharp` (Photoshop's unsharp mask, each colour;
-  `amount` 0.5, `radius` 1, `threshold` 0 levels), `soften` (a Gaussian blur
-  mixed in, `amount` 0-1) and `cas` (AMD's contrast-adaptive sharpening,
-  `amount` 0-1). `axis` `both` / `x` (across) / `y` (down) and `channels`
-  `luma` / `rgb` where they apply. In a loop it compounds.
+- `{"op": "enhance", "mode": "unsharp"}`: sharpen or soften, size
+  unchanged, through ffmpeg's own filters with their own settings (by
+  ffmpeg's names, see ffmpeg-filters): `unsharp` (`lx`, `ly` matrix size,
+  odd 3-23 and together at most 26, 5 x 5 by default; `la` amount -2..5, 1;
+  the same `cx`, `cy`, `ca` for the colour, `ca` 0 by default), `gblur`
+  (Gaussian blur: `sigma` 0.5, `sigmaV` -1 = the same, `steps` 1-6) and
+  `cas` (ffmpeg's port of AMD's contrast-adaptive sharpening: `strength`
+  0-1, 0.5 here; ffmpeg's own 0 changes almost nothing). In a loop it
+  compounds. Recipes saved with the earlier edge, unsharp or soften modes
+  load as the nearest ffmpeg filter (the matrix sized from the old radius,
+  along the old direction); levels, composite and camera sensor steps,
+  taken out for being emulations rather than existing tools, are dropped.
 - Resizes with bilinear, the cubics, the Lanczos family, Hermite or Magic
   Kernel take `"blur"`: 0.5-2, 1 by default; below 1 the filter is narrower
   (sharper, tighter and stronger halos), above 1 wider (softer). The page's
-  "+ edge" button on a resize adds an edge-enhance step right after it.
+  "+ sharpen" button on a resize adds an unsharp step right after it.
 - Fixed-point resizes take `"phase_bits"` (1-8, 4 by default) and
   `"coef_bits"` (2-12, 6 by default). The saved frames' WebP quality
   (`"output": {"quality": 95, "sharp_yuv": true}`) is set under Finish.
@@ -387,11 +376,22 @@ A recipe is a JSON file with three parts:
   sideways colour smear, the edge methods' creep, the AI's grain) while the
   saved copies still line up with the source. With 90/270 the recipe's
   widths are of the turned frame.
-- `colour_hold`: `true` (default) or `false`. After each AI step (model,
-  IRN, video AI) the broad colour and brightness are put back to what went
-  in; detail, edges and texture stay the model's. Without it the models
-  drift (waifu2x darkens, IRN turns pink). Only AI recipes' folder names
-  change with it; off adds `drift` to the name.
+- `colour_hold`: levels, `3` by default, `0` (off) to `32`. After each
+  step in the cycles, ffmpeg's curves filter pulls each colour channel's
+  tones (the levels below which 1, 10, 25, 50, 75, 90 and 99% of the pixels
+  sit) back toward the source frame's, by at most this many levels. The
+  source frame's tones are read once, as the lead-in reads the frames;
+  faceloop only reads the tones and sets the curve's points, ffmpeg changes
+  the pixels. Drift (a level or two a pass, always the same way: waifu2x
+  darkens, IRN turns pink, Cinepak turns green, MPEG-1 darkens) stays pinned
+  near the source, even across steps pushing different ways; what a tool
+  really does, usually far more than a few levels, gets through, and a
+  curve can't change detail, blocks, blur or where anything is. More levels
+  pull harder and start to swing hues where a tool mixes colours; the cost
+  is the same at any setting. `true` / `false` from older recipes read as 3
+  / 0. Turns and mirrors are left alone, and so are the steps whose point is
+  the colour: GIF, 16-bit colour, fixed palettes and fax. 0 adds `drift` to
+  the name, anything but 3 adds `hold` and the levels.
 - `output`: default `{"format": "webp", "quality": 95, "sharp_yuv": true}`;
   `"png"` also works.
 
@@ -456,3 +456,22 @@ runs/
 
 With `ncnn` installed (in requirements-dev) and the weights downloaded, the
 tests also compare the waifu2x port against the original ncnn runtime.
+
+## Licence and credits
+
+Copyright (C) 2026 Ben Gencarelle. faceloop is free software: you can
+redistribute it and/or modify it under the terms of the GNU General Public
+License as published by the Free Software Foundation, either version 3 of
+the License, or (at your option) any later version (`LICENSE`). It comes
+with no warranty.
+
+It includes code from other projects under their own licences (GPL-2.0 or
+later, LGPL-2.1 or later, MIT, BSD 3-Clause, Apache-2.0), all of which allow
+this: `THIRD_PARTY_NOTICES.md` lists each with its copyright and licence
+text. Model weights are downloaded, not included, and keep their own
+licences.
+
+`CREDITS.md` lists the people whose models, algorithms and tools this is
+built on. Philip Hofmann's (Phips) models are CC BY 4.0: where work made
+with them is shown, credit him, for example with a link to a page carrying
+that list.

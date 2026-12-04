@@ -24,7 +24,6 @@ from typing import Callable
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 
 from . import __version__
 from .colour import Transfer, curves_from_icc, quantize
@@ -54,49 +53,6 @@ def total_ram_bytes() -> int:
 
 
 # ------------------------------------------------------------- steps
-HOLD_GRID = 8   # colour hold compares the frames averaged over blocks of about 1/8 of their width
-HOLD_ROUNDS = 4
-
-
-def hold_colour(y: torch.Tensor, x: torch.Tensor, ctx, stored: bool = False) -> torch.Tensor:
-    """Steps drift: each pass shifts the colour or brightness a little and a
-    loop piles it up. AI: waifu2x darkens about 0.2 of 255 per pass, IRN's
-    enlarge tints pink. Old video codecs' colour conversions round (40
-    passes: Cinepak turns green, MPEG-1 darkens 47). Classic filters too, in
-    combination: nearest shrink then bicubic grow lifts the darks (+24 in 30
-    cycles on a test face), Super Eagle and hq2x darken 3-4 in 30. So every
-    step in a cycle is held (turns and mirrors excepted). This keeps the
-    output's coarse colour (block averages) equal to the input's and leaves everything finer than that
-    (detail, edges, texture, noise) as the model made it. The averages are
-    taken the way the recipe's resizes blend (linear light or the stored
-    values): measured over 25 cycles, holding them any other way fights the
-    resizes and can drift more than no hold at all.
-    stored=True holds the averages of the stored values whatever the light
-    setting: codecs work on the stored values, so their drift is there (held
-    in linear light, codec noise pushes the stored averages up: +14 red in
-    20 passes of MPEG-1 on a test face).
-    y: the step's output, x: its input (encoded 0..1, any sizes)."""
-    if not ctx.colour_hold or ctx.cycle < 1:   # only in cycles: the lead-in and finish run once, nothing piles up
-        return y
-    tr = ctx.transfer
-    lin = ctx.light == "linear" and not stored
-    X, Y = (tr.decode(x), tr.decode(y)) if lin else (x, y)
-    hy, wy = Y.shape[-2:]
-    cw = max(1, min(X.shape[-1], wy) // HOLD_GRID)
-    ch = max(1, round(cw * hy / wy))
-    lo_x = ctx.resizer.resize(X, cw, ch, "area")
-    del X
-    # a few rounds: the smooth (bilinear) correction and clipping at black and
-    # white leave some of the difference the first time; steps that pile up
-    # detail (BasicVSR) need the rounds
-    for _ in range(HOLD_ROUNDS):
-        diff = lo_x - ctx.resizer.resize(Y, cw, ch, "area")   # always all rounds: frames stay independent of their batch
-        corr = F.interpolate(diff, size=(hy, wy), mode="bilinear", align_corners=False)
-        Y = Y.add_(corr).clamp_(0, 1)   # in place: frames here can be big
-        del corr
-    return tr.encode(Y) if lin else Y
-
-
 @dataclass
 class StepContext:
     src: Size
@@ -107,7 +63,8 @@ class StepContext:
     models: object | None  # faceloop.models.ModelManager
     loop: Size | None = None  # size after the lead-in
     precision: str = "fp32"   # AI models: "fp32" | "fp16"
-    colour_hold: bool = True  # steps in cycles keep their input's coarse colour (see hold_colour)
+    colour_hold: int = 3      # levels a step's tones may be pulled back toward the source frame's (hold.py); 0: off
+    marks: object | None = None   # the source frames' tone marks, (frames, 3, marks), read before the lead-in
     check: Callable[[], None] | None = None  # called before every step; may raise to stop
     cycle: int = 1            # which cycle is running (1-based; 0 in the lead-in)
     frame0: int = 0           # sequence position of the batch's first frame
@@ -189,7 +146,7 @@ def _kernel(x: torch.Tensor, target: Size, method: str, ctx: StepContext, **kw) 
 # is processed on its own.
 PIECE_BUDGET = 2 * 1024 ** 3                    # bytes of working memory per piece
 WORK_RAM_SHARE = 0.20     # stages between cycles stay in RAM when two fit in this share of it
-WORK_COPIES = {"xbr": 14, "dpid": 32, "chroma": 8, "enhance": 14, "composite": 60, "resize": 6, "perceptual": 10,
+WORK_COPIES = {"xbr": 14, "dpid": 32, "chroma": 8, "enhance": 14, "resize": 6, "perceptual": 10,
                "edi_mmpx": 40, "edi_dcci": 40, "edi_nedi": 90, "edi_icbi": 60, "edi_eedi2": 8, "edi_nnedi3": 8,
                "edi_scale2x": 12, "edi_scale3x": 12, "edi_2xsai": 30, "edi_super2xsai": 30, "edi_supereagle": 30,
                "edi_hqx": 6, "edi_superxbr": 60, "edi_scalefx": 120}
@@ -277,8 +234,9 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
         return _orient(x, step)
     # turned a quarter: "source", "loop" and widths are the turned frame's
     src, loop = (ctx.src, ctx.loop) if ctx.turn % 180 == 0 else (_swap(ctx.src), _swap(ctx.loop))
-    # the colour hold (see hold_colour and _held): every step in a cycle
-    x_in = x if ctx.colour_hold and ctx.cycle >= 1 else None
+    # the colour hold (see hold.py and _held): every step in a cycle
+    from .recipe import unheld
+    x_in = x if ctx.colour_hold > 0 and ctx.cycle >= 1 and not unheld(step) else None
     if op == "resize":
         if step["method"] == "dpid":
             kw = {"lam": step.get("lambda", 1.0)}
@@ -352,16 +310,6 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
             x = _in_pieces(lambda p: squash(p, rs, step.get("axis", "x"), float(step["factor"]),
                                             step.get("down", "area"), step.get("up", "bicubic")),
                            x, cur.width * cur.height, "resize")
-    elif op == "sensor":
-        from .camera import sensor
-        x = sensor(x, step)
-    elif op == "composite":
-        from .analog import composite
-        x = _in_pieces(lambda p: composite(p, lambda t, w, h: _kernel(t, Size(w, h), "lanczos", ctx), step, ctx.cycle),
-                       x, max(cur.width * cur.height, 948 * 576), "composite")
-    elif op == "levels":
-        from .analog import levels
-        x = levels(x, step)
     elif op == "enhance":
         from .enhance import enhance
         x = _in_pieces(lambda p: enhance(p, step), x, cur.width * cur.height, "enhance")
@@ -387,37 +335,31 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
         raise RecipeError(f"unknown op {op!r}")
     if x_in is not None:
         # steps that work on the stored values drift there; resizes (and squash) in the light they blend in
-        stored = op in ("edi", "xbr", "compress", "chroma", "enhance", "sensor", "composite", "levels") or (op == "video" and step["mode"] == "fields")
+        stored = op in ("edi", "xbr", "compress", "chroma", "enhance") or (op == "video" and step["mode"] == "fields")
         return _held(x, x_in, ctx, stored)
     return quantize(x, ctx.rounding, ctx.transfer)
 
 
-_BAYER = None
-
-
 def _held(y: torch.Tensor, x: torch.Tensor, ctx, stored: bool) -> torch.Tensor:
-    """The step's output y rounded as usual, then held against its input x.
-    The drift is measured on the rounded output (what the next step gets:
-    rounding alone pulls some steps back, and correcting that again would
-    overshoot). Many steps drift by less than half a level per pixel (hq2x:
-    -0.37 of 255 a pass), which plain rounding would undo every time while
-    it piles up; so the correction goes in as whole levels on a share of the
-    pixels (ordered dither, shifted each cycle), keeping the block averages.
-    Where a step doesn't drift, nothing changes."""
-    global _BAYER
+    """The step's output y, rounded as usual, its tones pulled toward the
+    source frame's by at most ctx.colour_hold levels (hold.py: ffmpeg's
+    curves). Each frame against its own source frame (ctx.marks, by sequence
+    position); without those (timing runs) against the step's input x."""
+    import numpy as np
+
+    from . import ffilter
+    from .hold import marks, pull
     q = quantize(y, ctx.rounding, ctx.transfer)
-    held = hold_colour(q.clone(), x, ctx, stored=stored)
-    if ctx.rounding != "srgb":   # rounding in linear light: levels aren't even steps of the stored values
-        return quantize(held, ctx.rounding, ctx.transfer)
-    if _BAYER is None or _BAYER.device != y.device:
-        b = torch.tensor([[0, 2], [3, 1]], dtype=torch.float32)
-        for _ in range(2):   # 8x8 Bayer matrix
-            b = torch.cat([torch.cat([4 * b, 4 * b + 2], 1), torch.cat([4 * b + 3, 4 * b + 1], 1)], 0)
-        _BAYER = ((b + 0.5) / 64).to(y.device)
-    h, w = y.shape[-2:]
-    t = _BAYER.roll(((ctx.cycle * 3) % 8, (ctx.cycle * 5) % 8), (0, 1)).repeat(-(-h // 8), -(-w // 8))[:h, :w]
-    corr = (held - q).mul_(255.0).add_(t).floor_()
-    return q.mul_(255.0).round_().add_(corr).clamp_(0, 255).div_(255.0)   # exact levels, as quantize gives
+    a = (q.clamp(0, 1) * 255).round().to(torch.uint8).permute(0, 2, 3, 1).cpu().numpy()
+    n = a.shape[0]
+    if ctx.marks is not None:
+        refs = ctx.marks[ctx.frame0:ctx.frame0 + n]
+    else:
+        xi = (x.clamp(0, 1) * 255).round().to(torch.uint8).permute(0, 2, 3, 1).cpu().numpy()
+        refs = [marks(f) for f in xi]
+    out = ffilter.map_indices(n, lambda k: pull(a[k], refs[k], ctx.colour_hold))
+    t = torch.from_numpy(np.stack(out)).permute(0, 3, 1, 2).to(y.device, torch.float32) / 255.0
+    return quantize(t, ctx.rounding, ctx.transfer)
 
 
 def run_steps(x: torch.Tensor, steps: list[dict], ctx: StepContext, land: Size | None,
@@ -913,7 +855,7 @@ def step_size(st: dict, cur: Size, src: Size, loop: Size | None, scale_of,
             return (tgt or cur), None, False
         raw = [cur.width * k, cur.height * k]
         return (tgt or Size(*raw)), raw, True
-    if op in ("chroma", "video", "compress", "mirror", "enhance", "sensor", "composite", "levels"):
+    if op in ("chroma", "video", "compress", "mirror", "enhance"):
         return cur, None, True
     if op == "rotate":
         return (cur if int(st["angle"]) % 180 == 0 else _swap(cur)), None, True
@@ -1054,7 +996,7 @@ def describe_plan(recipe: Recipe, src: Size, models=None, cycles: dict | None = 
     sets = ["8-bit rounding " + ("in linear light" if recipe.rounding == "linear" else "in sRGB"),
             "resizes " + ("in linear light" if recipe.light == "linear" else "on the stored values")]
     if recipe.holds_colour():
-        sets.append("colour hold " + ("on" if recipe.colour_hold else "off"))
+        sets.append(f"colour hold within {recipe.colour_hold} levels of the source" if recipe.colour_hold else "colour hold off")
     if recipe.model_ids():
         sets.append("AI " + ("half precision" if recipe.precision == "fp16" else "full precision"))
     lines.append("  settings: " + ", ".join(sets))
@@ -1439,6 +1381,28 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
         _log(f"resuming at {'the lead-in' if resume_stage == 0 else f'cycle {resume_stage}'}"
              f", frame {resume_done + 1} of {n}")
 
+    # the colour hold's reference: each source frame's tone marks (hold.py),
+    # read as the lead-in reads the frames; kept in .work/ for resuming
+    marks_file = work.path / "marks.npy"
+    if recipe.colour_hold > 0 and recipe.holds_colour() and recipe.iterations > 0:
+        from .hold import MARKS, marks as tone_marks
+        ctx.marks = None
+        if resume_stage or resume_done:
+            try:
+                m = np.load(marks_file)
+                if m.shape == (n, 3, len(MARKS)):
+                    ctx.marks = m
+            except (OSError, ValueError):
+                pass
+        if ctx.marks is None:
+            ctx.marks = np.zeros((n, 3, len(MARKS)))
+            upto = n if resume_stage > 0 else resume_done   # frames the lead-in won't read again
+            if upto:
+                _log(f"reading {upto} source frames' tones for the colour hold")
+                with ThreadPoolExecutor(max_workers=4) as rd:
+                    for k, (a, _icc) in enumerate(rd.map(load_frame, frames[:upto])):
+                        ctx.marks[k] = tone_marks(a)
+
     progress.frames_total = n
     progress.cycles = recipe.iterations
     progress.batches = -(-n // bs)
@@ -1486,9 +1450,11 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
             arrs = [f.result()[0] for f in nxt]
             nxt = read(i + step)
             tm["read"] += time.time() - t1
-            for p, a in zip(frames[i:i + step], arrs):
+            for k, (p, a) in enumerate(zip(frames[i:i + step], arrs)):
                 if a.shape[:2] != (h0, w0):
                     raise RecipeError(f"{p.name} is {a.shape[1]}x{a.shape[0]}, expected {w0}x{h0}")
+                if ctx.marks is not None:
+                    ctx.marks[i + k] = tone_marks(a)
             t1 = time.time()
             x = lead_in_chunked(arrs, recipe, ctx, chunk, device, lock)
             _sync(x.device)
@@ -1553,6 +1519,8 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
         tm["save wait"] += time.time() - t1
         if ci == 0 and ctx.loop is not None:
             work.set_loop(ctx.loop)
+        if ci == 0 and ctx.marks is not None:
+            np.save(marks_file, ctx.marks)
         work.complete(ci, persist=ci in save_pts)
         completed = ci
         if recorder is not None and ci in save_pts:
@@ -1731,12 +1699,6 @@ def _describe_step(s: dict) -> str:
     if s["op"] == "enhance":
         from .enhance import describe as enhance_describe
         return enhance_describe(s)
-    if s["op"] == "sensor":
-        from .camera import describe as sensor_describe
-        return sensor_describe(s)
-    if s["op"] in ("composite", "levels"):
-        from .analog import describe as analog_describe
-        return analog_describe(s)
     if s["op"] == "vsr":
         mem = s.get("memory", 1)
         how = ("each frame alone" if mem == 1 else

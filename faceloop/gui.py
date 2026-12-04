@@ -498,7 +498,7 @@ class App:
         from .compress import available, takes_quality, webp_filter_ok
         return {"models": rows, "device": str(self.device), "weights": str(self.models.weights_dir),
                 "compress": list(available()), "compress_quality": [f for f in available() if takes_quality(f)],
-                "webp_filter": webp_filter_ok(), "sensor": _have_cv2()}
+                "webp_filter": webp_filter_ok()}
 
     # ---------------------------------------------------------- models tab
     def _busy(self) -> str | None:
@@ -1203,15 +1203,11 @@ class App:
         return any(p.is_relative_to(r) for r in self.allowed_roots())
 
 
-def _have_cv2() -> bool:
-    from .camera import have
-    return have()
-
-
 def _ident_of(folder: Path) -> str | None:
     """What a saved pass makes (Recipe.ident), from its recipe.json."""
     try:
-        return Recipe.from_dict(_saved_recipe(json.loads((folder / "recipe.json").read_text(encoding="utf-8")))).ident()
+        # as the pass ran it: one made with a step since taken out isn't the same as its replacement
+        return Recipe.from_dict(_saved_recipe(json.loads((folder / "recipe.json").read_text(encoding="utf-8"))), migrate=False).ident()
     except Exception:
         return None
 
@@ -1219,7 +1215,7 @@ def _ident_of(folder: Path) -> str | None:
 def _describe(info: dict) -> str:
     """The catalog's one-line summary, for a pass with no catalog row yet (running or stopped)."""
     try:
-        return describe_recipe(Recipe.from_dict(_saved_recipe(info)))
+        return describe_recipe(Recipe.from_dict(_saved_recipe(info), migrate=False))   # as it ran
     except Exception:
         return ""
 

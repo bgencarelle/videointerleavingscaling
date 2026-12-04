@@ -64,6 +64,6 @@ def test_only_some_ways_round():
 
 def test_dithers_depend_on_the_way_round():
     gif = {"op": "compress", "format": "gif", "colours": 16, "dither": True}
-    rgb = {"op": "compress", "format": "rgb16", "dither": "ordered"}
+    rgb = {"op": "compress", "format": "palette", "set": "win16", "dither": "bayer"}
     for st in (gif, rgb):
         assert min(_diff(st, t) for t in (MX, MY, Q, H)) > DIFF / 3, st

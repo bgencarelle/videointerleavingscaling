@@ -102,15 +102,17 @@ def test_video_codecs_hold_colour_in_a_loop():
         pytest.skip("no PyAV here")
     x0 = torch.from_numpy(_frame(64, 48)).permute(2, 0, 1)[None].float() / 255
     drift = {}
-    for hold, light in ((True, "encoded"), (True, "linear"), (False, "encoded")):
+    from faceloop.hold import marks
+    src_marks = np.stack([marks(_frame(64, 48))])
+    for hold, light in ((3, "encoded"), (3, "linear"), (0, "encoded")):
         ctx = StepContext(src=Size(48, 64), transfer=Transfer(), light=light, rounding="srgb",
                           resizer=KernelResizer(), models=None, colour_hold=hold)
-        ctx.cycle = 1
+        ctx.cycle, ctx.marks = 1, src_marks
         x = x0
         for _ in range(15):
             x = apply_step(x, {"op": "compress", "format": fmt}, ctx)
         drift[hold, light] = (x - x0).mean((0, 2, 3)).abs().max().item() * 255
-    assert drift[True, "encoded"] < 1.5 and drift[True, "linear"] < 1.5 < drift[False, "encoded"]
+    assert drift[3, "encoded"] < 2.5 and drift[3, "linear"] < 2.5 < drift[0, "encoded"], drift   # held: within the window
     r = _recipe({"op": "compress", "format": "cinepak"})
     assert r.holds_colour()
 
@@ -210,16 +212,15 @@ def test_gif_dither_and_palettes():
         assert len(np.unique(y.reshape(-1, 3), axis=0)) <= 16
 
 
-def test_rgb16_ordered_dither():
+def test_rgb16_by_ffmpeg():
     a = _frame(64, 64)
-    plain, dith = (compress_frame(a, {"format": "rgb16", **d}) for d in ({}, {"dither": "ordered"}))
-    assert not np.array_equal(plain, dith)
-    assert np.abs(dith.astype(int) - a).max() <= 9              # within a level of 5-bit (8.2) either way
-    for y in (plain, dith):                                   # still only 32 levels a channel
-        assert len(np.unique(y[..., 0])) <= 32
-    # averaged over a 4x4 tile the dither is closer to the original than plain rounding
-    blk = lambda y: y.astype(float).reshape(16, 4, 16, 4, 3).mean((1, 3))   # noqa: E731
-    assert np.abs(blk(dith) - blk(a)).mean() < np.abs(blk(plain) - blk(a)).mean()
+    for depth, gl in (("555", 32), ("565", 64)):
+        y = compress_frame(a, {"format": "rgb16", "depth": depth})
+        assert len(np.unique(y[..., 0])) <= 32 and len(np.unique(y[..., 1])) <= gl
+        assert np.abs(y.astype(int) - a).max() <= 24           # within a level or two: swscale dithers to 15/16 bits
+    import av
+    want = av.VideoFrame.from_ndarray(a, format="rgb24").reformat(format="rgb555le").to_ndarray(format="rgb24")
+    assert np.array_equal(compress_frame(a, {"format": "rgb16"}), want)   # exactly ffmpeg's
 
 
 def test_webp_step():
@@ -245,7 +246,7 @@ def test_percent_size_and_slugs():
     names = [_recipe({"op": "compress", "format": "gif", **d}).slug() for d in ({}, {"dither": False}, {"dither": True})]
     assert "gif256_" in names[0] + "_" or names[0].count("gif256") == 1
     assert "gif256nd" in names[1] and "gif256d" in names[2] and len(set(names)) == 3
-    for bad in ({"format": "gif", "palette": "kmeans"}, {"format": "rgb16", "dither": "fs"}, {"format": "webp", "quality": 101}):
+    for bad in ({"format": "gif", "palette": "kmeans"}, {"format": "rgb16", "depth": "444"}, {"format": "webp", "quality": 101}):
         with pytest.raises(RecipeError):
             _recipe({"op": "compress", **bad})
 

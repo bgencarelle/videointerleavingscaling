@@ -7,8 +7,8 @@ scale2x, scale3x
     an input pixel; colours are compared as exact 8-bit values.
 2xsai, super2xsai, supereagle
     Derek Liauw Kie Fa's 2xSaI, Super 2xSaI and Super Eagle, ported from
-    ScummVM's graphics/scaler/sai.cpp (GPL-3.0-or-later, so this file is
-    too), with ScummVM's 8-bit integer blends, including the one that reads
+    ScummVM's graphics/scaler/sai.cpp (copyright the ScummVM Team;
+    GPL-3.0-or-later, so this file is too), with ScummVM's 8-bit integer blends, including the one that reads
     the second colour's low bits twice in its 6:1:1 mix. Each builds its 2x2
     block from the pixel and the ones right of and below it, which moves the
     picture up and left (2xSaI by half a new pixel each way, Super 2xSaI half
@@ -23,13 +23,14 @@ hqx
 superxbr
     Hyllian's Super-xBR, passes 0-2 of libretro's super-xbr.slangp
     (slang-shaders commit 02bf134555c4595bd6b69be89feaff923da83754, MIT,
-    Copyright (c) 2015 Hyllian), with the preset's settings: mode 1
+    Copyright (c) 2015 Hyllian; licence text in THIRD_PARTY_NOTICES.md), with the preset's settings: mode 1
     ("details"), edge strength 3 in every pass, filter weight 0 in pass 0
     and 1 in the others. Pass 2 already puts the result on the right pixel
     centres; the preset's display passes after it (jinc2 to the screen size,
     deblur) aren't part of the 2x step and are left out.
 scalefx
-    Sp00kyFox's ScaleFX (MIT, Copyright (c) 2016 Sp00kyFox), the five
+    Sp00kyFox's ScaleFX (MIT, Copyright (c) 2016 Sp00kyFox; licence text
+    in THIRD_PARTY_NOTICES.md), the five
     passes of libretro's scalefx.slangp at the same commit, x3 (x9 by
     running it twice), with its defaults (threshold 0.5, filter AA on,
     filter corners on). Every output pixel is a copy of the input pixel

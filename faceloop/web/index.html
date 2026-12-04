@@ -218,8 +218,8 @@
       <b>Linear light</b> blends like real light (bright edges stay bright), but in a loop textured areas slowly get brighter.</div>
     <div class="row">
       <label class="f">Colour</label>
-      <label><input type="checkbox" id="hold" data-def="1"> hold the colours steady in the cycles</label></div>
-    <div class="hint">Every kind of step shifts colour a little on each pass, and a loop piles that up. With this on, each cycle step keeps the broad colour and brightness of what went in; its detail, edges, blocks, noise and texture stay as the step made them. The lead-in and finish run once, so they're left alone.
+      <label>hold the colours within <input type="number" id="hold" min="0" max="32" step="1" style="width:56px" value="3"> levels of the source each step <span class="muted">(default 3; 0 = off)</span></label></div>
+    <div class="hint">Every kind of step shifts colour a little on each pass, and a loop piles that up. After each cycle step, ffmpeg's curves pull each colour's shadows, darks, mids and highlights back toward the source frame's, by at most this many levels. Drift (a level or two a pass, always the same way) stays pinned; what a tool really does, usually far more, gets through, and detail, blocks, blur and the decay stay the tool's own. 3 holds every drift measured so far; more pulls harder and starts to swing hues; 0 lets the colours drift. It costs the same at any setting. The lead-in and finish run once, so they're left alone, and so are steps whose point is the colour: GIF, 16-bit colour, fixed palettes and fax.
       <ul><li>AI models: waifu2x darkens, IRN turns pink</li>
         <li>old video codecs: Cinepak turns green, MPEG-1 darkens</li>
         <li>classic filters in combination: nearest shrink then bicubic grow lifts the darks; Super Eagle and hq2x darken</li></ul></div>
@@ -394,6 +394,7 @@ const KERNEL_LABEL = {nearest: "Nearest", area: "Area (box average)", bilinear: 
   perceptual: "perceptual (Öztireli)"};
 const NO_AA = ["nearest", "area", "dpid", "perceptual", "wavelet53", "wavelet97"];
 const keepBlur = s => { if (s.op === "resize" && !BLURRABLE.includes(s.method)) delete s.blur; };
+const dropFP = s => { delete s.fixed_point; delete s.phase_bits; delete s.coef_bits; };   // the bit depths go with it
 const NO_FP = m => m.startsWith("ewa_") || ["dct", "fft", "wavelet53", "wavelet97", "nearest", "dpid", "perceptual"].includes(m);   // fixed-point changes nothing there
 // the "edge & pixel-art upscaler" step type; xBR is its own op underneath
 // (recipes: {"op": "xbr"}), NNEDI3 (a small neural net) is listed under AI
@@ -405,10 +406,11 @@ const EDI_GROUPS = [
   ["sharpening, strong halos", [["icbi", "ICBI"]]],
 ];
 // the four step types, and which one a step belongs to
-const KINDS = [["resize", "resize"], ["edge", "edge & pixel-art upscaler"], ["ai", "AI"], ["fx", "colour & video effect"], ["enhance", "sharpen / soften / edge enhance"], ["orient", "turn / mirror"]];
-const ENHANCE = [["edge", "edge enhancement (TV, VCR, DVD look)"], ["unsharp", "unsharp mask (Photoshop)"], ["cas", "contrast-adaptive sharpen (AMD CAS)"], ["soften", "soften (blur)"]];
-const ENH_DEF = {edge: {amount: 1, radius: 1.5, threshold: 0, axis: "x", channels: "luma"}, unsharp: {amount: 0.5, radius: 1, threshold: 0, axis: "both", channels: "rgb"},
-  soften: {amount: 1, radius: 1, axis: "both", channels: "rgb"}, cas: {amount: 0.5, channels: "rgb"}};
+const KINDS = [["resize", "resize"], ["edge", "edge & pixel-art upscaler"], ["ai", "AI"], ["fx", "colour & video effect"], ["enhance", "sharpen / soften (ffmpeg)"], ["orient", "turn / mirror"]];
+const ENHANCE = [["unsharp", "unsharp mask (ffmpeg unsharp)"], ["gblur", "soften: Gaussian blur (ffmpeg gblur)"], ["cas", "contrast-adaptive sharpen (ffmpeg cas, AMD's)"]];
+// ffmpeg's own settings and defaults (cas: ffmpeg's 0 does next to nothing, so 0.5 here)
+const ENH_DEF = {unsharp: {lx: 5, ly: 5, la: 1, cx: 5, cy: 5, ca: 0}, gblur: {sigma: 0.5, sigmaV: -1, steps: 1}, cas: {strength: 0.5}};
+const ENH_RANGE = {lx: [3, 23], ly: [3, 23], cx: [3, 23], cy: [3, 23], la: [-2, 5], ca: [-2, 5], sigma: [0, 1024], sigmaV: [-1, 1024], steps: [1, 6], strength: [0, 1]};
 const BLURRABLE = ["bilinear", "bicubic", "lanczos", "lanczos2", "lanczos4", "lanczos8", "mitchell", "bspline", "hermite", "magic"];
 const ORIENTS = [["r90", "turn 90° counter-clockwise", {op: "rotate", angle: 90}], ["r270", "turn 90° clockwise", {op: "rotate", angle: 270}],
   ["r180", "turn 180°", {op: "rotate", angle: 180}], ["mx", "mirror left ↔ right", {op: "mirror", axis: "x"}], ["my", "mirror top ↕ bottom", {op: "mirror", axis: "y"}]];
@@ -433,7 +435,7 @@ function defaultForKind(kind) {
   if (kind === "ai") return defaultStep("model");
   if (kind === "fx") return defaultStep("chroma");
   if (kind === "orient") return defaultStep("rotate");
-  if (kind === "enhance") return {op: "enhance", mode: "edge"};
+  if (kind === "enhance") return {op: "enhance", mode: "unsharp"};
   return defaultStep("resize");
 }
 const EDI_SCALES = {scale3x: [3, 9], hqx: [2, 3, 4], scalefx: [3, 9]};
@@ -475,16 +477,9 @@ function netModels(net) { return MODELS.filter(m => netOf(m.id).net === net); }
 const EDI_CENTRABLE = ["dcci", "nedi", "icbi", "eedi2", "nnedi3", "2xsai", "super2xsai", "supereagle"];
 // what each thing does: shown under each step and setting (header "Hints" hides them)
 const HINT = {
-  composite: "Composite video, as the standard defines it: brightness and colour share one signal, colour on a subcarrier at 3.58 MHz (NTSC) or 4.43 MHz (PAL), then pulled apart again by the set. Notch sets: softer picture, dots crawling along colour edges, rainbows on fine stripes. Comb sets: sharper, colour smeared down the lines, dots hanging on horizontal colour edges. Laid on the standard's 480 or 576 lines and back. No noise or tape faults added.",
-  sensor: "A camera sensor: each pixel keeps only the colour its filter lets through (half green, a quarter red, a quarter blue), then full colour is rebuilt with OpenCV's demosaicing. Bilinear zips edges and puts false colour on fine detail; VNG (dcraw's) and edge-aware do less of that, differently.",
-  levels: {stretch: "Video stores black at 16 and white at 235; expanding that to 0–255 once too often crushes the darks, blows the lights and saturates colour. Inside cycles the colour hold pulls the overall brightness back, so it shows most in the lead-in or finish.",
-    squeeze: "Full range squeezed into video levels (16–235) and never expanded back: grey blacks, dull whites, weaker colour. Inside cycles the colour hold pulls much of it back.",
-    mac_on_pc: "A picture made on a Mac (gamma 1.8) shown on a PC (gamma 2.2): darker midtones. Inside cycles the colour hold pulls much of it back.",
-    pc_on_mac: "A picture made on a PC shown on a Mac: lighter midtones. Inside cycles the colour hold pulls much of it back."},
-  enh: {edge: "Edge enhancement as TVs, VCRs, camcorders and DVD mastering did it: an unsharp mask on the brightness only, across the scan lines, so light and dark halos sit beside vertical edges. More amount or radius: bigger, brighter halos. In a loop they ring outward.",
-    unsharp: "Photoshop's unsharp mask: adds back the difference from a blurred copy, each colour on its own. The threshold leaves smooth areas (skin, noise) alone.",
-    cas: "AMD's contrast-adaptive sharpening (from games, 2019): sharpens soft areas more and strong edges less, so it halos less than an unsharp mask.",
-    soften: "Mixes in a Gaussian blur: amount 1 is all blur. Across only softens like a worn tape."},
+  enh: {unsharp: "ffmpeg's unsharp filter: adds back the difference from a blurred copy, over a matrix of lx × ly pixels (wider: broader halos). Amount above 0 sharpens, below 0 blurs; brightness and colour each have their own (colour is left alone by default). A wide, short matrix sharpens mostly across.",
+    gblur: "ffmpeg's gblur: a Gaussian blur, sigma in pixels; sigmaV sets up-and-down on its own (−1: the same). More steps: a closer Gaussian.",
+    cas: "ffmpeg's cas, its port of AMD's contrast-adaptive sharpening (from games, 2019): sharpens soft areas more and strong edges less, so it halos less than an unsharp mask."},
   op: {
     resize: "Changes the size with the filter you pick. The only step that resizes to a size you choose.",
     model: "AI: an image upscaler at its fixed factor; keeps its own output size (add a resize after it to change that).",
@@ -493,7 +488,7 @@ const HINT = {
     xbr: "Hyllian's xBR pixel-art upscaler: turns stair-step diagonals into clean lines, keeps flat areas flat.",
     edi: "An upscaler that follows edges (from video deinterlacing) or emulator pixel-art rules. Keeps its own output size.",
     chroma: "Lowers the colour resolution like a video codec; brightness stays sharp, the size doesn't change.",
-    enhance: "Sharpens, softens or edge-enhances without changing the size. In a loop it compounds: halos ring outward and contrast at edges climbs; the colour hold keeps the overall brightness.",
+    enhance: "Sharpens or softens with ffmpeg's own filters, without changing the size. In a loop it compounds: halos ring outward and contrast at edges climbs; the colour hold keeps the overall brightness.",
     video: "Old video effects: interlacing, or squeezing one axis and stretching it back.",
     compress: "Saves each frame in memory in a lossy format and reads it back, like a real file. Block edges move a few pixels each cycle, so they spread over the frame instead of digging into the same lines; the picture itself doesn't move. The size menu runs it at a size, the way these formats were used (176×144 video calls, 352×240 Video CD): the frames shrink to fit, are compressed there and grow back, so the blocks come out as big as they looked then.",
     mirror: "Flips the frames (lossless). The steps after it work on the mirrored picture, so anything that leans one way (nearest's choices, pixel-art rules, the edge methods' creep, interlace fields, AI grain) leans the other way; the ↻ lines say which steps that changes. If this part doesn't flip them back itself, it does so automatically at its end, so saved frames stand like the source and masks still fit.",
@@ -559,7 +554,7 @@ const HINT = {
     webp: "WebP (lossy): 16×16 blocks like a video keyframe, smoothed rather than blocky, 4:2:0 colour; low quality = smears and soft blotches. Pillow's default quality is 80. Its edge filter smooths block edges after decoding (0 = off: hard blocks); its sharpness decides how much real edges are spared (0 sharpest .. 7 softest).",
     jpeg2000: "JPEG 2000 (OpenJPEG): wavelets instead of blocks, so low ratios blur and ring rather than block. Ratio = how many times smaller than raw.",
     avif: "AVIF (AV1 stills): smooth, smeared detail and clean edges; low quality turns skin to plastic. Pillow's default quality is 75. Slow.",
-    palette: "A fixed palette as 8-bit and 4-bit screens had it: the colours don't adapt to the picture, so everything is pushed onto the system's set, with dithering making up the rest.",
+    palette: "A fixed palette as 8-bit and 4-bit screens had it: the colours don't adapt to the picture, so everything is pushed onto the system's set, with ffmpeg's paletteuse dithering making up the rest: Bayer is an ordered cross-hatch, the others spread the error (Floyd–Steinberg and its relatives, Atkinson as on the first Macs).",
     fax: "Fax: scanned at 204 dots per inch across (98 or 196 lines down), black and white only, sent as CCITT Group 3 and printed back as its dots. The width on the page sets how coarse: a quarter of the page is 432 dots across.",
     rpza: "Apple Video \"Road Pizza\" (QuickTime 1.0, 1991): 4×4 blocks of one, two or four 15-bit colours. A higher threshold keeps fewer colours per block.",
     mjpeg: "Motion JPEG: every frame a JPEG, as 90s capture cards stored video.",
@@ -572,7 +567,7 @@ const HINT = {
     av1: "AV1 (2018), SVT-AV1: blurs and smooths rather than blocks. Slow: hundreds of milliseconds a frame at full size.",
     h264: "H.264 (x264), each frame on its own: smooth blotches instead of hard blocks, fine texture kept by its psychovisual tuning. Deblocking off or negative keeps block edges hard; positive smooths them away.",
     gif: "GIF: every frame squeezed into its own palette; with dither the missing colours become dot patterns, without it they band. Palettes change frame to frame, so colours flicker. (Before this, the dither box did nothing: Pillow ignored it, so GIF steps were never dithered.)",
-    rgb16: "16-bit colour as on 90s Macs and PCs: 32 (or 64 for green) levels per channel; smooth gradients band, or with the ordered dither turn into a fine cross-hatch.",
+    rgb16: "16-bit colour as on 90s Macs and PCs, by ffmpeg's own conversion: 32 (or 64 for green) levels per channel; ffmpeg dithers the in-between colours with its own small ordered pattern.",
     mpeg1: "MPEG-1 as on Video CD: 16×16 blocks, mosquito noise round edges, 4:2:0 colour.",
     h261: "H.261, the first video-call codec (1990): coarse blocks, smeared colour. Runs in 176×144 tiles.",
     h263: "H.263, 90s video calls and early mobile video: blocky, softer than MPEG-1. Runs in 176×144 tiles.",
@@ -601,14 +596,11 @@ function stepHint(s) {
   else if (s.op === "edi") sub = HINT.edi[s.method] && HINT.edi[s.method] + measuredText(s.method);
   else if (s.op === "xbr") sub = HINT.edi.xbr + measuredText("xbr");
   else if (s.op === "chroma") sub = HINT.chroma[s.mode || "420"];
-  else if (s.op === "enhance") sub = HINT.enh[s.mode || "edge"];
-  else if (s.op === "composite") sub = HINT.composite;
-  else if (s.op === "sensor") sub = HINT.sensor;
-  else if (s.op === "levels") sub = HINT.levels[s.mismatch || "stretch"];
+  else if (s.op === "enhance") sub = HINT.enh[s.mode || "unsharp"];
   else if (s.op === "compress") sub = HINT.compress[s.format];
   else if (s.op === "video") sub = HINT.video[s.mode || "fields"];
   else if (s.op === "model") { const m = MODELS.find(x => x.id === s.model); sub = (HINT.net[netOf(s.model).net] || "") + (m ? ` <span style="opacity:.7">· ${esc(m.id)}: ${esc(m.description || "")}</span>` : ""); }
-  if (sub && (["resize", "chroma", "video", "xbr", "compress", "enhance", "composite", "sensor", "levels"].includes(s.op) || s.method === "nnedi3")) return sub;   // the method says it all
+  if (sub && (["resize", "chroma", "video", "xbr", "compress", "enhance"].includes(s.op) || s.method === "nnedi3")) return sub;   // the method says it all
   return sub ? `${sub} <span style="opacity:.7">· ${h}</span>` : h;
 }
 // ---- which steps work differently on turned or mirrored frames
@@ -648,10 +640,7 @@ function stepName(s) {
   if (s.op === "chroma") return (s.mode || "420").replace(/(\d)(\d)(\d)/, "$1:$2:$3") + " colour";
   if (s.op === "compress") { for (const [, fs] of COMPRESS) for (const [v, t] of fs) if (v === s.format) return t.replace(/ \(.*\)$/, ""); return s.format; }
   if (s.op === "video") return s.mode === "squash" ? "squash" : "interlace fields";
-  if (s.op === "composite") return "composite " + (s.standard || "ntsc").toUpperCase();
-  if (s.op === "sensor") return "camera sensor";
-  if (s.op === "levels") return "levels";
-  if (s.op === "enhance") return {edge: "edge enhance", unsharp: "unsharp mask", cas: "CAS", soften: "soften"}[s.mode || "edge"];
+  if (s.op === "enhance") return {unsharp: "unsharp mask", gblur: "Gaussian blur", cas: "CAS"}[s.mode || "unsharp"];
   return s.op;
 }
 // null: not turned / not a step this applies to; else [differs, why]
@@ -675,16 +664,14 @@ function turnEffect(s, f, row) {
   }
   if (s.op === "xbr") return same;
   if (["model", "irn", "vsr"].includes(s.op)) return [true, "a neural net isn't the same turned: the grain and detail it adds fall differently"];
-  if (s.op === "composite") return [true, "it works along scan lines, and its colour dots run with them"];
-  if (s.op === "sensor") return [true, "its colour filter grid starts at the top-left corner, so each pixel keeps a different colour"];
-  if (s.op === "levels") return same;
-  if (s.op === "enhance") { const ax = s.mode === "cas" ? "both" : (s.axis ?? ENH_DEF[s.mode || "edge"].axis);
-    return ax !== "both" && f.swap ? [true, "it works along one direction only, which now runs the other way on the face"] : same; }
+  if (s.op === "enhance") { const m = s.mode || "unsharp", d = ENH_DEF[m], v = k => s[k] ?? d[k];
+    const lean = m === "unsharp" ? v("lx") !== v("ly") || (v("ca") !== 0 && v("cx") !== v("cy")) : m === "gblur" ? v("sigmaV") !== -1 && v("sigmaV") !== v("sigma") : false;
+    return lean && f.swap ? [true, "it reaches further one way than the other, which now runs the other way on the face"] : same; }
   if (s.op === "chroma") return ["422", "411"].includes(s.mode) && f.swap ? [true, "it shares colour only sideways, so turned it smears up and down on the face"] : same;
   if (s.op === "compress") {
     if (s.format === "gif") return s.dither ? [true, "its dither spreads errors left to right, top to bottom"] : same;
-    if (s.format === "rgb16") return s.dither === "ordered" ? [true, "its dither pattern starts at the top-left corner"] : same;
-    if (s.format === "palette") return (s.dither || "fs") === "none" ? same : [true, "its dither runs from the top-left corner"];
+    if (s.format === "rgb16") return [true, "ffmpeg's dither pattern starts at the top-left corner"];
+    if (s.format === "palette") return s.dither === "none" ? same : s.dither === "bayer" ? [true, "its dither pattern starts at the top-left corner"] : [true, "its dither runs from the top-left corner"];
     if (s.format === "fax") return (s.mode || "photo") === "photo" ? [true, "its dither runs from the top-left corner"]
       : f.swap ? [true, "a fax is half as fine down as across"] : same;
     return [true, "its blocks start at the top-left corner, so they fall in other places on the face"];
@@ -700,7 +687,7 @@ function turnEffect(s, f, row) {
 function defOf(k, s) {
   const d = {sigma: 0.5, lambda: 1, patch: "2", lobes: "3", ground: true, noaa: false, fixed_point: false, phase_bits: 4, coef_bits: 6,
     dn: 1, memory: 1, order: "normal", flow: 1, center: true, field: "alternate", rebuild: "linear", factor: 0.5,
-    down: "area", up: "bicubic", subsampling: "420", colours: 256, palette: "mediancut", rdither: "none", depth: "555",
+    down: "area", up: "bicubic", subsampling: "420", colours: 256, palette: "mediancut", depth: "555", bayer_scale: 2,
     strips: "", deadzone: 7, filter_strength: 60, filter_sharpness: "0", deblock: "0", atbox: "", atdown: "area", atup: "bicubic", matrix: "601", variant: "standard"}[k];
   if (d !== undefined) return d;
   if (k === "gamt" && s.gradual) return {px: 10, pct: 5, steps: 10}[s.gradual.by];
@@ -710,10 +697,9 @@ function defOf(k, s) {
   if (k === "quality" && s.op === "edi") return "fast";
   if (k === "axis" && s.op === "video") return "x";
   if (k === "mode" && s.op === "chroma") return "420";
-  if (s.op === "enhance" && ["eamount", "eradius", "ethreshold", "eaxis", "echannels"].includes(k)) return ENH_DEF[s.mode || "edge"][k.slice(1)];
+  if (s.op === "enhance" && k.startsWith("e_")) return ENH_DEF[s.mode || "unsharp"][k.slice(2)];
   if (k === "blur") return "1";
-  const SELD = {pset: "websafe", pdither: "fs", fres: "standard", fmode: "photo", cstandard: "ntsc", cdecoder: "notch", clines: "standard",
-    spattern: "rggb", smethod: "bilinear", lmismatch: "stretch", ratio: 20, rthreshold: 1, fpage: 0.25};
+  const SELD = {pset: "websafe", pdither: "floyd_steinberg", fres: "standard", fmode: "photo", ratio: 20, rthreshold: 1, fpage: 0.25};
   if (SELD[k] !== undefined) return SELD[k];
   if (k === "cq") return s.format === "avif" ? 75 : s.format === "webp" ? 80 : COMPRESS_FQ.includes(s.format) ? "own" : 50;
   return undefined;
@@ -798,7 +784,7 @@ const COMPRESS_FQ = ["cinepak", "roq", "svq1"];   // quality optional (left out:
 let COMPRESS_OK = null;   // formats this machine can run (from /api/models)
 let COMPRESS_QUAL = null;   // formats whose quality setting works here
 let WEBP_FILTER = true;
-let SENSOR_OK = true;   // OpenCV found (the camera sensor step)   // WebP's edge filter can be set here (faceloop's libwebp found)
+// WebP's edge filter can be set here (faceloop's libwebp found)
 const AT_CUSTOM = new WeakSet();   // compression steps whose size was picked as "my own" (keep showing the boxes)
 // sizes the old formats ran at: the frame is fitted inside, keeping its shape
 const COMPRESS_AT = [["", "at its own size"], ["176x144", "fit 176×144 (QCIF: H.261/H.263 video calls)"], ["352x240", "fit 352×240 (Video CD, NTSC)"],
@@ -814,7 +800,7 @@ let state = {
   pattern: ["A"], iterations: 200, save_every: 25,
   finish: [{op: "resize", method: "bicubic", width: "source"}],
   land_on_source: true,
-  rounding: "srgb", light: "encoded", colour_hold: true, precision: "fp16", output: {format: "webp", quality: 95, sharp_yuv: true},
+  rounding: "srgb", light: "encoded", colour_hold: 3, precision: "fp16", output: {format: "webp", quality: 95, sharp_yuv: true},
 };
 let preview = null;
 
@@ -887,17 +873,14 @@ function stepHTML(s, i, n) {
       opt(v, t + (have(v) ? "" : " (not downloaded)"), cur === v, `title="${esc(HINT.net[v] || "")}" ${have(v) || cur === v ? "" : "disabled"}`)).join("") + "</optgroup>").join("");
     opSel += `<select class="model" data-k="ai">${h}</select>`;
   } else if (kind === "fx") {
-    const cur = ["chroma", "compress", "composite", "sensor", "levels"].includes(s.op) ? s.op : s.mode;
+    const cur = ["chroma", "compress"].includes(s.op) ? s.op : s.mode;
     opSel += `<select data-k="fx">${opt("chroma", "colour resolution (like video codecs)", cur === "chroma")}
-      ${opt("composite", "composite video (NTSC / PAL)", cur === "composite")}
       ${opt("fields", "interlace: keep one field", cur === "fields")}${opt("squash", "squash & stretch", cur === "squash")}
-      ${opt("compress", "compression (JPEG … AV1, palettes, fax)", cur === "compress")}
-      ${opt("sensor", "camera sensor (Bayer demosaic)", cur === "sensor", SENSOR_OK ? "" : "disabled")}
-      ${opt("levels", "levels / gamma mismatch", cur === "levels")}</select>`;
+      ${opt("compress", "compression (JPEG … AV1, palettes, fax)", cur === "compress")}</select>`;
   } else if (kind === "orient") {
     opSel += `<select data-k="orient">${ORIENTS.map(([v, t]) => opt(v, t, orientKey(s) === v)).join("")}</select>`;
   } else if (kind === "enhance") {
-    opSel += `<select data-k="emode">${ENHANCE.map(([v, t]) => opt(v, t, (s.mode || "edge") === v)).join("")}</select>`;
+    opSel += `<select data-k="emode">${ENHANCE.map(([v, t]) => opt(v, t, (s.mode || "unsharp") === v)).join("")}</select>`;
   }
   let f = "";
   const w = `<select data-k="wmode">${widthOptions(s, CHOICES.get(s))}</select>`;
@@ -1004,7 +987,9 @@ function stepHTML(s, i, n) {
       <label class="muted" title="how different colours in a 4×4 block may be before the block is kept as one or two colours: 1 (ffmpeg's) keeps the most">threshold <input data-k="rthreshold" type="number" min="1" max="31" step="1" style="width:56px" value="${s.threshold ?? 1}"></label>`;
     if (s.format === "palette") f += `
       <select data-k="pset">${PALETTE_SETS.map(([v, t]) => opt(v, t, (s.set || "websafe") === v)).join("")}</select>
-      <select data-k="pdither">${[["fs", "error diffusion (Floyd–Steinberg)"], ["ordered", "ordered 8×8"], ["none", "no dither"]].map(([v, t]) => opt(v, t, (s.dither || "fs") === v)).join("")}</select>`;
+      <select data-k="pdither" title="ffmpeg paletteuse's dithers">${[["floyd_steinberg", "Floyd–Steinberg"], ["bayer", "Bayer (ordered)"], ["atkinson", "Atkinson (early Macs)"], ["heckbert", "Heckbert"], ["sierra2", "Sierra-2"], ["sierra2_4a", "Sierra-2-4A (Sierra Lite)"], ["sierra3", "Sierra-3"], ["burkes", "Burkes"], ["none", "no dither"]].map(([v, t]) => opt(v, t, (s.dither || "floyd_steinberg") === v)).join("")}</select>`
+      + (s.dither === "bayer" ? `
+      <label class="muted" title="paletteuse's bayer_scale: 0 = the most visible cross-hatch, 5 = the finest">scale <input data-k="bayer_scale" type="number" min="0" max="5" step="1" style="width:48px" value="${s.bayer_scale ?? 2}"></label>` : "");
     if (s.format === "fax") f += `
       <select data-k="fres" title="standard: 98 lines per inch, half as fine down as across; fine: 196">${[["standard", "standard (204×98 dpi)"], ["fine", "fine (204×196 dpi)"]].map(([v, t]) => opt(v, t, (s.resolution || "standard") === v)).join("")}</select>
       <select data-k="fmode" title="photo: grey as dot patterns; text: each dot black or white at half grey">${[["photo", "photo (dithered)"], ["text", "text (threshold)"]].map(([v, t]) => opt(v, t, (s.mode || "photo") === v)).join("")}</select>
@@ -1027,8 +1012,7 @@ function stepHTML(s, i, n) {
       <select data-k="palette" title="how the palette is picked: median cut splits the colours evenly; max coverage favours the commonest; fast octree is what many 90s tools did">${[["mediancut", "median cut"], ["maxcoverage", "max coverage"], ["octree", "fast octree"]].map(([v, t]) => opt(v, t, (s.palette || "mediancut") === v)).join("")}</select>
       <label class="muted" title="error-diffusion (Floyd–Steinberg): missing colours become dot patterns instead of bands"><input type="checkbox" data-k="dither" ${s.dither ? "checked" : ""}> dither</label>`;
     if (s.format === "rgb16") f += `
-      <select data-k="depth">${[["555", "5-5-5 (Mac 'thousands')"], ["565", "5-6-5 (PC high colour)"]].map(([v, t]) => opt(v, t, (s.depth || "555") === v)).join("")}</select>
-      <select data-k="rdither" title="ordered: a 4×4 Bayer pattern, the cross-hatch 90s Macs and PCs drew in-between colours with">${[["none", "no dither"], ["ordered", "ordered dither (Bayer 4×4)"]].map(([v, t]) => opt(v, t, (s.dither || "none") === v)).join("")}</select>`;
+      <select data-k="depth">${[["555", "5-5-5 (Mac 'thousands')"], ["565", "5-6-5 (PC high colour)"]].map(([v, t]) => opt(v, t, (s.depth || "555") === v)).join("")}</select>`;
     // run it at a size, like the codecs did: shrink, compress there, enlarge back
     if (s.format !== "fax") {
     const at = s.at, key = !at ? "" : at.percent ? "p" + at.percent : `${at.width || ""}x${at.height || ""}`;
@@ -1043,31 +1027,17 @@ function stepHTML(s, i, n) {
       <span class="muted" data-atsize></span>`;
     f += `</div>`;
     }
-  } else if (s.op === "composite") {
-    f = `<select data-k="cstandard">${[["ntsc", "NTSC (America, Japan)"], ["pal", "PAL (Europe)"]].map(([v, t]) => opt(v, t, (s.standard || "ntsc") === v)).join("")}</select>
-      <select data-k="cdecoder" title="how the set pulled brightness and colour apart again">${[["notch", "notch filter (cheap sets)"], ["comb", (s.standard === "pal" ? "comb + delay line" : "comb filter") + " (better sets, capture cards)"]].map(([v, t]) => opt(v, t, (s.decoder || "notch") === v)).join("")}</select>
-      <select data-k="clines" title="the standard's ${s.standard === "pal" ? "576" : "480"} lines, or this frame's own rows as the scan lines">${[["standard", "standard's lines"], ["frame", "frame's own rows"]].map(([v, t]) => opt(v, t, (s.lines || "standard") === v)).join("")}</select>`;
-  } else if (s.op === "sensor") {
-    f = `<select data-k="spattern" title="the colour filter over the sensor's first two rows">${[["rggb", "RGGB"], ["bggr", "BGGR"], ["grbg", "GRBG"], ["gbrg", "GBRG"]].map(([v, t]) => opt(v, t, (s.pattern || "rggb") === v)).join("")}</select>
-      <select data-k="smethod">${[["bilinear", "bilinear (zipper edges, false colour)"], ["vng", "VNG (dcraw era)"], ["ea", "edge-aware"]].map(([v, t]) => opt(v, t, (s.method || "bilinear") === v)).join("")}</select>`;
-  } else if (s.op === "levels") {
-    f = `<select data-k="lmismatch">${[["stretch", "video levels stretched twice (crushed blacks, blown whites)"], ["squeeze", "full range squeezed to video levels (washed out)"],
-      ["mac_on_pc", "Mac picture on a PC (gamma 1.8 shown at 2.2: darker)"], ["pc_on_mac", "PC picture on a Mac (lighter)"]].map(([v, t]) => opt(v, t, (s.mismatch || "stretch") === v)).join("")}</select>`;
   } else if (s.op === "enhance") {
-    const m = s.mode || "edge", d = ENH_DEF[m], v = k => s[k] ?? d[k];
-    const [alo, ahi] = m === "soften" || m === "cas" ? [0, 1] : [0, 5];
-    f = `<label class="muted" title="${m === "soften" ? "0 = none, 1 = all blur" : m === "cas" ? "0 = gentle, 1 = strongest" : "how strong: 1 adds the full difference from the blurred picture; more overshoots into bright and dark halos"}">amount
-      <input data-k="eamount" type="number" min="${alo}" max="${ahi}" step="0.1" style="width:60px" value="${v("amount")}"></label>`;
-    if (m !== "cas") f += `
-      <label class="muted" title="how wide the blur it works from is, in pixels: small = fine detail and thin halos, big = broad halos">radius
-        <input data-k="eradius" type="number" min="0.3" max="10" step="0.1" style="width:60px" value="${v("radius")}"> px</label>`;
-    if (m === "edge" || m === "unsharp") f += `
-      <label class="muted" title="differences smaller than this (in 8-bit levels) are left alone, so smooth skin and noise aren't sharpened">threshold
-        <input data-k="ethreshold" type="number" min="0" max="64" step="1" style="width:56px" value="${v("threshold")}"></label>`;
-    if (m !== "cas") f += `
-      <select data-k="eaxis" title="analog video sharpened along each scan line only, so halos sit beside vertical edges">${[["both", "both ways"], ["x", "across only (scan lines)"], ["y", "down only"]].map(([a, t]) => opt(a, t, v("axis") === a)).join("")}</select>`;
-    f += `
-      <select data-k="echannels" title="brightness only: as video did, no colour fringes; each colour: as Photoshop does">${[["luma", "brightness only"], ["rgb", "each colour"]].map(([a, t]) => opt(a, t, v("channels") === a)).join("")}</select>`;
+    const m = s.mode || "unsharp", d = ENH_DEF[m], v = k => s[k] ?? d[k];
+    const num = (k, label, step, title, w = 56) => `<label class="muted" title="${title}">${label}
+      <input data-k="e_${k}" type="number" min="${ENH_RANGE[k][0]}" max="${ENH_RANGE[k][1]}" step="${step}" style="width:${w}px" value="${v(k)}"></label>`;
+    if (m === "unsharp") f = num("lx", "brightness", 2, "lx: matrix width in pixels (odd, 3–23; lx + ly at most 26)") + "×" + num("ly", "", 2, "ly: matrix height in pixels (odd, 3–23)")
+      + num("la", "amount", 0.1, "la: above 0 sharpens, below 0 blurs (−2 to 5)") + " · "
+      + num("cx", "colour", 2, "cx: matrix width for the colour") + "×" + num("cy", "", 2, "cy: matrix height for the colour")
+      + num("ca", "amount", 0.1, "ca: 0 leaves the colour alone");
+    else if (m === "gblur") f = num("sigma", "sigma", 0.1, "how wide the blur is, in pixels", 64) + num("sigmaV", "up and down", 0.1, "sigmaV: −1 = the same as sigma", 64)
+      + num("steps", "steps", 1, "more steps: a closer Gaussian (1–6)", 48);
+    else f = num("strength", "strength", 0.05, "0 = none (ffmpeg's default), 1 = strongest", 60);
   } else if (s.op === "chroma") {
     f = `<select data-k="mode">${CHROMA.map(([v, t]) => `<option ${s.mode === v ? "selected" : ""} value="${v}">${t}</option>`).join("")}</select>
       <select data-k="matrix"><option value="601" ${(s.matrix || "601") === "601" ? "selected" : ""}>BT.601</option><option value="709" ${s.matrix === "709" ? "selected" : ""}>BT.709</option></select>`;
@@ -1077,21 +1047,26 @@ function stepHTML(s, i, n) {
     <span class="btns"><button class="small" data-mv="-1" ${i === 0 ? "disabled" : ""}>↑</button>
     <button class="small" data-mv="1" ${i === n - 1 ? "disabled" : ""}>↓</button>
     ${OWN_SIZE.includes(s.op) ? `<button class="small" data-rafter title="this step keeps its own size; add a resize step after it to change it">+ resize</button>` : ""}
-    ${s.op === "resize" ? `<button class="small" data-eafter title="add an edge-enhance step right after this resize (sharpen or soften it there too)">+ edge</button>` : ""}
+    ${s.op === "resize" ? `<button class="small" data-eafter title="add a sharpen step (ffmpeg's unsharp) right after this resize">+ sharpen</button>` : ""}
     <button class="small" data-dup title="duplicate this step">⧉</button>
     <button class="small" data-del>✕</button></span>
     <div class="hint">${stepHint(s)}</div><div class="onote" data-onote></div></div>`;
 }
 
+let REDRAWING = false;   // set while rows are taken out of the page (see renderSteps)
 function renderSteps(el, list, empty = "no steps") {
-  el.innerHTML = list.map((s, i) => stepHTML(s, i, list.length)).join("") || `<div class="muted">${empty}</div>`;
+  // Taking a focused number box out of the page fires its "change" right then, with what was
+  // typed: from a step that has just lost that setting (a method without it), it would put it back
+  REDRAWING = true;
+  try { el.innerHTML = list.map((s, i) => stepHTML(s, i, list.length)).join("") || `<div class="muted">${empty}</div>`; }
+  finally { REDRAWING = false; }
   putTurnNotes(el, list);
   markDefaults(el, list);
   el.querySelectorAll(".step").forEach(row => {
     const i = +row.dataset.i, drawn = list[i];
     row.querySelectorAll("[data-k]").forEach(inp => inp.addEventListener("change", () => {
       const k = inp.dataset.k, s = list[i];
-      if (s !== drawn) return;   // a late change (e.g. a number box losing focus) from a row already redrawn for another step
+      if (s !== drawn || REDRAWING) return;   // a late change (a number box losing focus) as its row is redrawn
       if (k === "kind") { list[i] = forList(list, defaultForKind(inp.value), i); render(); return; }
       if (k === "edge") {
         const v = inp.value;
@@ -1115,29 +1090,32 @@ function renderSteps(el, list, empty = "no steps") {
       if (k === "fx") {
         const v = inp.value;
         list[i] = v === "chroma" ? defaultStep("chroma") : v === "fields" ? defaultStep("video") : v === "compress" ? defaultStep("compress")
-          : v === "composite" ? {op: "composite"} : v === "sensor" ? {op: "sensor"} : v === "levels" ? {op: "levels"}
           : {op: "video", mode: "squash", axis: "x", factor: 0.5, down: "area", up: "bicubic"};
         render(); return;
       }
-      const SEL = {pset: ["set", "websafe"], pdither: ["dither", "fs"], fres: ["resolution", "standard"], fmode: ["mode", "photo"],
-        cstandard: ["standard", "ntsc"], cdecoder: ["decoder", "notch"], clines: ["lines", "standard"], spattern: ["pattern", "rggb"],
-        smethod: ["method", "bilinear"], lmismatch: ["mismatch", "stretch"]};
-      if (SEL[k]) { const [key, d] = SEL[k]; if (inp.value === d) delete s[key]; else s[key] = inp.value; render(); return; }
-      const NUM = {ratio: ["ratio", 2, 500, 20], rthreshold: ["threshold", 1, 31, 1], fpage: ["page", 0.05, 1, 0.25]};
+      const SEL = {pset: ["set", "websafe"], pdither: ["dither", "floyd_steinberg"], fres: ["resolution", "standard"], fmode: ["mode", "photo"]};
+      if (SEL[k]) { const [key, d] = SEL[k]; if (inp.value === d) delete s[key]; else s[key] = inp.value;
+        if (k === "pdither" && s.dither !== "bayer") delete s.bayer_scale; render(); return; }
+      const NUM = {ratio: ["ratio", 2, 500, 20], rthreshold: ["threshold", 1, 31, 1], fpage: ["page", 0.05, 1, 0.25], bayer_scale: ["bayer_scale", 0, 5, 2]};
       if (NUM[k]) {
         const [key, lo, hi, d] = NUM[k]; let v = parseFloat(inp.value);
         v = isNaN(v) ? d : Math.max(lo, Math.min(hi, key === "page" ? Math.round(v * 100) / 100 : Math.round(v)));
         if (v === d) delete s[key]; else s[key] = v; inp.value = v; changed(); return;
       }
       if (k === "emode") { list[i] = {op: "enhance", mode: inp.value}; render(); return; }
-      if (["eamount", "eradius", "ethreshold", "eaxis", "echannels"].includes(k)) {
-        const key = k.slice(1), d = ENH_DEF[s.mode || "edge"][key];
-        let v = ["eaxis", "echannels"].includes(k) ? inp.value : parseFloat(inp.value);
-        if (typeof v === "number") {
-          const [lo, hi] = key === "amount" ? (["soften", "cas"].includes(s.mode) ? [0, 1] : [0, 5]) : key === "radius" ? [0.3, 10] : [0, 64];
-          v = isNaN(v) ? d : Math.max(lo, Math.min(hi, key === "threshold" ? Math.round(v) : Math.round(v * 100) / 100));
-          inp.value = v;
-        }
+      if (k.startsWith("e_")) {   // ffmpeg's own settings
+        const key = k.slice(2), m = s.mode || "unsharp", d = ENH_DEF[m][key], [lo, hi] = ENH_RANGE[key];
+        let v = parseFloat(inp.value);
+        if (isNaN(v)) v = d;
+        else if (["lx", "ly", "cx", "cy"].includes(key)) {   // odd, and with its partner at most 26
+          v = Math.max(lo, Math.min(hi, Math.round(v)));
+          if (v % 2 === 0) v += v > (s[key] ?? d) ? 1 : -1;
+          const other = {lx: "ly", ly: "lx", cx: "cy", cy: "cx"}[key];
+          v = Math.max(3, Math.min(v, 26 - (s[other] ?? ENH_DEF[m][other])));
+        } else if (key === "steps") v = Math.max(lo, Math.min(hi, Math.round(v)));
+        else if (key === "sigmaV" && v < 0) v = -1;
+        else v = Math.max(lo, Math.min(hi, Math.round(v * 100) / 100));
+        inp.value = v;
         if (v === d) delete s[key]; else s[key] = v;
         changed(); return;
       }
@@ -1214,7 +1192,6 @@ function renderSteps(el, list, empty = "no steps") {
       else if (k === "filter_sharpness") { if (inp.value === "0") delete s.filter_sharpness; else s.filter_sharpness = +inp.value; }
       else if (k === "deblock") { if (inp.value === "0") delete s.deblock; else s.deblock = inp.value === "off" ? "off" : +inp.value; }
       else if (k === "palette") { if (inp.value === "mediancut") delete s.palette; else s.palette = inp.value; }
-      else if (k === "rdither") { if (inp.value === "none") delete s.dither; else s.dither = inp.value; }
       else if (k === "atbox") {
         const keep = s.at ? {down: s.at.down, up: s.at.up} : {};
         if (inp.value === "custom" || inp.value === "pcustom") AT_CUSTOM.add(s); else AT_CUSTOM.delete(s);
@@ -1259,14 +1236,14 @@ function renderSteps(el, list, empty = "no steps") {
         render(); return;
       }
       else s[k] = inp.value;
-      if (k === "method" && ["nearest", "area", "dpid", "wavelet53", "wavelet97"].includes(s.method)) { delete s.antialias; delete s.fixed_point; }
+      if (k === "method" && ["nearest", "area", "dpid", "wavelet53", "wavelet97"].includes(s.method)) { delete s.antialias; dropFP(s); }
       if (k === "method" && s.method !== "dpid") delete s.lambda;
       if (k === "method" && s.method !== "gaussian") delete s.sigma;
       if (k === "method") keepBlur(s);
-      if (k === "method" && s.op === "resize" && NO_FP(s.method)) delete s.fixed_point;
+      if (k === "method" && s.op === "resize" && NO_FP(s.method)) dropFP(s);
       if (k === "method" && s.op === "resize") {
         if (s.method !== "perceptual") delete s.patch;
-        if (s.method === "perceptual") { delete s.antialias; delete s.fixed_point; }
+        if (s.method === "perceptual") { delete s.antialias; dropFP(s); }
       }
       if (k === "method" && s.op === "edi" && !EDI_CENTRABLE.includes(s.method)) delete s.center;
       if (k === "method" && s.op === "edi" && !(EDI_SCALES[s.method] || [2, 4, 8]).includes(s.scale)) s.scale = (EDI_SCALES[s.method] || [2])[0];
@@ -1284,7 +1261,7 @@ function renderSteps(el, list, empty = "no steps") {
     row.querySelector("[data-del]").addEventListener("click", () => { list.splice(i, 1); render(); });
     row.querySelector("[data-dup]").addEventListener("click", () => { list.splice(i + 1, 0, JSON.parse(JSON.stringify(list[i]))); render(); });
     const ea = row.querySelector("[data-eafter]");
-    if (ea) ea.addEventListener("click", () => { list.splice(i + 1, 0, {op: "enhance", mode: "edge"}); render(); });
+    if (ea) ea.addEventListener("click", () => { list.splice(i + 1, 0, {op: "enhance", mode: "unsharp"}); render(); });
     const ra = row.querySelector("[data-rafter]");
     if (ra) ra.addEventListener("click", () => {
       const out = SIZES.get(list[i]);
@@ -1294,7 +1271,9 @@ function renderSteps(el, list, empty = "no steps") {
 }
 
 function renderCycles() {
-  const box = $("#cycles"); box.innerHTML = "";
+  const box = $("#cycles");
+  REDRAWING = true;   // see renderSteps
+  try { box.innerHTML = ""; } finally { REDRAWING = false; }
   for (const name of Object.keys(state.cycles)) {
     const d = document.createElement("div"); d.className = "cycle";
     d.innerHTML = `<div class="head"><b>${esc(name)}</b><span class="muted">cycle</span><span class="muted" data-start></span>
@@ -1331,7 +1310,7 @@ function render() {
   $("#saveEvery").value = state.save_every;
   $("#rounding").value = state.rounding;
   $("#light").value = state.light;
-  $("#hold").checked = state.colour_hold !== false;
+  $("#hold").value = state.colour_hold;
   $("#precision").value = state.precision;
   $("#format").value = state.output.format;
   $("#outQ").value = state.output.quality ?? 95; $("#outSharp").checked = state.output.sharp_yuv !== false;
@@ -1469,7 +1448,11 @@ function bind() {
   $("#saveEvery").onchange = e => { state.save_every = Math.max(1, +e.target.value || 1); changed(); };
   $("#rounding").onchange = e => { state.rounding = e.target.value; changed(); };
   $("#light").onchange = e => { state.light = e.target.value; changed(); };
-  $("#hold").onchange = e => { state.colour_hold = e.target.checked; changed(); };
+  $("#hold").onchange = e => {   // whole levels, 0 (off) to 32
+    let v = Math.round(parseFloat(e.target.value));
+    if (isNaN(v)) v = 3;
+    state.colour_hold = Math.max(0, Math.min(32, v)); e.target.value = state.colour_hold; changed();
+  };
   $("#precision").onchange = e => { state.precision = e.target.value; changed(); };
   $("#land").onchange = e => { state.land_on_source = e.target.value === "1"; changed(); };
   $("#format").onchange = e => { state.output = e.target.value === "png" ? {format: "png"} : {format: "webp", quality: 95, sharp_yuv: true};
@@ -1548,13 +1531,51 @@ function turnWholePass(r) {   // as recipe.turn_whole_pass: the old pass-wide "r
   r.cycles = Object.fromEntries(Object.entries(r.cycles || {}).map(([k, v]) => [k, add(v)]));
   return r;
 }
+// steps taken out (written here, not existing tools) become their nearest existing-tool match,
+// or go if there is none: the same as recipe.to_existing_tools
+function toTools(steps) {
+  const out = [];
+  for (let st of steps || []) {
+    st = {...st};
+    if (["levels", "composite", "sensor"].includes(st.op)) continue;
+    if (st.op === "enhance") {
+      const mode = st.mode || "unsharp";
+      if (["edge", "soften"].includes(mode) || ["amount", "radius", "threshold", "axis", "channels"].some(k => k in st)) {
+        const edge = mode === "edge", amount = +(st.amount ?? ({edge: 1, soften: 1, cas: 0.5}[mode] ?? 0.5));
+        const radius = +(st.radius ?? (edge ? 1.5 : 1)), axis = st.axis ?? (edge ? "x" : "both");
+        const rgb = (st.channels ?? (edge ? "luma" : "rgb")) === "rgb";
+        if (mode === "cas") st = {op: "enhance", mode: "cas", ...(amount !== 0.5 ? {strength: amount} : {})};
+        else if (mode === "soften") {
+          const sig = Math.round(radius * Math.sqrt(Math.max(0, amount)) * 100) / 100;
+          st = {op: "enhance", mode: "gblur", sigma: axis === "y" ? 0 : sig};
+          if (axis !== "both") st.sigmaV = axis === "y" ? sig : 0;
+        } else {
+          const n = Math.min(axis === "both" ? 13 : 23, 2 * Math.max(1, Math.floor(2 * radius * radius + 0.5)) + 1);
+          const [lx, ly] = axis === "x" ? [n, 3] : axis === "y" ? [3, n] : [n, n], la = Math.max(-2, Math.min(5, amount));
+          const nw = {lx, ly, la, ...(rgb ? {cx: lx, cy: ly, ca: la} : {})}, d = {lx: 5, ly: 5, la: 1, cx: 5, cy: 5, ca: 0};
+          st = {op: "enhance", mode: "unsharp"};
+          for (const [k, v] of Object.entries(nw)) if (v !== d[k]) st[k] = v;
+        }
+      }
+    }
+    if (st.op === "compress" && st.format === "palette" && st.dither in {fs: 1, ordered: 1, none: 1}) {
+      if (st.dither === "fs") delete st.dither; else if (st.dither === "ordered") st.dither = "bayer";
+    }
+    if (st.op === "compress" && st.format === "rgb16") delete st.dither;
+    out.push(st);
+  }
+  return out;
+}
 function loadRecipe(r) {
   r = turnWholePass(r);
-  r = {...r, lead_in: splitLanding(r.lead_in), finish: splitLanding(r.finish),
-       cycles: Object.fromEntries(Object.entries(r.cycles || {}).map(([k, v]) => [k, splitLanding(v)]))};
+  r = {...r, lead_in: toTools(splitLanding(r.lead_in)), finish: toTools(splitLanding(r.finish)),
+       cycles: Object.fromEntries(Object.entries(r.cycles || {}).map(([k, v]) => [k, toTools(splitLanding(v))]))};
+  // bit depths left behind when fixed-point went (a bug before): they'd make the recipe invalid
+  for (const st of [...r.lead_in, ...r.finish, ...Object.values(r.cycles).flat()])
+    if (st && st.op === "resize" && !st.fixed_point) { delete st.phase_bits; delete st.coef_bits; }
   state = {name: r.name || "", lead_in: r.lead_in, cycles: r.cycles, pattern: r.pattern,
            iterations: r.iterations, save_every: r.save_every, finish: r.finish || [],
-           land_on_source: r.land_on_source !== false, rounding: r.rounding || "srgb", light: r.light || "linear", colour_hold: r.colour_hold !== false, precision: r.precision || "fp16",
+           land_on_source: r.land_on_source !== false, rounding: r.rounding || "srgb", light: r.light || "linear", colour_hold: r.colour_hold === true || r.colour_hold === undefined ? 3 : r.colour_hold === false ? 0 : +r.colour_hold, precision: r.precision || "fp16",
            output: r.output || {format: "webp", quality: 95, sharp_yuv: true}};
   render();
 }
@@ -2018,7 +2039,7 @@ const MFOLD = new Set((() => { try { return JSON.parse(localStorage.getItem("fac
 const fmtBytes = b => b >= 1024 ** 3 ? (b / 1024 ** 3).toFixed(1) + " GB" : b >= 1024 ** 2 ? (b / 1024 ** 2).toFixed(0) + " MB" : b ? (b / 1024).toFixed(0) + " KB" : "";
 async function loadModels() {
   let m; try { m = await api("/api/models"); } catch (e) { return; }
-  MODELS = m.models; COMPRESS_OK = m.compress || null; COMPRESS_QUAL = m.compress_quality || null; WEBP_FILTER = m.webp_filter !== false; SENSOR_OK = m.sensor !== false; $("#mWeights").textContent = m.weights;
+  MODELS = m.models; COMPRESS_OK = m.compress || null; COMPRESS_QUAL = m.compress_quality || null; WEBP_FILTER = m.webp_filter !== false; $("#mWeights").textContent = m.weights;
   const f = $("#mFilter").value.trim().toLowerCase(), have = $("#mHave").checked;
   const list = MODELS.filter(x => (!have || x.downloaded) && (!f || (x.id + " " + x.family + " " + x.description).toLowerCase().includes(f)));
   $("#mTotal").textContent = `${MODELS.filter(x => x.downloaded).length} of ${MODELS.length} downloaded · ${fmtBytes(MODELS.reduce((a, x) => a + x.bytes, 0))} on disk`;
