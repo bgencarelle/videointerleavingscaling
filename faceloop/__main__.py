@@ -412,6 +412,75 @@ def cmd_gui(args):
     return 0
 
 
+def _call(port: int, path: str, body=None, timeout: float = 30):
+    import json
+    import urllib.request
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(f"http://127.0.0.1:{port}" + path, data=data,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read())
+
+
+def cmd_stop(args):
+    """Ask the GUI running on this Mac to quit cleanly: a running pass stops
+    at its next resume point and stays queued. Returns once it has quit."""
+    import json
+    import time
+    import urllib.error
+    try:
+        _call(args.port, "/api/quit", {})
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            print("the faceloop running there is too old for this; stop it by hand (Ctrl-C, or kill)", file=sys.stderr)
+        else:
+            print(json.loads(e.read() or b"{}").get("error", e), file=sys.stderr)
+        return 1
+    except OSError:
+        print(f"no faceloop GUI is answering on port {args.port}")
+        return 0
+    print("stopping (a running pass first reaches its next resume point)...")
+    seen, t0 = "", time.time()
+    while time.time() - t0 < args.timeout:
+        time.sleep(1)
+        try:
+            st = _call(args.port, "/api/update/status", timeout=5)
+        except OSError:
+            print("faceloop has quit")
+            return 0
+        if st.get("message") and st["message"] != seen:
+            print(st["message"])
+            seen = st["message"]
+    print("still running after the timeout", file=sys.stderr)
+    return 1
+
+
+def cmd_status(args):
+    """Whether the GUI is running here, and what it's doing."""
+    try:
+        st = _call(args.port, "/api/update/status", timeout=5)
+        q = _call(args.port, "/api/queue", timeout=5)
+    except OSError:
+        print(f"faceloop is not running (nothing answers on port {args.port})")
+        return 3
+    jobs = q.get("jobs", [])
+    print(f"faceloop is running on port {args.port} (device {q.get('device')})")
+    if st.get("state") not in (None, "idle"):
+        print(f"  {st['state']}: {(st.get('message') or '').splitlines()[0] if st.get('message') else ''}")
+    if st.get("unpushed"):
+        print(f"  {st['unpushed']} commit(s) here not on GitHub yet (git push)")
+    for j in jobs:
+        if j.get("status") in ("running", "queued", "stopped"):
+            name = j.get("name") or j.get("slug") or j.get("id")
+            p = j.get("progress") or {}
+            extra = (f"{p['fraction'] * 100:.0f}%, cycle {p.get('cycle')} of {j.get('iterations')}"
+                     + (f", about {p['eta']} left" if p.get("eta") else "")) if p else (j.get("message") or "")
+            print(f"  {j['status']:8s} {name}  {extra}".rstrip())
+    if not any(j.get("status") in ("running", "queued", "stopped") for j in jobs):
+        print("  nothing queued")
+    return 0
+
+
 def cmd_update(args):
     """Ask the GUI running on this Mac to update from GitHub and restart (same
     as its Update + restart button); handy over ssh. Prints its progress."""
@@ -522,6 +591,11 @@ def main(argv=None):
     u.add_argument("--port", type=int, default=8765)
     u.add_argument("--no-pull", action="store_true", help="just restart")
     u.add_argument("--timeout", type=float, default=3600, help="seconds to wait (a running pass finishes its step first)")
+    s_ = sub.add_parser("stop", help="tell the running GUI to quit cleanly (a running pass stops at a resume point)")
+    s_.add_argument("--port", type=int, default=8765)
+    s_.add_argument("--timeout", type=float, default=3600, help="seconds to wait (a running pass finishes its step first)")
+    st_ = sub.add_parser("status", help="whether the GUI is running here, and what it's doing")
+    st_.add_argument("--port", type=int, default=8765)
     t = sub.add_parser("speedtest", help="time every scaler on each device; writes a JSON report to state/")
     t.add_argument("--only", default=None, help="comma list of kinds: resize,xbr,edi,chroma,video,model,irn,vsr")
     t.add_argument("--devices", default=None, help="comma list, e.g. mps,cpu (default: both)")
@@ -534,7 +608,7 @@ def main(argv=None):
     t.add_argument("--models", default=None, help="with --engines: comma list of model ids instead")
     args = p.parse_args(argv)
     return {"models": cmd_models, "selftest": cmd_selftest, "bench": cmd_bench, "run": cmd_run, "gui": cmd_gui,
-            "update": cmd_update, "speedtest": cmd_speedtest}[args.cmd](args)
+            "update": cmd_update, "speedtest": cmd_speedtest, "stop": cmd_stop, "status": cmd_status}[args.cmd](args)
 
 
 if __name__ == "__main__":
