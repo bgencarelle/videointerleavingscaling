@@ -45,20 +45,27 @@ does anything if the folder has uncommitted changes. If the push doesn't
 work, the patch stays applied and the page says how many commits aren't on
 GitHub yet (push them with `git push` in Terminal). Only from the Mac
 itself, not from other devices.
-Over ssh, the same thing is
+
+**Over ssh:** `faceloop.sh` in the faceloop folder runs it as a background
+service that keeps running after you log out:
 
 ```bash
-cd ~/videointerleavingscaling && .venv/bin/python -m faceloop update
+cd ~/videointerleavingscaling
+./faceloop.sh start
 ```
 
-(`--no-pull` just restarts; it prints each step and returns when faceloop is
-back up.)
+- `start`: in the background, for other devices too; prints their link
+- `status`: running or not, and what it's doing
+- `stop`: quits cleanly; a running pass stops at a resume point and stays queued
+- `restart`: restarts in place; a running pass continues
+- `update`: gets the latest code from GitHub, then restarts in place
+- `log`: follows the log (Ctrl-C stops following, not faceloop)
+- `link`: the links with the access key, again
 
-To start faceloop over ssh so it keeps running after you log out:
-
-```bash
-nohup .venv/bin/python -m faceloop gui --lan --no-browser < /dev/null >> state/gui-terminal.txt 2>&1 & disown
-```
+`./faceloop.sh start --local` serves this Mac only. Its terminal output
+goes to `state/gui-terminal.txt`. The same steps without the script:
+`.venv/bin/python -m faceloop stop`, `status` and `update` (`--no-pull` just
+restarts).
 
 **Speed test:** `.venv/bin/python -m faceloop speedtest` times every scaler
 (and every downloaded model) the way a pass runs it, on the GPU and the CPU,

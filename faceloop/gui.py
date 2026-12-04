@@ -562,6 +562,47 @@ class App:
         threading.Thread(target=self._update_work, args=(True, text), daemon=True).start()
         return dict(self.restart)
 
+    def _park(self, why: str):
+        """Stop a running pass at its next resume point and queue it again, so
+        it continues when faceloop next runs; stop quick tries. Nothing new
+        starts after this."""
+        q = self.queue
+        with q.lock:
+            q.hold = True
+            job, ctl = q.current, q.controls
+            if job is not None and ctl is not None:
+                ctl.stop()
+                job["message"] = f"stopping after the current step, to {why}..."
+        if job is not None:
+            self._restart_step("stopping", "waiting for the running pass to reach a resume point...")
+            while q.current is job:
+                time.sleep(0.5)
+            with q.lock:
+                if job["status"] == "stopped":
+                    job["status"], job["message"] = "queued", f"continues after the {why}"
+                q._save()
+        for t in list(self.tries.values()):
+            if t.get("controls") is not None:
+                t["controls"].stop()
+
+    def api_quit(self, body):
+        """Quit faceloop cleanly (e.g. over ssh): a running pass stops at its
+        next resume point and stays queued, so it continues next time."""
+        with self._restart_lock:
+            if self.restart["state"] not in ("idle", "failed", "done"):
+                raise ValueError("busy updating; try again when that's done")
+            self.restart.update(state="stopping", message="quitting...")
+
+        def work():
+            try:
+                self._park("quit")
+                self._restart_step("quitting", "faceloop quits; queued and stopped passes will be there next time")
+                time.sleep(0.3)
+            finally:
+                os._exit(0)
+        threading.Thread(target=work, daemon=True).start()
+        return dict(self.restart)
+
     def _apply_patch(self, run, text: str) -> bool:
         """git am the patch (already pulled up to date). True if a commit was
         added; False if it was in already. Raises, with nothing changed, if
@@ -641,24 +682,7 @@ class App:
             if r.returncode:
                 raise RuntimeError("the new code doesn't start, so this one keeps running "
                                    "(the new files are on disk):\n" + (r.stderr or r.stdout).strip()[-3000:])
-            q = self.queue
-            with q.lock:
-                q.hold = True
-                job, ctl = q.current, q.controls
-                if job is not None and ctl is not None:
-                    ctl.stop()
-                    job["message"] = "stopping after the current step, to restart..."
-            if job is not None:
-                self._restart_step("stopping", "waiting for the running pass to reach a resume point...")
-                while q.current is job:
-                    time.sleep(0.5)
-                with q.lock:
-                    if job["status"] == "stopped":
-                        job["status"], job["message"] = "queued", "continues after the restart"
-                    q._save()
-            for t in list(self.tries.values()):
-                if t.get("controls") is not None:
-                    t["controls"].stop()
+            self._park("restart")
             self._restart_step("restarting", "restarting...")
             time.sleep(0.3)  # let the status reach the page
             self.exec_new()
@@ -1360,11 +1384,12 @@ POST_ROUTES = {"/api/pick_folder": "api_pick_folder", "/api/source": "api_source
                "/api/models/download": "api_model_download", "/api/models/delete": "api_model_delete",
                "/api/models/engines/reset": "api_model_engines_reset",
                "/api/results/note": "api_results_note", "/api/results/delete": "api_results_delete",
-               "/api/reveal": "api_reveal", "/api/update": "api_update", "/api/patch": "api_patch"}
+               "/api/reveal": "api_reveal", "/api/update": "api_update", "/api/patch": "api_patch",
+               "/api/quit": "api_quit"}
 
 
 LOCAL_ONLY = {"/api/pick_folder", "/api/reveal"}   # they open windows on this Mac
-MAC_ONLY = {"/api/patch"}   # changes the code that runs: only from the Mac itself, not over the network
+MAC_ONLY = {"/api/patch", "/api/quit"}   # change or end what runs: only from the Mac itself, not over the network
 
 
 def lan_key(state_dir: Path, new: bool = False) -> str:
@@ -1476,7 +1501,7 @@ def make_handler(app: App, port: int, lan: bool = False, key: str | None = None)
                                               "type the path instead"})
                     return False
                 if u.path in MAC_ONLY:
-                    self._json(400, {"error": "patches can only be applied from the Mac running faceloop"})
+                    self._json(400, {"error": "that only works on the Mac running faceloop"})
                     return False
                 return True
             self._send(403, b"faceloop: open the link with ?key=... printed in the terminal on the Mac "
