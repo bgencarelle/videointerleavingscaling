@@ -459,3 +459,14 @@ def test_lan_needs_the_key_once(tmp_path):
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_patch_upload_refuses_what_isnt_a_patch(tmp_path):
+    import pytest
+    from faceloop.gui import App
+    app = App(state_dir=tmp_path / "state", device=torch.device("cpu"), presets_dir=tmp_path / "presets")
+    for bad in ("", "hello", "Subject: [PATCH] x\n\nno diff here"):
+        with pytest.raises(ValueError):
+            app.api_patch({"name": "x.patch", "text": bad})
+    assert app.restart["state"] == "idle"
+    assert isinstance(app.api_update_status({})["unpushed"], int)

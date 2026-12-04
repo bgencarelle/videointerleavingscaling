@@ -35,6 +35,16 @@ checks that it starts, stops a running pass at its next resume point,
 restarts itself, and continues the pass; the page reloads by itself. If the
 pull or the check fails, nothing restarts and the error is shown. That Mac
 needs to be able to `git pull` the repo (its branch tracking GitHub).
+
+**Applying a patch:** **Apply patch…** next to it takes a patch file (from
+`git format-patch`) on the Mac running faceloop: it pulls the latest code,
+applies the patch with `git am` (your name and message kept), pushes it to
+GitHub with that Mac's own git login, then checks and restarts as Update
+does. A patch that's in already, or doesn't apply, changes nothing; nor
+does anything if the folder has uncommitted changes. If the push doesn't
+work, the patch stays applied and the page says how many commits aren't on
+GitHub yet (push them with `git push` in Terminal). Only from the Mac
+itself, not from other devices.
 Over ssh, the same thing is
 
 ```bash

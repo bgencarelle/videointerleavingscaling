@@ -512,7 +512,19 @@ class App:
 
     # ------------------------------------------------------------- update + restart
     def api_update_status(self, _q):
-        return dict(self.restart)
+        return {**self.restart, "unpushed": self._unpushed()}
+
+    def _unpushed(self) -> int:
+        """Commits here that GitHub doesn't have yet (a patch applied but not
+        pushed); 0 when that can't be told."""
+        if not (REPO / ".git").exists():
+            return 0
+        try:
+            r = _run(["git", "-C", str(REPO), "rev-list", "--count", "@{upstream}..HEAD"],
+                     capture_output=True, text=True, timeout=10)
+            return int(r.stdout.strip()) if r.returncode == 0 else 0
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return 0
 
     def api_update(self, body):
         """Fetch the latest code from GitHub (git pull --ff-only), check that it
@@ -520,7 +532,7 @@ class App:
         in place. The stopped pass is queued again and continues after the
         restart. Nothing is restarted if any step before that fails."""
         with self._restart_lock:
-            if self.restart["state"] not in ("idle", "failed"):
+            if self.restart["state"] not in ("idle", "failed", "done"):
                 raise ValueError("already updating")
             if any(d.get("status") == "running" for d in self.downloads.values()):
                 raise ValueError("a model is downloading; try again when it's done")
@@ -529,11 +541,58 @@ class App:
         threading.Thread(target=self._update_work, args=(pull,), daemon=True).start()
         return dict(self.restart)
 
+    def api_patch(self, body):
+        """Apply a patch file (from git format-patch) the way the terminal
+        would: pull the latest code, git am the patch, push it to GitHub if
+        git can, then check, stop at a resume point and restart as Update
+        does. A patch that is already in, or doesn't apply, changes nothing."""
+        text = body.get("text") or ""
+        if not text.strip() or "\ndiff --git " not in "\n" + text:
+            raise ValueError("that isn't a patch file (git format-patch makes them)")
+        if len(text) > 50_000_000:
+            raise ValueError("that patch is too big")
+        with self._restart_lock:
+            if self.restart["state"] not in ("idle", "failed", "done"):
+                raise ValueError("already updating")
+            if any(d.get("status") == "running" for d in self.downloads.values()):
+                raise ValueError("a model is downloading; try again when it's done")
+            if not (REPO / ".git").exists():
+                raise ValueError("this folder isn't a git checkout, so patches can't be applied here")
+            self.restart.update(state="updating", message=f"applying {body.get('name') or 'the patch'}...")
+        threading.Thread(target=self._update_work, args=(True, text), daemon=True).start()
+        return dict(self.restart)
+
+    def _apply_patch(self, run, text: str) -> bool:
+        """git am the patch (already pulled up to date). True if a commit was
+        added; False if it was in already. Raises, with nothing changed, if
+        it doesn't apply."""
+        import tempfile
+        if (REPO / ".git" / "rebase-apply").exists():
+            raise RuntimeError("a patch applied in Terminal is half done; run 'git am --abort' there first")
+        dirty = [ln for ln in run("status", "--porcelain", "--untracked-files=no").stdout.splitlines() if ln.strip()]
+        if dirty:
+            raise RuntimeError("there are uncommitted changes in the faceloop folder, so nothing was applied:\n"
+                               + "\n".join(dirty[:20]))
+        with tempfile.NamedTemporaryFile("w", suffix=".patch", delete=False, encoding="utf-8") as f:
+            f.write(text)
+            path = f.name
+        try:
+            if run("apply", "--check", "--reverse", path).returncode == 0:
+                return False
+            r = run("am", "--3way", path)
+            if r.returncode:
+                run("am", "--abort")
+                raise RuntimeError("the patch doesn't apply, so nothing was changed:\n"
+                                   + (r.stderr or r.stdout).strip()[-3000:])
+            return True
+        finally:
+            os.unlink(path)
+
     def _restart_step(self, state: str, message: str):
         self.restart.update(state=state, message=message)
         self.logbook.add(message, "update")
 
-    def _update_work(self, pull: bool):
+    def _update_work(self, pull: bool, patch: str | None = None):
         try:
             git = (REPO / ".git").exists() and pull
             changed: list[str] = []
@@ -544,6 +603,22 @@ class App:
                 r = run("pull", "--ff-only")
                 if r.returncode:
                     raise RuntimeError("git pull didn't work, so nothing was restarted:\n" + (r.stderr or r.stdout).strip())
+                if patch is not None:
+                    pulled = run("rev-parse", "HEAD").stdout.strip()
+                    if not self._apply_patch(run, patch):
+                        if pulled == old:
+                            self._restart_step("done", "that patch is in already; nothing to do")
+                            return
+                        self._restart_step("updating", "that patch is in already (pulled newer code)")
+                    else:
+                        self._restart_step("updating", "applied: " + run("log", "-1", "--format=%h %s").stdout.strip())
+                        p = _run(["git", "-C", str(REPO), "push"], capture_output=True, text=True, timeout=180,
+                                 env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})   # no login prompt to hang on
+                        if p.returncode:
+                            self._restart_step("updating", "applied but not pushed to GitHub (push it from Terminal: "
+                                               "git push):\n" + (p.stderr or p.stdout).strip()[-1500:])
+                        else:
+                            self._restart_step("updating", "pushed to GitHub")
                 new = run("rev-parse", "HEAD").stdout.strip()
                 if new == old:
                     self._restart_step("updating", "already up to date")
@@ -1285,10 +1360,11 @@ POST_ROUTES = {"/api/pick_folder": "api_pick_folder", "/api/source": "api_source
                "/api/models/download": "api_model_download", "/api/models/delete": "api_model_delete",
                "/api/models/engines/reset": "api_model_engines_reset",
                "/api/results/note": "api_results_note", "/api/results/delete": "api_results_delete",
-               "/api/reveal": "api_reveal", "/api/update": "api_update"}
+               "/api/reveal": "api_reveal", "/api/update": "api_update", "/api/patch": "api_patch"}
 
 
 LOCAL_ONLY = {"/api/pick_folder", "/api/reveal"}   # they open windows on this Mac
+MAC_ONLY = {"/api/patch"}   # changes the code that runs: only from the Mac itself, not over the network
 
 
 def lan_key(state_dir: Path, new: bool = False) -> str:
@@ -1398,6 +1474,9 @@ def make_handler(app: App, port: int, lan: bool = False, key: str | None = None)
                 if u.path in LOCAL_ONLY:
                     self._json(400, {"error": "that opens a window on the Mac running faceloop; "
                                               "type the path instead"})
+                    return False
+                if u.path in MAC_ONLY:
+                    self._json(400, {"error": "patches can only be applied from the Mac running faceloop"})
                     return False
                 return True
             self._send(403, b"faceloop: open the link with ?key=... printed in the terminal on the Mac "

@@ -142,6 +142,8 @@
   <span class="muted" id="updNote" style="font-size:12px;max-width:40ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></span>
   <button class="small" id="hintBtn" title="show or hide the explanations under each step and setting">Hints: on</button>
   <button class="small" id="updBtn" title="get the latest code from GitHub on the Mac running faceloop, then restart it; a running pass stops at a resume point and continues afterwards">Update + restart</button>
+  <button class="small" id="patchBtn" title="apply a patch file (from git format-patch) on the Mac running faceloop: pulls the latest code, applies it, pushes it to GitHub, then restarts like Update">Apply patch…</button>
+  <input type="file" id="patchFile" accept=".patch,.diff,text/x-patch,text/plain" hidden>
 </header>
 
 <main>
@@ -2173,8 +2175,12 @@ function watchUpdate() {
     const last = (st.message || "").split("\n")[0];
     $("#updNote").textContent = last; $("#updNote").title = st.message || "";
     if (st.state === "failed") {
-      clearInterval(updTimer); $("#updBtn").disabled = false;
-      $("#updNote").textContent = "update failed (hover, or see the Log)";
+      clearInterval(updTimer); $("#updBtn").disabled = $("#patchBtn").disabled = false;
+      $("#updNote").textContent = "didn't work (hover, or see the Log)";
+      say(st.message);
+    }
+    if (st.state === "done") {   // nothing to restart (a patch that was in already)
+      clearInterval(updTimer); $("#updBtn").disabled = $("#patchBtn").disabled = false;
       say(st.message);
     }
   }, 1000);
@@ -2191,9 +2197,23 @@ function bindUpdate() {
     if (!await ask("Get the latest faceloop from GitHub on the Mac running it, then restart it?\n\n" +
                  "A running pass stops at the next resume point and continues after the restart. " +
                  "Quick tries are stopped. This page reloads by itself, keeping what's in Build.", "Update + restart")) return;
-    $("#updBtn").disabled = true;
+    $("#updBtn").disabled = $("#patchBtn").disabled = true;
     try { const st = await api("/api/update", {}); $("#updNote").textContent = st.message; watchUpdate(); }
-    catch (e) { $("#updBtn").disabled = false; say(e.message); }
+    catch (e) { $("#updBtn").disabled = $("#patchBtn").disabled = false; say(e.message); }
+  };
+  $("#patchBtn").onclick = () => { $("#patchFile").value = ""; $("#patchFile").click(); };
+  $("#patchFile").onchange = async () => {
+    const f = $("#patchFile").files[0];
+    if (!f) return;
+    const text = await f.text();
+    const subject = (text.match(/^Subject: (?:\[PATCH[^\]]*\] )?(.*)$/m) || [])[1] || f.name;
+    if (!await ask(`Apply ${f.name} on the Mac running faceloop?\n\n${subject}\n\n` +
+                   "It gets the latest code from GitHub first, applies the patch, pushes it to GitHub if git can, then restarts. " +
+                   "A patch that's in already, or doesn't apply, changes nothing. A running pass stops at the next resume point " +
+                   "and continues after the restart.", "Apply + restart")) return;
+    $("#updBtn").disabled = $("#patchBtn").disabled = true;
+    try { const st = await api("/api/patch", {name: f.name, text}); $("#updNote").textContent = st.message; watchUpdate(); }
+    catch (e) { $("#updBtn").disabled = $("#patchBtn").disabled = false; say(e.message); }
   };
 }
 
@@ -2211,7 +2231,11 @@ function showTab(t) {
 (async function start() {
   bind(); bindLog(); bindViewer(); bindTry(); bindModels(); bindRecipeTools(); bindResultsTools(); bindUpdate(); bindHints();
   updStatus().then(st => { if (!st) return; BOOT = st.boot;
-    if (["updating", "stopping", "restarting"].includes(st.state)) { $("#updBtn").disabled = true; watchUpdate(); } });
+    if (st.unpushed && st.state === "idle") {
+      $("#updNote").textContent = `${st.unpushed} commit${st.unpushed > 1 ? "s" : ""} not on GitHub yet`;
+      $("#updNote").title = "a patch was applied here but couldn't be pushed; push it from Terminal in the faceloop folder: git push";
+    }
+    if (["updating", "stopping", "restarting"].includes(st.state)) { $("#updBtn").disabled = $("#patchBtn").disabled = true; watchUpdate(); } });
   const m = await api("/api/models"); MODELS = m.models; $("#dev").textContent = "device: " + m.device;
   const s = await api("/api/settings");
   $("#src").value = s.source || ""; $("#out").value = s.out || ""; $("#resOut").value = s.out || "";
