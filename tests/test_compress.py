@@ -109,8 +109,9 @@ def test_video_codecs_hold_colour_in_a_loop():
                           resizer=KernelResizer(), models=None, colour_hold=hold)
         ctx.cycle, ctx.marks = 1, src_marks
         x = x0
+        from faceloop.engine import run_cycle
         for _ in range(15):
-            x = apply_step(x, {"op": "compress", "format": fmt}, ctx)
+            x = run_cycle(x, [{"op": "compress", "format": fmt}], ctx)
         drift[hold, light] = (x - x0).mean((0, 2, 3)).abs().max().item() * 255
     assert drift[3, "encoded"] < 2.5 and drift[3, "linear"] < 2.5 < drift[0, "encoded"], drift   # held: within the window
     r = _recipe({"op": "compress", "format": "cinepak"})
