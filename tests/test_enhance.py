@@ -1,5 +1,5 @@
-"""Sharpen, soften and edge enhance (op "enhance"), and resize filters made
-sharper or softer (resize "blur")."""
+"""Sharpen and soften through ffmpeg's filters (op "enhance"), and resize
+filters made sharper or softer (resize "blur")."""
 import pytest
 import torch
 
@@ -29,38 +29,26 @@ def _hf(t):
     return ((t[..., :, 1:] - t[..., :, :-1]).abs().mean() + (t[..., 1:, :] - t[..., :-1, :]).abs().mean()).item()
 
 
-def test_modes_sharpen_or_soften():
+def test_ffmpeg_filters_sharpen_or_soften():
     x = _face()
-    for mode in ("edge", "unsharp", "cas"):
-        assert _hf(enhance(x, {"mode": mode})) > _hf(x) * 1.15, mode
-    assert _hf(enhance(x, {"mode": "soften"})) < _hf(x) * 0.8
-    assert torch.allclose(enhance(x, {"mode": "soften", "amount": 0}), x)
-    assert torch.allclose(enhance(x, {"mode": "edge", "amount": 0}), x)
-    more = enhance(x, {"mode": "edge", "amount": 3})
-    assert _hf(more) > _hf(enhance(x, {"mode": "edge"}))
+    for st in ({"mode": "unsharp"}, {"mode": "cas"}, {"mode": "unsharp", "la": 2.5, "lx": 7, "ly": 7}):
+        assert _hf(enhance(x, st)) > _hf(x) * 1.1, st
+    assert _hf(enhance(x, {"mode": "unsharp", "la": 2.5})) > _hf(enhance(x, {"mode": "unsharp"}))
+    assert _hf(enhance(x, {"mode": "gblur", "sigma": 1.5})) < _hf(x) * 0.8
+    assert _hf(enhance(x, {"mode": "unsharp", "la": -1.5})) < _hf(x)          # below 0 unsharp blurs
 
 
-def test_edge_enhance_is_video_like():
-    """Brightness only (no colour fringes) and across the scan lines only."""
+def test_the_filters_are_ffmpegs():
+    """Exactly what the ffmpeg filter gives for the same frame."""
+    import numpy as np
+    from faceloop.ffilter import run
     x = _face()
-    y = enhance(x, {"mode": "edge"})
-    d = y - x
-    # the same change in every colour wherever nothing clipped
-    inside = ((y > 0.01) & (y < 0.99)).all(1)[0]
-    dd = d[0].permute(1, 2, 0)[inside]
-    assert len(dd) > 100 and (dd - dd[:, :1]).abs().max() < 1e-6
-    # a horizontal edge (bright top, dark bottom) is left alone across scan lines only
-    stripes = torch.zeros(1, 3, 32, 32)
-    stripes[..., :16, :] = 0.8
-    assert torch.allclose(enhance(stripes, {"mode": "edge"}), stripes)
-    assert not torch.allclose(enhance(stripes, {"mode": "edge", "axis": "both"}), stripes)
-
-
-def test_threshold_spares_small_differences():
-    x = _face()
-    y = enhance(x, {"mode": "unsharp", "amount": 2, "threshold": 64})
-    assert (y - x).abs().max() * 255 < 64 * 2 + 1
-    assert (y != x).float().mean() < (enhance(x, {"mode": "unsharp", "amount": 2}) != x).float().mean()
+    a = (x[0].permute(1, 2, 0) * 255).round().to(torch.uint8).numpy()
+    for mode, o in (("unsharp", {"lx": 5, "ly": 5, "la": 1.0, "cx": 5, "cy": 5, "ca": 0.0}), ("gblur", {"sigma": 2, "sigmaV": -1, "steps": 1}),
+                    ("cas", {"strength": 0.5})):
+        y = enhance(x, {"mode": mode, **o})
+        want = run(a, [(mode, o)])
+        assert np.array_equal((y[0].permute(1, 2, 0) * 255).round().to(torch.uint8).numpy(), want), mode
 
 
 def test_in_the_engine_and_the_way_round():
@@ -69,11 +57,11 @@ def test_in_the_engine_and_the_way_round():
     y = apply_step(x, {"op": "enhance", "mode": "unsharp"}, ctx)
     assert y.shape == x.shape
     q = {"op": "rotate", "angle": 90}
-    for st, same in (({"op": "enhance", "mode": "unsharp"}, True), ({"op": "enhance", "mode": "cas"}, True),
-                     ({"op": "enhance", "mode": "edge"}, False)):
+    for st, same in (({"op": "enhance", "mode": "unsharp"}, True), ({"op": "enhance", "mode": "gblur", "sigma": 1}, True),
+                     ({"op": "enhance", "mode": "unsharp", "lx": 13, "ly": 3, "la": 2}, False)):
         turned = _orient(apply_step(_orient(x, q), dict(st), ctx), q, back=True)
         diff = ((turned - apply_step(x, dict(st), ctx)).abs() * 255).mean().item()
-        assert (diff < 0.05) == same, (st, diff)
+        assert (diff < 0.6) == same, (st, diff)
 
 
 def _recipe(step):
@@ -83,14 +71,14 @@ def _recipe(step):
 
 
 def test_recipe_checks_and_names():
-    assert "-ee-" in "-" + _recipe({"op": "enhance", "mode": "edge"}).slug().replace("_", "-") + "-"
-    r = _recipe({"op": "enhance", "mode": "unsharp", "amount": 1.5, "radius": 2})
+    assert "usm" in _recipe({"op": "enhance"}).slug()
+    r = _recipe({"op": "enhance", "mode": "unsharp", "la": 1.5, "lx": 7})
     r.validate()
-    assert "usma1p5r2" in r.slug()
-    assert _recipe({"op": "enhance", "mode": "edge"}).code() == _recipe({"op": "enhance", "mode": "edge"}).code()
-    for bad in ({"mode": "glow"}, {"mode": "edge", "amount": 9}, {"mode": "soften", "amount": 2},
-                {"mode": "cas", "radius": 2}, {"mode": "edge", "axis": "z"}, {"mode": "edge", "threshold": 1.5},
-                {"mode": "unsharp", "channels": "cmyk"}, {"mode": "edge", "width": 20}):
+    assert "usmla1p5lx7" in r.slug()
+    assert "gblursigma2" in _recipe({"op": "enhance", "mode": "gblur", "sigma": 2}).slug()
+    for bad in ({"mode": "glow"}, {"mode": "unsharp", "la": 9}, {"mode": "unsharp", "lx": 4},
+                {"mode": "unsharp", "lx": 23, "ly": 5}, {"mode": "cas", "strength": 2},
+                {"mode": "gblur", "steps": 7}, {"mode": "gblur", "sigmaV": -2}, {"mode": "unsharp", "width": 20}):
         with pytest.raises(RecipeError):
             _recipe({"op": "enhance", **bad}).validate()
 
@@ -111,3 +99,20 @@ def test_resize_sharper_or_softer():
                 {"op": "resize", "method": "lanczos", "width": 20, "blur": 3}):
         with pytest.raises(RecipeError):
             _recipe(bad).validate()
+
+
+def test_old_modes_become_ffmpeg_filters():
+    """edge, unsharp and soften as they were (written here) load as ffmpeg's
+    nearest filter: the matrix sized from the old radius (unsharp blurs with
+    size // 2 passes of [1 2 1] / 4), along the old direction."""
+    from faceloop.recipe import to_existing_tools
+    t = lambda st: to_existing_tools([{"op": "enhance", **st}])[0]   # noqa: E731
+    assert t({"mode": "edge"}) == {"op": "enhance", "mode": "unsharp", "lx": 11, "ly": 3}        # radius 1.5, across, brightness
+    assert t({"mode": "edge", "axis": "both", "radius": 1, "amount": 2, "channels": "rgb"}) == \
+        {"op": "enhance", "mode": "unsharp", "la": 2.0, "ca": 2.0}
+    assert t({"mode": "unsharp", "amount": 0.5, "radius": 1, "threshold": 3}) == {"op": "enhance", "mode": "unsharp", "la": 0.5, "ca": 0.5}
+    assert t({"mode": "soften", "axis": "x", "radius": 2}) == {"op": "enhance", "mode": "gblur", "sigma": 2.0, "sigmaV": 0.0}
+    assert t({"mode": "cas", "amount": 0.8, "channels": "luma"}) == {"op": "enhance", "mode": "cas", "strength": 0.8}
+    assert t({"mode": "unsharp", "lx": 7}) == {"op": "enhance", "mode": "unsharp", "lx": 7}             # new steps as they are
+    for st in ({"mode": "edge", "radius": 10}, {"mode": "edge", "radius": 10, "axis": "both"}, {"mode": "soften", "amount": 0}):
+        _recipe(t(st)).validate()

@@ -98,6 +98,72 @@ def use_twins(steps) -> list[dict]:
                 st[key] = TWINS[st[key]]
         out.append(st)
     return out
+def _hold_levels(v):
+    """colour_hold as saved: true / false before it had a size (the default
+    then is 3 levels now; off stays off), or the levels."""
+    if isinstance(v, bool):
+        return 3 if v else 0
+    if isinstance(v, float) and v.is_integer():
+        return int(v)
+    return v
+
+
+def _odd_size(sigma: float) -> int:
+    """ffmpeg unsharp's matrix size for a Gaussian of this sigma: the filter
+    blurs with (size // 2) passes of [1 2 1] / 4, variance 1/2 each."""
+    return 2 * max(1, int(2 * sigma * sigma + 0.5)) + 1
+
+
+def to_existing_tools(steps) -> list[dict]:
+    """Steps that were taken out (written here rather than existing tools)
+    become their nearest existing-tool match, or go if there is none:
+    edge, unsharp and soften enhance -> ffmpeg's unsharp / gblur, sized from
+    the old radius and direction; CAS's amount -> ffmpeg cas strength; the
+    old palette dithers -> paletteuse's; the 16-bit ordered dither -> ffmpeg's
+    own (it always dithers); levels, composite and the camera sensor -> gone.
+    The page does the same (index.html, toTools)."""
+    out = []
+    for st in steps or []:
+        st = dict(st)
+        op = st.get("op")
+        if op in ("levels", "composite", "sensor"):
+            continue
+        if op == "enhance":
+            mode = st.get("mode", "unsharp")
+            old = mode in ("edge", "soften") or bool({"amount", "radius", "threshold", "axis", "channels"} & set(st))
+            if old:
+                edge = mode == "edge"
+                amount = float(st.get("amount", {"edge": 1.0, "soften": 1.0, "cas": 0.5}.get(mode, 0.5)))
+                radius = float(st.get("radius", 1.5 if edge else 1.0))
+                axis = st.get("axis", "x" if edge else "both")
+                rgb = st.get("channels", "luma" if edge else "rgb") == "rgb"
+                if mode == "cas":
+                    st = {"op": "enhance", "mode": "cas"} | ({"strength": amount} if amount != 0.5 else {})
+                elif mode == "soften":
+                    sig = round(radius * max(0.0, amount) ** 0.5, 2)
+                    st = {"op": "enhance", "mode": "gblur", "sigma": 0.0 if axis == "y" else sig}
+                    if axis != "both":
+                        st["sigmaV"] = sig if axis == "y" else 0.0
+                else:
+                    n = min(13 if axis == "both" else 23, _odd_size(radius))
+                    lx, ly = (n, 3) if axis == "x" else (3, n) if axis == "y" else (n, n)
+                    la = max(-2.0, min(5.0, amount))
+                    new = {"lx": lx, "ly": ly, "la": la} | ({"cx": lx, "cy": ly, "ca": la} if rgb else {})
+                    dflt = {"lx": 5, "ly": 5, "la": 1.0, "cx": 5, "cy": 5, "ca": 0.0}
+                    st = {"op": "enhance", "mode": "unsharp"} | {k: v for k, v in new.items() if v != dflt[k]}
+        if op == "compress" and st.get("format") == "palette":
+            d = {"fs": None, "ordered": "bayer", "none": "none"}
+            if st.get("dither") in d:
+                if d[st["dither"]] is None:
+                    del st["dither"]
+                else:
+                    st["dither"] = d[st["dither"]]
+        if op == "compress" and st.get("format") == "rgb16":
+            st.pop("dither", None)
+        out.append(st)
+    return out
+
+
 # removed for being disproportionately slow; a recipe naming one gets this advice
 REMOVED = {"kopf": "Kopf was removed (thousands of times slower than the rest); use perceptual or dpid",
            "eedi3": "EEDI3 was removed (10-30x slower than the other edge methods); use nnedi3, eedi2 or dcci",
@@ -154,18 +220,19 @@ class Recipe:
         "format": "webp", "quality": 95, "sharp_yuv": True})
     name: str = ""                  # optional label, shown in the slug
     land_on_source: bool = True     # finish ends with an area resize to the source size
-    colour_hold: bool = True        # steps in cycles keep their input's coarse colour (no drift across cycles)
+    colour_hold: int = 3            # levels each step's tones may be pulled back toward the source frame's (hold.py); 0: off
 
     # ------------------------------------------------------------------ io
     @classmethod
-    def from_dict(cls, d: dict) -> "Recipe":
+    def from_dict(cls, d: dict, migrate: bool = True) -> "Recipe":
         """Recipes from before steps lost their built-in landing size (a model
         etc. step with a "width") are converted: that step, then an area
         resize to that width (what the landing was)."""
-        d = {**d, **{k: use_twins(split_landing(d[k])) for k in ("lead_in", "finish") if k in d}}
+        tools = to_existing_tools if migrate else (lambda steps: steps)   # what a saved pass really ran: as it was
+        d = {**d, **{k: tools(use_twins(split_landing(d[k]))) for k in ("lead_in", "finish") if k in d}}
         d = turn_whole_pass(d)
         if "cycles" in d:
-            d["cycles"] = {k: use_twins(split_landing(v)) for k, v in d["cycles"].items()}
+            d["cycles"] = {k: tools(use_twins(split_landing(v))) for k, v in d["cycles"].items()}
         known = {"lead_in", "cycles", "pattern", "iterations", "save_every", "finish",
                  "rounding", "light", "precision", "output", "name", "land_on_source",
                  "colour_hold"}
@@ -189,7 +256,7 @@ class Recipe:
             output=dict(d.get("output") or {"format": "webp", "quality": 95, "sharp_yuv": True}),
             name=d.get("name", ""),
             land_on_source=bool(d.get("land_on_source", True)),
-            colour_hold=bool(d.get("colour_hold", True)),
+            colour_hold=_hold_levels(d.get("colour_hold", True)),
         )
         r.validate()
         return r
@@ -260,6 +327,9 @@ class Recipe:
             raise RecipeError("light must be 'linear' or 'encoded'")
         if self.precision not in ("fp32", "fp16"):
             raise RecipeError("precision must be 'fp32' or 'fp16'")
+        from .hold import WINDOW_MAX
+        if not isinstance(self.colour_hold, int) or isinstance(self.colour_hold, bool) or not 0 <= self.colour_hold <= WINDOW_MAX:
+            raise RecipeError(f"colour_hold is the levels a step may be pulled back toward the source: 0 (off) to {WINDOW_MAX}")
         if not isinstance(self.finish, list):
             raise RecipeError("finish must be a list of steps")
         fmt = self.output.get("format", "webp")
@@ -412,12 +482,6 @@ class Recipe:
             elif op == "enhance":
                 from .enhance import validate as enhance_validate
                 enhance_validate(s, where)
-            elif op == "sensor":
-                from .camera import validate as sensor_validate
-                sensor_validate(s, where)
-            elif op in ("composite", "levels"):
-                from .analog import validate as analog_validate
-                analog_validate(s, where)
             elif op == "mirror":
                 if s.get("axis", "x") not in ("x", "y") or set(s) - {"op", "axis"}:
                     raise RecipeError(f"{where}: a mirror takes only an axis: x (left-right) or y (top-bottom)")
@@ -455,7 +519,9 @@ class Recipe:
             # only matters when a model is used; absent for fp32 so old codes stay
             **({"precision": self.precision} if self.model_ids() else {}),
             # only matters with AI steps; recipes without any keep their old codes
-            **({"colour_hold": self.colour_hold} if self.holds_colour() else {}),
+            # "toward source, N": curves toward the source frame's tones (before: block averages put back)
+            **({"colour_hold": f"toward source, {self.colour_hold}" if self.colour_hold else False}
+               if self.holds_colour() else {}),
         }
 
     def uses_ai(self) -> bool:
@@ -465,7 +531,7 @@ class Recipe:
     def holds_colour(self) -> bool:
         """Any step the colour hold applies to: it runs on every step in the
         cycles (where drift piles up) except turns and mirrors."""
-        return any(st.get("op") not in ("rotate", "mirror") for steps in self.cycles.values() for st in steps)
+        return any(st.get("op") not in ("rotate", "mirror") and not unheld(st) for steps in self.cycles.values() for st in steps)
 
     def ident(self) -> str:
         """The full hash of pixel_identity: two recipes with the same one make
@@ -496,8 +562,10 @@ class Recipe:
             flags.append("enc")
         if self.precision == "fp32" and self.model_ids():   # half precision is the default
             flags.append("f32")
-        if not self.colour_hold and self.holds_colour():
+        if self.holds_colour() and not self.colour_hold:
             flags.append("drift")
+        elif self.holds_colour() and self.colour_hold != 3:
+            flags.append(f"hold{self.colour_hold}")
         prefix = _clean(self.name) + "_" if self.name else ""
         tail = ("_" + "_".join(flags)) if flags else ""
         fixed = len(prefix) + len(lead) + len(fin) + len(tail) + 2
@@ -537,12 +605,32 @@ def _width_slug(w) -> str:
     return {"source": "S", "loop": "L", None: ""}.get(w, str(w))
 
 
+UNHELD_FORMATS = ("gif", "rgb16", "palette", "fax")
+
+
+def unheld(s: dict) -> bool:
+    """Steps the colour hold leaves alone: changing the colours is what they
+    are for. Palettes and fax are made of a few exact colours, which the
+    hold's correction would fill back in with thousands of others."""
+    return s.get("op") == "compress" and s.get("format") in UNHELD_FORMATS
+
+
 def _ident_step(s: dict) -> dict:
-    """A step as it counts for the folder code. Compression steps carry the
-    version of how they run (2: the grid no longer walks, the picture turns
-    every other cycle, colour converted symmetrically), so passes made before
-    and after don't share a folder; every other step is as written."""
-    return {**s, "_v": 2} if s.get("op") == "compress" else s
+    """A step as it counts for the folder code. Steps whose pixels changed
+    carry a version, so passes made before and after don't share a folder:
+    compression 2 (the grid no longer walks, the picture turns every other
+    cycle), video codecs 3 (colour converted by ffmpeg again), GIF and fax 3
+    (no colour hold), fixed palettes and 16-bit colour 4 (no colour hold, then
+    ffmpeg's paletteuse and swscale), enhance 2 (ffmpeg's filters). Every
+    other step is as written."""
+    if s.get("op") == "compress":
+        from .compress import VIDEO
+        f = s.get("format")
+        v = 4 if f in ("palette", "rgb16") else 3 if f in ("gif", "fax") or f in VIDEO else 2
+        return {**s, "_v": v}
+    if s.get("op") == "enhance":
+        return {**s, "_v": 2}
+    return s
 
 
 def _step_slug(s: dict) -> str:
@@ -609,12 +697,6 @@ def _step_slug(s: dict) -> str:
     if s.get("op") == "enhance":
         from .enhance import slug as enhance_slug
         return enhance_slug(s)
-    if s.get("op") == "sensor":
-        from .camera import slug as sensor_slug
-        return sensor_slug(s)
-    if s.get("op") in ("composite", "levels"):
-        from .analog import slug as analog_slug
-        return analog_slug(s)
     if s.get("op") == "chroma":
         mx = "" if s.get("matrix", "601") == "601" else s["matrix"]
         return f"c{s.get('mode', '420')}{mx}"

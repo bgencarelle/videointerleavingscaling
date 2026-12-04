@@ -2,7 +2,8 @@
 
 Follows the authors' CUDA reference (github.com/mergian/dpid, commit
 dba82881, BSD 3-Clause, copyright (c) 2016 Nicolas Weber and Sandra C.
-Amend / GCC / TU-Darmstadt), written as whole-frame tensor operations:
+Amend / GCC / TU-Darmstadt; the licence's full text is in
+THIRD_PARTY_NOTICES.md), written as whole-frame tensor operations:
 
 1. avg   = area downscale (each input pixel weighted by how much of it the
            output pixel covers)

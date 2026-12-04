@@ -3,7 +3,8 @@
 4x and 8x repeat it.
 
 mmpx   McGuire & Gagiu, "MMPX Style-Preserving Pixel-Art Magnification",
-       JCGT 2021. Ported from the authors' MIT-licensed C reference
+       JCGT 2021. Ported from the authors' C reference: Copyright 2020
+       Morgan McGuire & Mara Gagiu, MIT licence (THIRD_PARTY_NOTICES.md)
        (rules compare exact 8-bit colours; every output pixel is a copy of
        an input pixel).
 dcci   Zhou, Shen & Dong, "Image Zooming Using Directional Cubic Convolution

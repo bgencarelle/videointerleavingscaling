@@ -16,8 +16,11 @@ Formats
   gif             a palette of 2-256 colours (median cut, max coverage or
                   fast octree), dithered or not (not by default: before the
                   dither could be switched on, it never was, whatever the box said)
-  rgb16           16-bit colour: 555 (Mac "thousands") or 565, optionally
-                  with an ordered (Bayer 4x4) dither
+  rgb16           16-bit colour: 555 (Mac "thousands") or 565, by ffmpeg's
+                  own conversion (swscale, which dithers with its own pattern)
+  palette         a fixed system palette, through ffmpeg's paletteuse with
+                  its dithers
+  fax             CCITT Group 3 through libtiff, black and white by Pillow
   video codecs    (need PyAV) mpeg1 (Video CD), h261, h263 (video calls),
                   flv (Sorenson Spark, early Flash), rv10 / rv20 (RealVideo),
                   with a quality 1-100; cinepak, roq (id RoQ), svq1
@@ -96,19 +99,20 @@ def _mac8():
 
 _WIN16 = ("000000", "800000", "008000", "808000", "000080", "800080", "008080", "C0C0C0",
           "808080", "FF0000", "00FF00", "FFFF00", "0000FF", "FF00FF", "00FFFF", "FFFFFF")
-# fixed palettes of the 80s and 90s, exactly; (colours, spacing for the ordered dither)
+# fixed palettes of the 80s and 90s, exactly
 PALETTES_FIXED = {
-    "websafe": ([(r, g, b) for r in range(0, 256, 51) for g in range(0, 256, 51) for b in range(0, 256, 51)], 51),
-    "mac8": (_mac8(), 51),
-    "mac4": (_hexes("FFFFFF", "FCF305", "FF6403", "DD0806", "F20884", "4600A5", "0000D4", "02ABEA",
-                    "1FB714", "006411", "562C05", "90713A", "C0C0C0", "808080", "404040", "000000"), 128),
-    "win16": (_hexes(*_WIN16), 128),
-    "win20": (_hexes(*_WIN16, "C0DCC0", "A6CAF0", "FFFBF0", "A0A0A4"), 128),
-    "ega": (_hexes("000000", "0000AA", "00AA00", "00AAAA", "AA0000", "AA00AA", "AA5500", "AAAAAA",
-                   "555555", "5555FF", "55FF55", "55FFFF", "FF5555", "FF55FF", "FFFF55", "FFFFFF"), 85),
-    "cga": (_hexes("000000", "55FFFF", "FF55FF", "FFFFFF"), 255),
+    "websafe": [(r, g, b) for r in range(0, 256, 51) for g in range(0, 256, 51) for b in range(0, 256, 51)],
+    "mac8": _mac8(),
+    "mac4": _hexes("FFFFFF", "FCF305", "FF6403", "DD0806", "F20884", "4600A5", "0000D4", "02ABEA",
+                   "1FB714", "006411", "562C05", "90713A", "C0C0C0", "808080", "404040", "000000"),
+    "win16": _hexes(*_WIN16),
+    "win20": _hexes(*_WIN16, "C0DCC0", "A6CAF0", "FFFBF0", "A0A0A4"),
+    "ega": _hexes("000000", "0000AA", "00AA00", "00AAAA", "AA0000", "AA00AA", "AA5500", "AAAAAA",
+                  "555555", "5555FF", "55FF55", "55FFFF", "FF5555", "FF55FF", "FFFF55", "FFFFFF"),
+    "cga": _hexes("000000", "55FFFF", "FF55FF", "FFFFFF"),
 }
-_BAYER8 = None
+# ffmpeg paletteuse's dithers (https://ffmpeg.org/ffmpeg-filters.html#paletteuse)
+PALETTE_DITHERS = ("bayer", "heckbert", "floyd_steinberg", "sierra2", "sierra2_4a", "sierra3", "burkes", "atkinson", "none")
 FAX_WIDTH = 1728                     # pixels across an A4 / Letter page at 204 dpi (ITU-T T.4)
 FAX_ROWS = {"standard": 98 / 204, "fine": 196 / 204}   # rows per column: standard is half as fine down
 WEBP_FILTER = ("filter_strength", "filter_sharpness")
@@ -205,6 +209,11 @@ def have_av() -> bool:
         return False
 
 
+def _have_filter(name: str) -> bool:
+    from .ffilter import available
+    return available(name)
+
+
 _AVAILABLE: tuple | None = None
 
 
@@ -215,7 +224,8 @@ def available() -> tuple:
     if _AVAILABLE is None:
         from PIL import features
         ok = ["jpeg"] + (["webp"] if features.check("webp") else []) + (["jpeg2000"] if features.check("jpg_2000") else []) \
-            + (["avif"] if features.check("avif") else []) + ["gif", "rgb16", "palette"] + (["fax"] if features.check("libtiff") else [])
+            + (["avif"] if features.check("avif") else []) + ["gif"] + (["rgb16"] if have_av() else []) \
+            + (["palette"] if _have_filter("paletteuse") else []) + (["fax"] if features.check("libtiff") else [])
         try:
             import av
             for fmt, (name, *_rest) in VIDEO.items():
@@ -378,27 +388,14 @@ def _avif(a: np.ndarray, step: dict) -> np.ndarray:
 
 def _palette(a: np.ndarray, step: dict) -> np.ndarray:
     """A fixed system palette (not fitted to the picture, as 8-bit and 4-bit
-    displays had), dithered by error diffusion (Floyd-Steinberg), an 8x8
-    ordered pattern, or not at all."""
-    global _BAYER8
-    from PIL import Image
-    cols, spread = PALETTES_FIXED[step.get("set", "websafe")]
-    pal = Image.new("P", (1, 1))
-    flat = [v for c in cols for v in c]
-    pal.putpalette(flat + flat[:3] * (256 - len(cols)))   # the rest repeat the first colour
-    dither = step.get("dither", "fs")
-    src = a
-    if dither == "ordered":
-        if _BAYER8 is None:
-            b = np.array([[0, 2], [3, 1]])
-            for _ in range(2):
-                b = np.block([[4 * b, 4 * b + 2], [4 * b + 3, 4 * b + 1]])
-            _BAYER8 = (b + 0.5) / 64 - 0.5
-        H, W = a.shape[:2]
-        t = np.tile(_BAYER8, (-(-H // 8), -(-W // 8)))[:H, :W, None]
-        src = np.clip(a.astype(np.float32) + t * spread, 0, 255).round().astype(np.uint8)
-    q = Image.fromarray(src).quantize(palette=pal, dither=Image.Dither.FLOYDSTEINBERG if dither == "fs" else Image.Dither.NONE)
-    return np.asarray(q.convert("RGB"))
+    displays had), mapped and dithered by ffmpeg's paletteuse."""
+    from .ffilter import run
+    cols = PALETTES_FIXED[step.get("set", "websafe")]
+    pal = np.array((cols * (256 // len(cols) + 1))[:256], np.uint8).reshape(16, 16, 3)   # paletteuse takes 256: repeats
+    o = {"dither": step.get("dither", "floyd_steinberg")}
+    if o["dither"] == "bayer":
+        o["bayer_scale"] = int(step.get("bayer_scale", 2))
+    return run(a, [("paletteuse", o)], second=pal)
 
 
 def _fax(a: np.ndarray, step: dict) -> np.ndarray:
@@ -407,7 +404,7 @@ def _fax(a: np.ndarray, step: dict) -> np.ndarray:
     (libtiff) and back."""
     from PIL import Image
     g = Image.fromarray(a).convert("L")
-    bw = g.convert("1") if step.get("mode", "photo") == "photo" else g.point(lambda v: 255 if v >= 128 else 0).convert("1")
+    bw = g.convert("1", dither=Image.Dither.FLOYDSTEINBERG if step.get("mode", "photo") == "photo" else Image.Dither.NONE)
     buf = io.BytesIO()
     bw.save(buf, "TIFF", compression="group3")
     buf.seek(0)
@@ -439,62 +436,13 @@ def _gif(a: np.ndarray, step: dict) -> np.ndarray:
         return np.asarray(g.convert("RGB"))
 
 
-_BAYER4 = (np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]], np.float32) + 0.5) / 16
-
-
 def _rgb16(a: np.ndarray, step: dict) -> np.ndarray:
-    bits = (5, 6, 5) if step.get("depth", "555") == "565" else (5, 5, 5)
-    out = np.empty_like(a)
-    H, W = a.shape[:2]
-    # ordered dither: the 4x4 Bayer threshold instead of rounding at 0.5, so
-    # in-between colours become a fine cross-hatch, as 90s Macs and PCs drew them
-    t = np.tile(_BAYER4, (-(-H // 4), -(-W // 4)))[:H, :W] if step.get("dither") == "ordered" else 0.5
-    for c, b in enumerate(bits):
-        levels = (1 << b) - 1
-        v = np.minimum(np.floor(a[..., c].astype(np.float32) * levels / 255 + t), levels)   # nearest level
-        out[..., c] = np.floor(v * 255 / levels + 0.5).astype(np.uint8)    # back, as a display would
-    return out
-
-
-def _to_yuv420(a: np.ndarray, full: bool) -> np.ndarray:
-    """RGB -> planar Y'CbCr 4:2:0 (BT.601), colour sampled at the centre of
-    each 2x2 block (box average): even and symmetric, so nothing drifts."""
-    f = a.astype(np.float64) / 255
-    R, G, B = f[..., 0], f[..., 1], f[..., 2]
-    Y = 0.299 * R + 0.587 * G + 0.114 * B
-    Cb, Cr = (B - Y) / 1.772, (R - Y) / 1.402
-    if full:
-        Y, Cb, Cr = Y * 255, Cb * 255 + 128, Cr * 255 + 128
-    else:
-        Y, Cb, Cr = 16 + Y * 219, 128 + Cb * 224, 128 + Cr * 224
-    h, w = Y.shape
-    sub = lambda c: c.reshape(h // 2, 2, w // 2, 2).mean((1, 3))   # noqa: E731
-    q = lambda c: np.clip(np.round(c), 0, 255).astype(np.uint8)   # noqa: E731
-    return np.concatenate([q(Y).ravel(), q(sub(Cb)).ravel(), q(sub(Cr)).ravel()]).reshape(h * 3 // 2, w)
-
-
-def _from_yuv420(p: np.ndarray, full: bool, h: int, w: int) -> np.ndarray:
-    """The way back: colour enlarged x2 from the block centres (bilinear, edges
-    repeated), then RGB."""
-    flat = p.reshape(-1)
-    Y = flat[:h * w].reshape(h, w).astype(np.float64)
-    c = (h // 2) * (w // 2)
-    Cb = flat[h * w:h * w + c].reshape(h // 2, w // 2).astype(np.float64)
-    Cr = flat[h * w + c:h * w + 2 * c].reshape(h // 2, w // 2).astype(np.float64)
-    up = lambda m: torch.nn.functional.interpolate(torch.from_numpy(m)[None, None], scale_factor=2, mode="bilinear",   # noqa: E731
-                                                   align_corners=False)[0, 0].numpy()
-    Cb, Cr = up(Cb), up(Cr)
-    if full:
-        Y, Cb, Cr = Y / 255, (Cb - 128) / 255, (Cr - 128) / 255
-    else:
-        Y, Cb, Cr = (Y - 16) / 219, (Cb - 128) / 224, (Cr - 128) / 224
-    R_ = Y + 1.402 * Cr
-    B_ = Y + 1.772 * Cb
-    G_ = (Y - 0.299 * R_ - 0.114 * B_) / 0.587
-    return np.clip(np.round(np.stack([R_, G_, B_], -1) * 255), 0, 255).astype(np.uint8)
-
-
-OWN_YUV = ("yuv420p", "yuvj420p")   # converted here rather than by PyAV, centred and symmetric
+    """16-bit colour by ffmpeg's own conversion (swscale) to RGB555 / RGB565
+    and back. swscale dithers on the way down with its own small ordered
+    pattern; it has no switch for that on this path."""
+    import av
+    f = av.VideoFrame.from_ndarray(np.ascontiguousarray(a), format="rgb24")
+    return f.reformat(format="rgb565le" if step.get("depth", "555") == "565" else "rgb555le").to_ndarray(format="rgb24")
 
 
 def _video_one(a: np.ndarray, fmt: str, quality, step: dict | None = None) -> np.ndarray:
@@ -552,12 +500,7 @@ def _video_one(a: np.ndarray, fmt: str, quality, step: dict | None = None) -> np
     c.framerate = 25
     c.gop_size = 1
     c.options = opts
-    own = c.pix_fmt in OWN_YUV and h % 2 == 0 and w % 2 == 0
-    full = c.pix_fmt == "yuvj420p"
-    if own:
-        frame = av.VideoFrame.from_ndarray(_to_yuv420(a, full), format=c.pix_fmt)
-    else:
-        frame = frame.reformat(format=c.pix_fmt)
+    frame = frame.reformat(format=c.pix_fmt)
     if qkind == "frame" and quality is not None:
         _set_frame_quality(frame, _qscale(quality) * FF_QP2LAMBDA)
     packets = list(c.encode(frame)) + list(c.encode(None))
@@ -570,8 +513,6 @@ def _video_one(a: np.ndarray, fmt: str, quality, step: dict | None = None) -> np
         out += d.decode(p)
     if not out:
         out += d.decode(None)
-    if own and out[0].format.name == c.pix_fmt:
-        return _from_yuv420(out[0].to_ndarray(), full, h, w)
     return out[0].to_ndarray(format="rgb24")
 
 
@@ -663,7 +604,8 @@ def _describe(s: dict) -> str:
     if f == "jpeg2000":
         return f"JPEG 2000 {s.get('ratio', 20):g}:1"
     if f == "palette":
-        return f"{s.get('set', 'websafe')} palette" + {"fs": "", "ordered": " ordered", "none": " no dither"}[s.get("dither", "fs")]
+        d = s.get("dither", "floyd_steinberg")
+        return f"{s.get('set', 'websafe')} palette" + ("" if d == "floyd_steinberg" else " no dither" if d == "none" else " " + d.replace("_", " "))
     if f == "fax":
         return f"fax {s.get('resolution', 'standard')} {s.get('mode', 'photo')} {s.get('page', 0.25):g} page"
     if f == "avif":
@@ -675,7 +617,7 @@ def _describe(s: dict) -> str:
         pal = {"mediancut": "", "maxcoverage": " max coverage", "octree": " octree"}[s.get("palette", "mediancut")]
         return f"GIF {s.get('colours', 256)} colours{pal}" + (" dithered" if s.get("dither") else "")
     if f == "rgb16":
-        return f"16-bit {s.get('depth', '555')}" + (" dithered" if s.get("dither") == "ordered" else "")
+        return f"16-bit {s.get('depth', '555')}"
     out = NAMES[f]
     if VIDEO[f][4] in QKINDS or "quality" in s:
         out += f" q{s.get('quality', 50)}"
@@ -724,7 +666,9 @@ def _slug(s: dict) -> str:
     if f == "jpeg2000":
         return f"{short}r{s.get('ratio', 20):g}".replace(".", "p")
     if f == "palette":
-        return f"pal{s.get('set', 'websafe')}" + {"fs": "", "ordered": "od", "none": "nd"}[s.get("dither", "fs")]
+        d = s.get("dither", "floyd_steinberg")
+        return f"pal{s.get('set', 'websafe')}" + ("" if d == "floyd_steinberg" else d.replace("_", "")) + \
+            (str(s["bayer_scale"]) if d == "bayer" and "bayer_scale" in s else "")
     if f == "fax":
         return ("fax" + ("" if s.get("resolution", "standard") == "standard" else "fine")
                 + ("" if s.get("mode", "photo") == "photo" else "text") + f"{s.get('page', 0.25):g}".replace(".", "p"))
@@ -738,7 +682,7 @@ def _slug(s: dict) -> str:
         pal = {"mediancut": "", "maxcoverage": "mc", "octree": "oct"}[s.get("palette", "mediancut")]
         return f"{short}{s.get('colours', 256)}{pal}" + ("d" if s.get("dither") else "nd" if s.get("dither") is False else "")
     if f == "rgb16":
-        return f"{short}{s.get('depth', '555')}" + ("od" if s.get("dither") == "ordered" else "")
+        return f"{short}{s.get('depth', '555')}"
     out = short + (str(s.get("quality", 50)) if VIDEO[f][4] in QKINDS or "quality" in s else "")
     if s.get("threshold", 1) != 1:
         out += f"t{s['threshold']}"
@@ -801,11 +745,14 @@ def validate(s: dict, where: str) -> None:
             if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= hi:
                 raise RecipeError(f"{where}: WebP {k.replace('_', ' ')} must be a whole number from 0 to {hi}")
     if f == "palette":
-        allowed |= {"set", "dither"}
+        allowed |= {"set", "dither", "bayer_scale"}
         if s.get("set", "websafe") not in PALETTES_FIXED:
             raise RecipeError(f"{where}: palette must be one of {', '.join(PALETTES_FIXED)}")
-        if s.get("dither", "fs") not in ("fs", "ordered", "none"):
-            raise RecipeError(f"{where}: palette dither must be fs, ordered or none")
+        if s.get("dither", "floyd_steinberg") not in PALETTE_DITHERS:
+            raise RecipeError(f"{where}: palette dither must be one of {', '.join(PALETTE_DITHERS)} (ffmpeg's paletteuse)")
+        if "bayer_scale" in s and (s.get("dither") != "bayer" or not isinstance(s["bayer_scale"], int)
+                                   or isinstance(s["bayer_scale"], bool) or not 0 <= s["bayer_scale"] <= 5):
+            raise RecipeError(f"{where}: bayer_scale is 0 to 5, with the bayer dither only")
     if f == "fax":
         allowed |= {"resolution", "mode", "page"}
         if "at" in s:
@@ -842,9 +789,7 @@ def validate(s: dict, where: str) -> None:
         if not isinstance(dz, int) or isinstance(dz, bool) or not 0 <= dz <= 1024:
             raise RecipeError(f"{where}: DV dead zone must be a whole number from 0 to 1024")
     if f == "rgb16":
-        allowed |= {"depth", "dither"}
-        if s.get("dither", "none") not in ("none", "ordered"):
-            raise RecipeError(f"{where}: 16-bit colour dither must be none or ordered")
+        allowed |= {"depth"}
         if s.get("depth", "555") not in ("555", "565"):
             raise RecipeError(f"{where}: 16-bit colour depth must be 555 or 565")
     extra = set(s) - allowed

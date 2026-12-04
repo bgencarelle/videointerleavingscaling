@@ -82,12 +82,6 @@ def step_label(s: dict) -> str:
     if op == "enhance":
         from .enhance import describe as enhance_describe
         return enhance_describe(s)
-    if op == "sensor":
-        from .camera import describe as sensor_describe
-        return sensor_describe(s)
-    if op in ("composite", "levels"):
-        from .analog import describe as analog_describe
-        return analog_describe(s)
     if op == "vsr":
         mem = s.get("memory", 1)
         return f"{s.get('model', 'basicvsr-reds4')} x4{' mem ' + str(mem) if mem != 1 else ''}->{ws or 'native'}"
