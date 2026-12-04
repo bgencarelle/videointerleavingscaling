@@ -1,17 +1,21 @@
 """The colour hold: after each step in the cycles, each colour channel's
-tones are pulled a few levels back toward the source frame's, by ffmpeg's
-curves filter. faceloop only reads where the tones sit (the glue's meter)
-and sets the curve's points; ffmpeg changes the pixels.
+tones are pulled a few levels back toward the frame's as the lead-in left it
+(where the loop starts), by ffmpeg's curves filter. faceloop only reads where
+the tones sit (the glue's meter) and sets the curve's points; ffmpeg changes
+the pixels.
 
 Readings ("marks"): for red, green and blue, the levels below which 1, 10,
-25, 50, 75, 90 and 99% of the pixels sit. The source frame's are read once,
-before the lead-in; after a step the output's are read, and each mark is
-moved toward the source's by at most `window` levels (3 by default). Drift
-(a level or two a pass, always the same way: Cinepak green, MPEG-1 darker,
-waifu2x darker) stays pinned near the source; what a tool really does,
-usually far more than a few levels, gets through. Being a curve per
-channel, it can't move anything or change detail: the same value becomes
-the same value everywhere in the frame.
+25, 50, 75, 90 and 99% of the pixels sit. Each frame's are read once, as it
+comes out of the lead-in (not from the source file: shrinking to the loop
+size alone moves them by up to 14 levels, unevenly between the colours, and
+the hold would tug every cycle toward a size the loop never has). After a
+step the output's are read, and each mark is moved toward the reference by
+at most `window` levels (3 by default). Drift (a level or two a pass, always
+the same way: Cinepak green, MPEG-1 darker, waifu2x darker), and steps
+pushing different ways, stay pinned; what a tool really does, usually far
+more than a few levels, gets through. Being a curve per channel, it can't
+move anything or change detail: the same value becomes the same value
+everywhere in the frame.
 """
 from __future__ import annotations
 

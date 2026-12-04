@@ -396,12 +396,14 @@ A recipe is a JSON file with three parts:
 - `colour_hold`: levels, `3` by default, `0` (off) to `32`. After each
   step in the cycles, ffmpeg's curves filter pulls each colour channel's
   tones (the levels below which 1, 10, 25, 50, 75, 90 and 99% of the pixels
-  sit) back toward the source frame's, by at most this many levels. The
-  source frame's tones are read once, as the lead-in reads the frames;
+  sit) back toward the frame's as the lead-in left it (where the loop starts),
+  by at most this many levels. Those are read once, as each frame comes out
+  of the lead-in (not from the source file: shrinking to the loop size alone
+  moves its tones by up to 14 levels, unevenly between the colours);
   faceloop only reads the tones and sets the curve's points, ffmpeg changes
   the pixels. Drift (a level or two a pass, always the same way: waifu2x
   darkens, IRN turns pink, Cinepak turns green, MPEG-1 darkens) stays pinned
-  near the source, even across steps pushing different ways; what a tool
+  near where the loop started, even across steps pushing different ways; what a tool
   really does, usually far more than a few levels, gets through, and a
   curve can't change detail, blocks, blur or where anything is. More levels
   pull harder and start to swing hues where a tool mixes colours; the cost

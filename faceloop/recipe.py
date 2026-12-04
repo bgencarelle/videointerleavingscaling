@@ -220,7 +220,7 @@ class Recipe:
         "format": "webp", "quality": 95, "sharp_yuv": True})
     name: str = ""                  # optional label, shown in the slug
     land_on_source: bool = True     # finish ends with an area resize to the source size
-    colour_hold: int = 3            # levels each step's tones may be pulled back toward the source frame's (hold.py); 0: off
+    colour_hold: int = 3            # levels each step's tones may be pulled back toward the frame where the loop starts (hold.py); 0: off
 
     # ------------------------------------------------------------------ io
     @classmethod
@@ -329,7 +329,7 @@ class Recipe:
             raise RecipeError("precision must be 'fp32' or 'fp16'")
         from .hold import WINDOW_MAX
         if not isinstance(self.colour_hold, int) or isinstance(self.colour_hold, bool) or not 0 <= self.colour_hold <= WINDOW_MAX:
-            raise RecipeError(f"colour_hold is the levels a step may be pulled back toward the source: 0 (off) to {WINDOW_MAX}")
+            raise RecipeError(f"colour_hold is the levels a step may be pulled back toward where the loop starts: 0 (off) to {WINDOW_MAX}")
         if not isinstance(self.finish, list):
             raise RecipeError("finish must be a list of steps")
         fmt = self.output.get("format", "webp")
@@ -519,8 +519,9 @@ class Recipe:
             # only matters when a model is used; absent for fp32 so old codes stay
             **({"precision": self.precision} if self.model_ids() else {}),
             # only matters with AI steps; recipes without any keep their old codes
-            # "toward source, N": curves toward the source frame's tones (before: block averages put back)
-            **({"colour_hold": f"toward source, {self.colour_hold}" if self.colour_hold else False}
+            # "toward lead-in, N": curves toward each frame's tones after the lead-in (before: toward the
+            # source file's, and before that block averages put back)
+            **({"colour_hold": f"toward lead-in, {self.colour_hold}" if self.colour_hold else False}
                if self.holds_colour() else {}),
         }
 
