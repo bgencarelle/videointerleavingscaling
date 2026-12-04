@@ -393,24 +393,26 @@ A recipe is a JSON file with three parts:
   sideways colour smear, the edge methods' creep, the AI's grain) while the
   saved copies still line up with the source. With 90/270 the recipe's
   widths are of the turned frame.
-- `colour_hold`: levels, `3` by default, `0` (off) to `32`. After each
-  step in the cycles, ffmpeg's curves filter pulls each colour channel's
-  tones (the levels below which 1, 10, 25, 50, 75, 90 and 99% of the pixels
-  sit) back toward the frame's as the lead-in left it (where the loop starts),
-  by at most this many levels. Those are read once, as each frame comes out
-  of the lead-in (not from the source file: shrinking to the loop size alone
-  moves its tones by up to 14 levels, unevenly between the colours);
-  faceloop only reads the tones and sets the curve's points, ffmpeg changes
-  the pixels. Drift (a level or two a pass, always the same way: waifu2x
-  darkens, IRN turns pink, Cinepak turns green, MPEG-1 darkens) stays pinned
-  near where the loop started, even across steps pushing different ways; what a tool
-  really does, usually far more than a few levels, gets through, and a
-  curve can't change detail, blocks, blur or where anything is. More levels
-  pull harder and start to swing hues where a tool mixes colours; the cost
-  is the same at any setting. `true` / `false` from older recipes read as 3
-  / 0. Turns and mirrors are left alone, and so are the steps whose point is
-  the colour: GIF, 16-bit colour, fixed palettes and fax. 0 adds `drift` to
-  the name, anything but 3 adds `hold` and the levels.
+- `colour_hold`: levels, `3` by default, `0` (off) to `32`. At the end of
+  each cycle, ffmpeg's curves filter pulls each colour channel's tones (the
+  levels below which 1, 10, 25, 50, 75, 90 and 99% of the pixels sit) back
+  toward the frame's as the lead-in left it (where the loop starts), by at
+  most this many levels. Those are read once, as each frame comes out of the
+  lead-in (not from the source file: shrinking to the loop size alone moves
+  its tones by up to 14 levels, unevenly between the colours); faceloop
+  only reads the tones and sets the curve's points, ffmpeg changes the
+  pixels. Once per cycle, so the steps inside a cycle work on each other
+  untouched, and a cycle as a whole moves at most this far back. Drift (a
+  level or two a pass, always the same way: waifu2x darkens, IRN turns pink,
+  Cinepak turns green, MPEG-1 darkens) stays pinned near where the loop
+  started, even with steps pushing different ways; what a tool really does,
+  usually far more than a few levels, gets through, and a curve can't change
+  detail, blocks, blur or where anything is. More levels pull harder and
+  start to swing hues where a tool mixes colours; the cost is the same at
+  any setting. `true` / `false` from older recipes read as 3 / 0. A cycle
+  that only turns or mirrors isn't held, nor one that ends on a step whose
+  point is the colour (GIF, 16-bit colour, fixed palettes, fax). 0 adds
+  `drift` to the name, anything but 3 adds `hold` and the levels.
 - `output`: default `{"format": "webp", "quality": 95, "sharp_yuv": true}`;
   `"png"` also works.
 

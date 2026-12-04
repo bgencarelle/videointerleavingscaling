@@ -234,9 +234,6 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
         return _orient(x, step)
     # turned a quarter: "source", "loop" and widths are the turned frame's
     src, loop = (ctx.src, ctx.loop) if ctx.turn % 180 == 0 else (_swap(ctx.src), _swap(ctx.loop))
-    # the colour hold (see hold.py and _held): every step in a cycle
-    from .recipe import unheld
-    x_in = x if ctx.colour_hold > 0 and ctx.cycle >= 1 and not unheld(step) else None
     if op == "resize":
         if step["method"] == "dpid":
             kw = {"lam": step.get("lambda", 1.0)}
@@ -333,18 +330,14 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
                        x, cur.width * cur.height, "chroma")
     else:
         raise RecipeError(f"unknown op {op!r}")
-    if x_in is not None:
-        # steps that work on the stored values drift there; resizes (and squash) in the light they blend in
-        stored = op in ("edi", "xbr", "compress", "chroma", "enhance") or (op == "video" and step["mode"] == "fields")
-        return _held(x, x_in, ctx, stored)
     return quantize(x, ctx.rounding, ctx.transfer)
 
 
-def _held(y: torch.Tensor, x: torch.Tensor, ctx, stored: bool) -> torch.Tensor:
-    """The step's output y, rounded as usual, its tones pulled toward the
-    frame's as the lead-in left it, by at most ctx.colour_hold levels
-    (hold.py: ffmpeg's curves). Each frame against its own (ctx.marks, by sequence
-    position); without those (timing runs) against the step's input x."""
+def _held(y: torch.Tensor, x: torch.Tensor, ctx) -> torch.Tensor:
+    """The cycle's output y, its tones pulled toward the frame's as the
+    lead-in left it, by at most ctx.colour_hold levels (hold.py: ffmpeg's
+    curves). Each frame against its own (ctx.marks, by sequence position);
+    without those (timing runs) against the cycle's input x."""
     import numpy as np
 
     from . import ffilter
@@ -389,8 +382,24 @@ def run_steps(x: torch.Tensor, steps: list[dict], ctx: StepContext, land: Size |
 def run_cycle(x: torch.Tensor, steps: list[dict], ctx: StepContext,
               capture: Callable[[int, torch.Tensor], None] | None = None) -> torch.Tensor:
     """A cycle ends wherever its last step ends; the next cycle's first step
-    takes it from there (no automatic resize in between)."""
-    return run_steps(x, steps, ctx, None, capture)
+    takes it from there (no automatic resize in between). Then the colour
+    hold, once per cycle: the steps inside a cycle work on each other's
+    output untouched, and the cycle as a whole can be pulled back at most
+    the hold's window toward where the loop started (hold.py)."""
+    y = run_steps(x, steps, ctx, None, capture)
+    if ctx.colour_hold > 0 and ctx.cycle >= 1 and cycle_held(steps):
+        y = _held(y, x, ctx)
+    return y
+
+
+def cycle_held(steps: list[dict]) -> bool:
+    """Whether the hold runs after this cycle: not when it only turns or
+    mirrors, nor when its last colour-changing step is one whose point is the
+    colour (GIF, 16-bit colour, fixed palettes, fax: held, they'd get colours
+    back they don't have)."""
+    from .recipe import unheld
+    changing = [st for st in steps if st.get("op") not in ("rotate", "mirror")]
+    return bool(changing) and not unheld(changing[-1])
 
 
 def run_lead_in(x: torch.Tensor, recipe: Recipe, ctx: StepContext) -> torch.Tensor:

@@ -191,14 +191,15 @@ def test_recipe_checks_and_names():
 
 
 def test_colour_hold_leaves_colour_steps_alone():
-    """Held, palettes would be filled back in with colours they don't have;
-    other steps are still held."""
+    """A cycle ending on a palette, fax, GIF or 16-bit colour isn't held
+    (it would get colours back it doesn't have); other cycles are."""
     x = _t(_frame(192, 144))
 
     def run(st, hold):
         c = _ctx(144, 192)
         c.colour_hold, c.cycle = hold, 1
-        return apply_step(x, dict(st), c)
+        from faceloop.engine import run_cycle
+        return run_cycle(x, [dict(st)], c)
     for st in ({"op": "compress", "format": "palette", "set": "cga"},
                {"op": "compress", "format": "fax"}, {"op": "compress", "format": "rgb16"},
                {"op": "compress", "format": "gif", "colours": 16}):

@@ -5,7 +5,7 @@ import numpy as np
 import torch
 
 from faceloop.colour import Transfer
-from faceloop.engine import StepContext, apply_step
+from faceloop.engine import StepContext, apply_step, run_cycle
 from faceloop.kernels import KernelResizer
 from faceloop.recipe import Recipe
 from faceloop.sizes import Size
@@ -42,9 +42,10 @@ def test_hold_pulls_at_most_its_window_and_keeps_detail():
     torch.manual_seed(0)
     x = ((torch.rand(1, 3, 24, 32) * 0.6 + 0.2) * 255).round() / 255
     m = lambda t: t.mean((0, 2, 3)) * 255   # noqa: E731
-    off = apply_step(x, {"op": "model", "model": "fake"}, _ctx("encoded", 0, x))
-    three = apply_step(x, {"op": "model", "model": "fake"}, _ctx("encoded", 3, x))
-    twelve = apply_step(x, {"op": "model", "model": "fake"}, _ctx("encoded", 12, x))
+    step = [{"op": "model", "model": "fake"}, {"op": "resize", "method": "nearest", "width": "loop"}]
+    off = run_cycle(x, step, _ctx("encoded", 0, x))
+    three = run_cycle(x, step, _ctx("encoded", 3, x))
+    twelve = run_cycle(x, step, _ctx("encoded", 12, x))
     push = (m(off) - m(x)).abs()
     c = int(push.argmax())                                       # the channel it pushes most (green)
     assert push[c] > 4
@@ -156,8 +157,7 @@ def test_hold_keeps_sub_level_drift_from_piling_up():
             y = x0
             for c in range(30):
                 ctx.cycle = c + 1
-                for st in steps:
-                    y = apply_step(y, st, ctx)
+                y = run_cycle(y, steps, ctx)
             drift[hold] = (y - x0).mean((0, 2, 3)).abs().max().item() * 255
         # hq2x's drift is held; chroma subsampling really narrows the colours, and the
         # pull toward the source's spread settles within the window, not at zero
@@ -183,27 +183,46 @@ def test_lead_in_is_not_held():
 
 
 def test_steps_pushing_different_ways_dont_walk_off():
-    """One step pushes green up, the next red up, again and again: each held
-    against the step's own input, the pushes would add up; held against the
-    source frame they can't."""
+    """One step pushes green up, the next red up, cycle after cycle: held
+    against where the loop started, the pushes can't add up."""
     class Push:
-        def __init__(self, ch):
-            self.ch = ch
-
         def get(self, mid, device, precision):
+            ch = {"green": 1, "red": 0}[mid]
+
             def run(x):
                 d = torch.zeros(1, 3, 1, 1)
-                d[0, self.ch] = 2 / 255
+                d[0, ch] = 2 / 255
                 return torch.nn.functional.interpolate(x, scale_factor=2, mode="nearest") + d
             return run
     torch.manual_seed(2)
     x0 = ((torch.rand(1, 3, 24, 32) * 0.6 + 0.2) * 255).round() / 255
     ctx = _ctx("encoded", 3, x0)
+    ctx.models = Push()
+    cyc = [{"op": "model", "model": "green"}, {"op": "resize", "method": "area", "width": "loop"},
+           {"op": "model", "model": "red"}, {"op": "resize", "method": "area", "width": "loop"}]
     y = x0
     for c in range(20):
         ctx.cycle = c + 1
-        for ch in (1, 0):
-            ctx.models = Push(ch)
-            y = apply_step(y, {"op": "model", "model": "fake"}, ctx)
-            y = apply_step(y, {"op": "resize", "method": "area", "width": "loop"}, ctx)
-    assert ((y - x0).mean((0, 2, 3)) * 255).abs().max() < 2.0     # unheld: 40 levels green, 40 red
+        y = run_cycle(y, cyc, ctx)
+    from faceloop.hold import marks
+    moved = marks(_u8(y)[0]) - marks(_u8(x0)[0])
+    assert np.abs(moved).max() < 3.5, moved                        # unheld: 40 levels green, 40 red
+    assert ((y - x0).mean((0, 2, 3)) * 255).abs().max() < 4
+
+
+def test_hold_runs_once_per_cycle_and_not_after_colour_steps():
+    """Inside a cycle the steps work on each other untouched; the hold comes
+    once at the end, and not when the cycle ends with a palette or fax."""
+    from faceloop.engine import cycle_held
+    assert cycle_held([{"op": "resize", "method": "area", "width": 10}])
+    assert not cycle_held([{"op": "resize", "method": "area", "width": 10}, {"op": "compress", "format": "palette"}])
+    assert cycle_held([{"op": "compress", "format": "fax"}, {"op": "resize", "method": "bicubic", "width": "loop"},
+                       {"op": "rotate", "angle": 180}])
+    assert not cycle_held([{"op": "rotate", "angle": 180}])
+    torch.manual_seed(3)
+    x = ((torch.rand(1, 3, 24, 32) * 0.6 + 0.2) * 255).round() / 255
+    ctx = _ctx("encoded", 3, x)
+    mid = apply_step(x, {"op": "model", "model": "fake"}, ctx)          # a step alone: nothing held
+    plain = _Models().get("fake", None, None)(x).clamp(0, 1)
+    from faceloop.colour import quantize
+    assert torch.equal(mid, quantize(plain, "srgb", ctx.transfer))

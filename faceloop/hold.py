@@ -1,4 +1,4 @@
-"""The colour hold: after each step in the cycles, each colour channel's
+"""The colour hold: at the end of each cycle, each colour channel's
 tones are pulled a few levels back toward the frame's as the lead-in left it
 (where the loop starts), by ffmpeg's curves filter. faceloop only reads where
 the tones sit (the glue's meter) and sets the curve's points; ffmpeg changes
@@ -9,7 +9,7 @@ Readings ("marks"): for red, green and blue, the levels below which 1, 10,
 comes out of the lead-in (not from the source file: shrinking to the loop
 size alone moves them by up to 14 levels, unevenly between the colours, and
 the hold would tug every cycle toward a size the loop never has). After a
-step the output's are read, and each mark is moved toward the reference by
+cycle the output's are read, and each mark is moved toward the reference by
 at most `window` levels (3 by default). Drift (a level or two a pass, always
 the same way: Cinepak green, MPEG-1 darker, waifu2x darker), and steps
 pushing different ways, stay pinned; what a tool really does, usually far
