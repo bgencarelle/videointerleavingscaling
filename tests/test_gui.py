@@ -111,7 +111,38 @@ def test_presets(server):
     assert same["code"] == info["ident"][:4]
     assert info["iterations"] == RECIPE["iterations"]
     assert call("/api/presets/load", {"name": "my pass"})["cycles"] == RECIPE["cycles"]
-    call("/api/presets/delete", {"name": "my pass"})
+    # saving never overwrites: a taken name is refused unless replacing is asked for by name
+    other_recipe = {**RECIPE, "iterations": 9}
+    import contextlib
+    import urllib.error
+
+    @contextlib.contextmanager
+    def refused(match):
+        try:
+            yield
+        except urllib.error.HTTPError as e:
+            assert match in json.loads(e.read())["error"]
+        else:
+            raise AssertionError("not refused")
+    with refused("already a preset"):
+        call("/api/presets/save", {"name": "my pass", "recipe": other_recipe})
+    assert call("/api/presets/load", {"name": "my pass"})["iterations"] == RECIPE["iterations"]
+    with refused("no preset"):
+        call("/api/presets/save", {"name": "nope", "recipe": other_recipe, "mode": "replace"})
+    call("/api/presets/save", {"name": "my pass", "recipe": other_recipe, "mode": "replace"})
+    assert call("/api/presets/load", {"name": "my pass"})["iterations"] == 9
+    call("/api/presets/save", {"name": "second", "recipe": RECIPE})
+    with refused("already a preset"):
+        call("/api/presets/rename", {"name": "my pass", "to": "second"})
+    # near-copies show up: the nearest other preset, and what differs
+    info = call("/api/presets")["info"]
+    assert info["second"]["closest"] == {"name": "my pass", "pixels": 0, "all": 1}
+    diffs = call("/api/presets/compare", {"a": "second", "b": "my pass"})["differences"]
+    assert diffs == [{"what": f"cycles total: {RECIPE['iterations']} → 9", "pixels": False}]
+    call("/api/presets/rename", {"name": "my pass", "to": "renamed"})
+    assert call("/api/presets")["presets"] == ["renamed", "second"]
+    for n in ("renamed", "second"):
+        call("/api/presets/delete", {"name": n})
     assert call("/api/presets")["presets"] == []
 
 

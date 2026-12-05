@@ -69,6 +69,10 @@
   .badge.ok { color: var(--ok); border-color: var(--ok); }
   .badge.bad { color: var(--bad); border-color: var(--bad); }
   .badge.preset { color: var(--accent); border-color: var(--accent); }
+  .ptable td { padding: 6px 4px; border-top: 1px solid var(--line); vertical-align: middle; }
+  .ptable td.acts { text-align: right; white-space: nowrap; }
+  .badge.eng-ne { color: var(--ok); border-color: var(--ok); }
+  .badge.eng-full { color: var(--bad); border-color: var(--bad); }
   #presetState.saved { color: var(--ok); }
   aside { position: sticky; top: 64px; }
   .fname { font-family: var(--mono); font-size: 12px; word-break: break-all; background: var(--panel2); padding: 8px; border-radius: 6px; }
@@ -198,7 +202,7 @@
     <div class="row"><label class="f">Saved as</label>
       <select id="format" data-def="webp"><option value="webp">WebP</option><option value="png">PNG (lossless)</option></select>
       <span id="webpOpts"><label class="muted">quality <input id="outQ" class="num" type="number" min="0" max="100" step="1" style="width:56px" data-def="95"></label>
-      <label class="muted" title="a slower, sharper colour conversion: thin coloured edges stay crisp"><input type="checkbox" id="outSharp" data-def="1"> sharp_yuv</label></span></div>
+      <label class="muted" title="a slower, sharper colour conversion: thin coloured edges stay crisp"><input type="checkbox" id="outSharp" data-def="1"> sharp colour edges (sharp_yuv)</label></span></div>
     <div class="hint">WebP files are much smaller and at q95 with sharp_yuv look the same; lower quality saves smaller files but adds WebP's own blocks to every saved frame. PNG keeps every value exactly.</div>
    </section>
    <section>
@@ -210,9 +214,9 @@
     <div class="hint">After every step the frame is rounded to 8 bits, so the loss builds up the way it would saving and reopening a file each time.</div>
     <div class="row">
       <label class="f">AI models</label>
-      <select id="precision" data-def="fp16"><option value="fp16">fastest: half precision (default)</option>
+      <select id="precision" data-def="fp16"><option value="fp16">fastest: half precision</option>
         <option value="fp32">full precision (slower, GPU only)</option></select></div>
-    <div class="hint">How the AI steps calculate. <b>Fastest</b> uses half precision, and for each model and frame size whichever of the GPU and the Neural Engine is faster: it's timed the first time, and the log says which. A model that needs more precision gets bf16 or full precision by itself. It usually can't be told apart from <b>full precision</b> (fp32).</div>
+    <div class="hint">How the AI steps calculate. <b>Fastest</b> uses half precision, and for each model and frame size whichever of the GPU and the Neural Engine is faster: it's timed the first time, and the log says which. A model that needs more precision gets bf16 or full precision by itself. It usually can't be told apart from <b>full precision</b> (fp32), which never uses the Neural Engine. Each AI step shows where it will run beside its size (from what earlier runs timed; hover for why); in red when full precision keeps it off the Neural Engine.</div>
     <div class="row">
       <label class="f">Plain resizes</label>
       <select id="light" data-def="encoded"><option value="encoded">on the stored values (colours stay steady)</option><option value="linear">in linear light (slowly brightens over many cycles)</option></select></div>
@@ -220,7 +224,7 @@
       <b>Linear light</b> blends like real light (bright edges stay bright), but in a loop textured areas slowly get brighter.</div>
     <div class="row">
       <label class="f">Colour</label>
-      <label>hold <select id="holdMethod">
+      <label>hold <select id="holdMethod" data-def="classic">
         <option value="classic">old style (block averages, every step)</option>
         <option value="curves">curves toward the lead-in, each cycle</option>
         <option value="grey">grey balance toward the lead-in, each cycle</option>
@@ -228,8 +232,8 @@
         <option value="off">off (let the colours drift)</option></select></label>
       <label id="holdWin">within <input type="number" id="hold" min="1" max="32" step="1" style="width:56px" value="3"> levels <span class="muted">(default 3)</span></label></div>
     <div class="hint">Every kind of step shifts colour a little on each pass, and a loop piles that up (AI models: waifu2x darkens, IRN turns pink; old video codecs: Cinepak turns green, MPEG-1 darkens; classic filters in combination: nearest shrink then bicubic grow lifts the darks, Super Eagle and hq2x darken). The hold pulls it back. The lead-in and finish run once, so they're left alone, and so are the steps whose point is the colour: GIF, 16-bit colour, fixed palettes and fax.
-      <ul><li><b>old style</b> (the default): after every step, the frame's coarse colour (averages over blocks about 1/8 of its width) is put back to the step's input, as whole levels on a share of the pixels; detail, edges and noise stay the step's.</li>
-        <li><b>curves</b>: at the end of each cycle, ffmpeg's curves pull each colour's shadows, darks, mids and highlights back toward the frame as the lead-in left it, by at most this many levels. Drift stays pinned; what a tool really does, usually far more, gets through.</li>
+      <ul><li><b>old style</b>: after every step, the frame's coarse colour (averages over blocks about 1/8 of its width) is put back to the step's input, as whole levels on a share of the pixels; detail, edges and noise stay the step's.</li>
+        <li><b>curves</b>: at the end of each cycle, ffmpeg's curves pull each colour's shadows, darks, mids and highlights back toward the frame as the lead-in left it, by at most the levels set beside it. Drift stays pinned; what a tool really does, usually far more, gets through.</li>
         <li><b>grey balance</b>: at the end of each cycle, one gain per colour (ffmpeg's colorchannelmixer) brings each colour's average back to the frame's as the lead-in left it, like a white balance off a grey card.</li>
         <li><b>ffmpeg grayworld</b>: at the end of each cycle, ffmpeg's grayworld white balance, as it is: it makes each frame's average colour neutral, so a warm face goes toward grey once and is kept there.</li></ul></div>
    </section>
@@ -266,8 +270,9 @@
    </section>
    <section>
     <h2>Presets</h2>
-    <div class="row"><select id="presetList" style="flex:1"></select><button id="presetLoad">Load</button><button id="presetDel" class="small">Delete</button></div>
-    <div class="row"><input id="presetName" placeholder="preset name" style="flex:1"><button id="presetSave">Save</button></div>
+    <div class="row"><select id="presetList" style="flex:1;min-width:0"></select><button id="presetLoad" title="put this preset's recipe into Build (undo brings back what was there)">Load</button></div>
+    <div class="row"><button id="presetNew" title="save the recipe in Build as a new preset; it never overwrites one">Save as new preset…</button>
+      <span style="flex:1"></span><button id="presetManage" class="small" title="rename, replace or delete presets">Manage…</button></div>
     <div class="muted" id="presetMsg"></div>
     <div id="presetState" class="muted" style="margin-top:4px"></div>
    </section>
@@ -357,6 +362,10 @@
     <button id="jsonCancel">Cancel</button><button class="primary" id="jsonApply">Use this recipe</button></div></dialog>
 <div id="offline" style="display:none;position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:50;background:var(--bad);color:#111;padding:6px 14px;border-radius:8px;font-weight:600">
   faceloop isn't answering; retrying… (is it still running in the terminal?)</div>
+<dialog id="presetDlg" style="width:min(760px,92vw)"><h3>Presets</h3>
+  <div class="muted" style="margin-bottom:8px">Saving from Build only ever makes new presets. Changing one happens here: <b>Replace</b> puts the recipe now in Build in its place. Each preset says which other one is closest; <b>Compare</b> lists what differs (greyed: only cycles, saves or the name).</div>
+  <table class="ptable" style="width:100%;border-collapse:collapse"><tbody id="presetRows"></tbody></table>
+  <div class="row" style="justify-content:flex-end;margin-top:12px"><button id="presetClose">Close</button></div></dialog>
 <dialog id="dlg"><h3 id="dlgTitle"></h3><div id="dlgBody"></div>
   <div class="row" style="justify-content:flex-end;margin-top:14px"><button id="dlgCancel">Cancel</button><button class="primary" id="dlgOk">OK</button></div></dialog>
 
@@ -462,10 +471,12 @@ const NET_GROUPS = [
 const NET_DEFAULT = {"w2x-photo": "w2x-photo", realesrnet: "realesrnet-x4", realesrgan: "realesrgan-x4plus", general: "realesr-general-x4v3",
   "w2x-cunet": "w2x-cunet", "w2x-anime": "w2x-anime", rcugan: "rcugan-x2", "realesrgan-anime": "realesrgan-x4plus-anime", animevideo: "realesr-animevideov3",
   "span-pix": "span-pix-x4", "span-repair": "span-multijpg-x4", realplksr: "realplksr-webphoto-x4", "realplksr-artfaces": "realplksr-artfaces-x4"};
-const STRENGTH_LABEL = {none: "no denoise", "0": "denoise 0", "1": "denoise 1", "2": "denoise 2", "3": "denoise 3",
+const STRENGTH_LABEL = {none: "no denoise", "0": "denoise 0 (lightest)", "1": "denoise 1", "2": "denoise 2", "3": "denoise 3 (strongest)",
   cons: "conservative", dn1: "denoise 1×", dn2: "denoise 2×", dn3: "denoise 3×"};
-const VERSION_LABEL = {se: "standard", pro: "pro (v3)", nose: "nose", webphoto: "web photos (noise, lens blur, JPEG/WebP)",
+const VERSION_LABEL = {se: "standard", pro: "pro (v3)", nose: "nose (×2, no denoise only)", webphoto: "web photos (noise, lens blur, JPEG/WebP)",
   nomos2: "Nomos2 (JPEG, keeps depth of field)"};
+const VSR_LABEL = {"basicvsr-reds4": "REDS (720p video, bicubic-shrunk)", "basicvsr-vimeo-bi": "Vimeo-90K (bicubic-shrunk)",
+  "basicvsr-vimeo-bd": "Vimeo-90K (blurred, then shrunk)"};
 function netOf(id) {   // model id -> {net, scale, strength, version}
   let m;
   if ((m = id.match(/^w2x-cunet-denoise-n(\d)$/))) return {net: "w2x-cunet", scale: 1, strength: m[1]};
@@ -575,7 +586,7 @@ const HINT = {
     vp8: "VP8 (On2, then Google's WebM, 2010): smooth and blurry under pressure.", vp9: "VP9 (YouTube's codec, 2013).",
     av1: "AV1 (2018), SVT-AV1: blurs and smooths rather than blocks. Slow: hundreds of milliseconds a frame at full size.",
     h264: "H.264 (x264), each frame on its own: smooth blotches instead of hard blocks, fine texture kept by its psychovisual tuning. Deblocking off or negative keeps block edges hard; positive smooths them away.",
-    gif: "GIF: every frame squeezed into its own palette; with dither the missing colours become dot patterns, without it they band. Palettes change frame to frame, so colours flicker. (Before this, the dither box did nothing: Pillow ignored it, so GIF steps were never dithered.)",
+    gif: "GIF: every frame squeezed into its own palette; with dither the missing colours become dot patterns, without it they band. Palettes change frame to frame, so colours flicker.",
     rgb16: "16-bit colour as on 90s Macs and PCs, by ffmpeg's own conversion: 32 (or 64 for green) levels per channel; ffmpeg dithers the in-between colours with its own small ordered pattern.",
     mpeg1: "MPEG-1 as on Video CD: 16×16 blocks, mosquito noise round edges, 4:2:0 colour.",
     h261: "H.261, the first video-call codec (1990): coarse blocks, smeared colour. Runs in 176×144 tiles.",
@@ -849,7 +860,9 @@ function widthOptions(s, choices) {
   const keepLabel = s.op === "xbr" ? "keep the xBR size" : (s.op === "irn" ? "keep the IRN size" : s.op === "vsr" ? "keep the ×4 size"
     : (s.op === "edi" ? "keep the new size" : "keep the model's size"));
   let h = s.op === "resize" ? "" : opt("keep", keepLabel, s.width == null);
-  h += opt("loop", then + "the loop size", s.width === "loop") + opt("source", then + "the source size", s.width === "source");
+  // the lead-in makes the loop size, so its steps can't aim at it (see forList)
+  if (!state.lead_in.includes(s) || s.width === "loop") h += opt("loop", then + "the loop size", s.width === "loop");
+  h += opt("source", then + "the source size", s.width === "source");
   const nums = (choices || []);
   if (nums.length) {
     const grp = (op, title) => {
@@ -926,7 +939,7 @@ function stepHTML(s, i, n) {
     const sel = (k, vals, label) => vals.length < 2 ? "" : `<select data-k="${k}">${vals.map(v => opt(String(v), label(v), String(me[k.slice(1)]) === String(v))).join("")}</select>`;
     const uniq = a => [...new Set(a)];
     const fits = (m, keys) => keys.every(k => String(netOf(m.id)[k]) === String(me[k]));
-    f = sel("nversion", uniq(all.map(m => netOf(m.id).version).filter(Boolean)).map(v => v), v => VERSION_LABEL[v] || v).replace('data-k="nversion"', 'data-k="nversion" title="Real-CUGAN trainings"');
+    f = sel("nversion", uniq(all.map(m => netOf(m.id).version).filter(Boolean)).map(v => v), v => VERSION_LABEL[v] || v).replace('data-k="nversion"', 'data-k="nversion" title="which training of this network"');
     f += sel("nscale", uniq(all.filter(m => fits(m, me.version ? ["version"] : [])).map(m => netOf(m.id).scale)).sort((a, b) => a - b), v => v === 1 ? "×1 (denoise only)" : "×" + v);
     const strengths = uniq(all.filter(m => fits(m, me.version ? ["version", "scale"] : ["scale"])).map(m => netOf(m.id).strength).filter(v => v !== undefined));
     f += sel("nstrength", strengths.sort((a, b) => (a === "none" ? -1 : b === "none" ? 1 : a < b ? -1 : 1)), v => STRENGTH_LABEL[v] || v);
@@ -954,7 +967,7 @@ function stepHTML(s, i, n) {
     const vms = MODELS.filter(m => m.family === "vsr");
     const have = vms.find(m => m.id === (s.model || "basicvsr-reds4"));
     const mem = s.memory ?? 1;
-    f = `<select data-k="model">${vms.map(m => `<option value="${esc(m.id)}" ${m.id === (s.model || "basicvsr-reds4") ? "selected" : ""}>${esc(m.id.replace("basicvsr-", ""))}${m.downloaded ? "" : " (not downloaded)"}</option>`).join("")}</select>
+    f = `<select data-k="model">${vms.map(m => `<option value="${esc(m.id)}" ${m.id === (s.model || "basicvsr-reds4") ? "selected" : ""}>${esc(VSR_LABEL[m.id] || m.id.replace("basicvsr-", ""))}${m.downloaded ? "" : " (not downloaded)"}</option>`).join("")}</select>
       ×4${have && !have.downloaded ? ` <span class="err">weights missing</span>` : ""}
       <label class="muted" title="how many neighbouring frames it may learn from. 1 (default) = every frame alone, nothing mixed. Higher: windows of that many frames, in frame-number order, never past the batch in memory">memory
         <input data-k="memory" type="number" min="1" max="100" step="1" style="width:56px" value="${mem}"> frames</label>`;
@@ -1040,10 +1053,10 @@ function stepHTML(s, i, n) {
     const m = s.mode || "unsharp", d = ENH_DEF[m], v = k => s[k] ?? d[k];
     const num = (k, label, step, title, w = 56) => `<label class="muted" title="${title}">${label}
       <input data-k="e_${k}" type="number" min="${ENH_RANGE[k][0]}" max="${ENH_RANGE[k][1]}" step="${step}" style="width:${w}px" value="${v(k)}"></label>`;
-    if (m === "unsharp") f = num("lx", "brightness", 2, "lx: matrix width in pixels (odd, 3–23; lx + ly at most 26)") + "×" + num("ly", "", 2, "ly: matrix height in pixels (odd, 3–23)")
-      + num("la", "amount", 0.1, "la: above 0 sharpens, below 0 blurs (−2 to 5)") + " · "
-      + num("cx", "colour", 2, "cx: matrix width for the colour") + "×" + num("cy", "", 2, "cy: matrix height for the colour")
-      + num("ca", "amount", 0.1, "ca: 0 leaves the colour alone");
+    if (m === "unsharp") f = num("lx", "brightness: matrix", 2, "lx: matrix width in pixels (odd, 3–23; lx + ly at most 26)") + "×" + num("ly", "", 2, "ly: matrix height in pixels (odd, 3–23)")
+      + num("la", "px, amount", 0.1, "la: above 0 sharpens, below 0 blurs (−2 to 5)") + " · "
+      + num("cx", "colour: matrix", 2, "cx: matrix width for the colour") + "×" + num("cy", "", 2, "cy: matrix height for the colour")
+      + num("ca", "px, amount", 0.1, "ca: 0 leaves the colour alone");
     else if (m === "gblur") f = num("sigma", "sigma", 0.1, "how wide the blur is, in pixels", 64) + num("sigmaV", "up and down", 0.1, "sigmaV: −1 = the same as sigma", 64)
       + num("steps", "steps", 1, "more steps: a closer Gaussian (1–6)", 48);
     else f = num("strength", "strength", 0.05, "0 = none (ffmpeg's default), 1 = strongest", 60);
@@ -1388,10 +1401,16 @@ function putAuto(el, rows) {
     <div class="ctl">${esc(r.note)}</div><span class="size">${sizeText({...r, note: ""})}</span><span></span></div>`).join(""));
 }
 
+// where an AI step will run (models/engines.py: planned), from what earlier runs timed
+function engineBadge(r) {
+  const g = r && r.engine;
+  return g ? ` <span class="badge eng-${g.where}" title="${esc(g.why)}">${esc(g.label)}</span>` : "";
+}
+
 function putSizes(el, rows, list, landLabel) {
   const steps = el.querySelectorAll(".step:not(.land)");
   steps.forEach((row, i) => {
-    const s = row.querySelector("[data-size]"); if (s) s.innerHTML = rows ? sizeText(rows[i]) : "";
+    const s = row.querySelector("[data-size]"); if (s) s.innerHTML = rows ? sizeText(rows[i]) + engineBadge(rows[i]) : "";
     const st = list[i], sel = row.querySelector('[data-k="wmode"]');
     if (!st) return;
     if (rows && rows[i]) { if (rows[i].choices) CHOICES.set(st, rows[i].choices); else CHOICES.delete(st);
@@ -1489,17 +1508,15 @@ function bind() {
   $("#pickSrc").onclick = async () => { const r = await api("/api/pick_folder", {prompt: "Source frames"}).catch(e => say(e.message)); if (r && r.path) { $("#src").value = r.path; loadSource(); } };
   $("#pickOut").onclick = async () => { const r = await api("/api/pick_folder", {prompt: "Output folder"}).catch(e => say(e.message)); if (r && r.path) { $("#out").value = r.path; changed(); } };
   $("#estimate").onclick = estimateAndQueue;
-  $("#presetSave").onclick = async () => {
-    const name = $("#presetName").value.trim(), same = presetsFor(preview && preview.ident).filter(n => n !== name);
-    if (name && PRESETS[name] && PRESETS[name].ident !== (preview && preview.ident)
-        && !await ask(`There's already a preset called “${name}” with a different recipe. Replace it?`, "Replace")) return;
-    if (same.length && !await ask(`This recipe is already saved as ${quoteList(same)}. Save it as “${name}” too?`, "Save")) return;
-    try { const r = await api("/api/presets/save", {name, recipe: recipe()}); $("#presetMsg").textContent = `saved "${r.name}"`; PRESET_LOADED = r.name; loadPresets(r.name); }
-    catch (e) { $("#presetMsg").textContent = e.message; }
+  $("#presetNew").onclick = async () => {
+    const r = await saveNewPreset(recipe(), state.name || (preview && preview.slug ? preview.slug.slice(0, 60) : ""), preview && preview.ident);
+    if (r) { $("#presetMsg").textContent = `saved "${r}"`; PRESET_LOADED = r; }
   };
+  $("#presetManage").onclick = () => { drawPresetRows(); $("#presetDlg").showModal(); };
+  $("#presetClose").onclick = () => $("#presetDlg").close();
   $("#presetLoad").onclick = async () => {
     const n = $("#presetList").value; if (!n) return;
-    const r = await api("/api/presets/load", {name: n}); PRESET_LOADED = n; loadRecipe(r); $("#presetName").value = n; $("#presetMsg").textContent = `loaded "${n}"`;
+    await loadPreset(n);
   };
   $("#recentLoad").onclick = async () => {
     const r = RECENT[+$("#recentList").value]; if (!r) return;
@@ -1509,10 +1526,6 @@ function bind() {
     } catch (e) { $("#recentMsg").textContent = e.message; }
   };
   $("#recentList").onfocus = loadRecent;
-  $("#presetDel").onclick = async () => {
-    const n = $("#presetList").value; if (!n || !await ask(`Delete the preset "${n}"?`, "Delete", true)) return;
-    await api("/api/presets/delete", {name: n}); loadPresets();
-  };
   document.querySelectorAll("header nav button").forEach(b => b.onclick = () => showTab(b.dataset.tab));
   $("#resLoad").onclick = loadResults;
   $("#resPick").onclick = async () => { const r = await api("/api/pick_folder", {prompt: "Output folder"}).catch(e => say(e.message)); if (r && r.path) { $("#resOut").value = r.path; loadResults(); } };
@@ -1630,6 +1643,89 @@ function drawRecent() {
   if (sel) $("#recentList").value = sel;
 }
 
+async function loadPreset(n) {
+  try {
+    const r = await api("/api/presets/load", {name: n}); PRESET_LOADED = n; loadRecipe(r);
+    $("#presetList").value = n; $("#presetMsg").textContent = `loaded "${n}"`;
+  } catch (e) { $("#presetMsg").textContent = e.message; }
+}
+// a new preset only: asks for a name until it's one not taken (the server refuses a taken one too)
+async function saveNewPreset(rec, suggestion, ident) {
+  const same = presetsFor(ident);
+  if (same.length && !await ask(`This recipe is already saved as ${quoteList(same)}. Save it as a new preset too?`, "Save")) return null;
+  let name = suggestion || "", msg = "Save as a new preset, named:";
+  for (;;) {
+    name = await askText(msg, name);
+    if (name === null) return null;
+    name = name.trim();
+    if (!name) { msg = "Give the new preset a name:"; continue; }
+    if (PRESETS[name]) { msg = `There's already a preset called “${name}”. Pick another name (to change that one, use Manage… → Replace):`; continue; }
+    try { const r = await api("/api/presets/save", {name, recipe: rec, mode: "new"}); await loadPresets(r.name); return r.name; }
+    catch (e) { msg = e.message + ". Another name:"; }
+  }
+}
+function drawPresetRows() {
+  const names = Object.keys(PRESETS).sort((a, b) => a.localeCompare(b)), cur = preview && preview.ident;
+  $("#presetRows").innerHTML = names.map(n => {
+    const p = PRESETS[n], here = cur && p.ident === cur, c = p.closest;
+    const twins = p.ident ? names.filter(m => m !== n && PRESETS[m].ident === p.ident) : [];
+    const near = twins.length ? `<div class="err" style="color:var(--gan)">same recipe as ${esc(quoteList(twins))}${c && c.all ? " (only cycles or saves differ)" : ""}</div>`
+      : c ? `<div class="muted">closest: “${esc(c.name)}”, ${c.pixels} difference${c.pixels === 1 ? "" : "s"} in what it makes${c.all > c.pixels ? ` (+${c.all - c.pixels} in cycles, saves or name)` : ""}</div>` : "";
+    return `<tr><td><b>${esc(n)}</b>${here ? ` <span class="badge ok" title="makes the same pixels as the recipe now in Build">same as Build</span>` : ""}
+        <div class="muted">${p.ident ? `${p.iterations} cycles, saving every ${p.save_every}` : "can't be read"}</div>${near}
+        <div class="pcmp" data-for="${esc(n)}"></div></td>
+      <td class="acts">${names.length > 1 ? `<button class="small" data-pcmp="${esc(n)}" title="what differs from another preset">Compare</button>` : ""}
+        <button class="small" data-pl="${esc(n)}">Load</button>
+        <button class="small" data-pren="${esc(n)}">Rename</button>
+        <button class="small" data-prep="${esc(n)}" title="put the recipe now in Build in this preset's place">Replace with Build</button>
+        <button class="small danger" data-pdel="${esc(n)}">Delete</button></td></tr>`;
+  }).join("") || `<tr><td class="muted">No presets yet. Use “Save as new preset…” on the Build page.</td></tr>`;
+  const each = (sel, fn) => $("#presetRows").querySelectorAll(sel).forEach(b => b.onclick = () => fn(b.getAttribute(sel.slice(1, -1))));
+  each("[data-pl]", async n => { $("#presetDlg").close(); await loadPreset(n); });
+  each("[data-pcmp]", n => {
+    const box = [...$("#presetRows").querySelectorAll(".pcmp")].find(d => d.dataset.for === n);
+    if (box.innerHTML) { box.innerHTML = ""; return; }
+    const others = names.filter(m => m !== n), first = (PRESETS[n].closest && PRESETS[n].closest.name) || others[0];
+    box.innerHTML = `<div class="row" style="margin-top:6px">compared with <select>${others.map(m => `<option ${m === first ? "selected" : ""}>${esc(m)}</option>`).join("")}</select></div><div class="cmpout"></div>`;
+    const sel = box.querySelector("select"), out = box.querySelector(".cmpout");
+    const show = async () => {
+      try {
+        const r = await api("/api/presets/compare", {a: n, b: sel.value});
+        out.innerHTML = r.differences.length
+          ? `<div class="muted" style="margin:4px 0">“${esc(n)}” → “${esc(sel.value)}”:</div><ul style="margin:0;padding-left:18px">` + r.differences.map(d =>
+              `<li${d.pixels ? "" : ' class="muted" title="only how many cycles run and when they are saved, or the name"'}>${esc(d.what)}</li>`).join("") + "</ul>"
+          : `<div class="muted">No differences.</div>`;
+      } catch (e) { out.textContent = e.message; }
+    };
+    sel.onchange = show; show();
+  });
+  each("[data-pren]", async n => {
+    let to = n, msg = `Rename “${n}” to:`;
+    for (;;) {
+      to = await askText(msg, to, "Rename"); if (to === null) return; to = to.trim();
+      if (to === n) return;
+      if (PRESETS[to]) { msg = `There's already a preset called “${to}”. Another name:`; continue; }
+      try { await api("/api/presets/rename", {name: n, to}); if (PRESET_LOADED === n) PRESET_LOADED = to; break; }
+      catch (e) { msg = e.message + ". Another name:"; }
+    }
+    await loadPresets(); drawPresetRows();
+  });
+  each("[data-prep]", async n => {
+    const p = PRESETS[n];
+    if (!preview || !preview.ok) { say("The recipe in Build has a problem (see the red text there); fix it before saving it."); return; }
+    if (!await ask(`Replace the preset “${n}”` + (p.ident ? ` (${p.iterations} cycles, saving every ${p.save_every})` : "")
+                   + ` with the recipe now in Build (${state.iterations} cycles, saving every ${state.save_every})?\n\nIts old recipe is gone after this.`, "Replace", true)) return;
+    try { await api("/api/presets/save", {name: n, recipe: recipe(), mode: "replace"}); PRESET_LOADED = n; $("#presetMsg").textContent = `replaced "${n}"`; }
+    catch (e) { say(e.message); }
+    await loadPresets(n); drawPresetRows();
+  });
+  each("[data-pdel]", async n => {
+    if (!await ask(`Delete the preset “${n}”?`, "Delete", true)) return;
+    await api("/api/presets/delete", {name: n});
+    if (PRESET_LOADED === n) PRESET_LOADED = "";
+    await loadPresets(); drawPresetRows();
+  });
+}
 let PRESETS = {};      // name -> {ident, iterations, save_every}
 let PRESET_LOADED = "";   // the preset last loaded into Build, to say when it's been changed
 async function loadPresets(select) {
@@ -1726,13 +1822,13 @@ async function estimateAndQueue() {
   const est = st.result;
   const ok = await dialog("Queue this pass?", `<div class="kv">
       <span>Estimated time</span><b>${esc(est.est_text)}${est.reserve_note ? ` <span class="muted">(${esc(est.reserve_note)})</span>` : ""}</b>
-      <span>Disk</span><span>${esc(est.disk_text)} (${est.saves} saved loops)</span>
+      <span>Disk</span><span>${esc(est.disk_text)} (${est.saves === 1 ? "saved once" : `saved ${est.saves} times`})</span>
       <span>Frames</span><span>${est.frames} at ${esc(est.size)}, loop size ${esc(est.loop)}</span>
       <span>Per cycle</span><span>${est.later_cycles
         ? `${est.later_cycles.first_ms.toFixed(1)} ms per frame at first, about ${est.later_cycles.end_ms.toFixed(1)} by the end (average ${est.later_cycles.average_ms.toFixed(1)})`
         : `${(est.sec_per_frame_cycle * 1000).toFixed(1)} ms per frame`}</span>
       <span>Per save</span><span>${(est.sec_per_frame_finish * 1000).toFixed(1)} ms per frame (finish)</span>
-      <span>Measured</span><span>${est.frames_timed} frames × ${est.cycles_timed} cycles${est.later_cycles ? `, then a few frames for ${est.later_cycles.measured_to} cycles` : ""} on ${esc(est.device)}, models in ${esc(est.precision)}, in ${est.seconds_taken.toFixed(0)} s</span>
+      <span>Measured</span><span>${est.frames_timed} frames × ${est.cycles_timed} cycles${est.later_cycles ? `, then a few frames for ${est.later_cycles.measured_to} cycles` : ""} on ${esc(est.device)}${usesAI(recipe()) ? `, AI models in ${esc(est.precision)}` : ""}, in ${est.seconds_taken.toFixed(0)} s</span>
       <span>Saved at</span><span>${esc(est.saved_size || est.size)}</span>
     </div>
     ${(est.notes || []).map(n => `<div class="muted" style="margin-top:8px">${esc(n)}</div>`).join("")}
@@ -1745,6 +1841,16 @@ async function estimateAndQueue() {
 
 // ------------------------------------------------------------------ queue tab
 let qTimer = null;
+function usesAI(r) {
+  return [r.lead_in, ...Object.values(r.cycles), r.finish].some(l => (l || []).some(st => ["model", "irn", "vsr"].includes(st.op)));
+}
+function when(iso) {   // "5 Dec, 10:39" (the year only when it isn't this one)
+  const d = new Date(iso);
+  if (isNaN(d)) return iso || "";
+  const o = {day: "numeric", month: "short"};
+  if (d.getFullYear() !== new Date().getFullYear()) o.year = "numeric";
+  return d.toLocaleDateString([], o) + ", " + d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+}
 function clockIn(sec) {
   const d = new Date(Date.now() + sec * 1000), now = new Date();
   const t = d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
@@ -1801,11 +1907,13 @@ async function loadQueue() {
     if (j.status === "running") b = btn("pause", "Pause") + btn("stop", "Stop");
     else if (j.status === "paused") b = btn("resume", "Resume") + btn("stop", "Stop");
     else {
-      if (["stopped", "failed", "done"].includes(j.status)) b += btn("requeue", j.status === "done" ? "Run again" : "Continue");
+      if (["stopped", "failed", "done"].includes(j.status)) b += j.status === "done"
+        ? `<button class="small" data-q="requeue" data-id="${j.id}" title="queue it again: as when a pass continues, frames already finished are skipped">Run again</button>`
+        : btn("requeue", "Continue");
       if (j.status === "failed") b += `<button class="small" data-showlog="1">Log</button>`;
       b += btn("up", "↑") + btn("down", "↓") + btn("remove", "Remove");
     }
-    return `<tr><td><div class="slug" style="font-family:var(--mono);font-size:12px">${esc(j.name ? j.name + " · " : "")}${esc(j.slug)}</div><div class="muted">${j.iterations} cycles · added ${esc(j.created)}</div></td>
+    return `<tr><td><div class="slug" style="font-family:var(--mono);font-size:12px">${esc(j.name ? j.name + " · " : "")}${esc(j.slug)}</div><div class="muted">${j.iterations} cycles · added ${esc(when(j.created))}</div></td>
       <td class="muted" style="font-family:var(--mono);font-size:11px">${esc(j.source)}<br>→ ${esc(j.out)}</td>
       <td class="st-${j.status}"><b>${j.status}</b><div class="muted">${esc(j.message)}</div></td>
       <td>${bar}</td><td style="white-space:nowrap">${b}</td></tr>`;
@@ -1867,7 +1975,7 @@ function renderResults() {
       ${p.chained_from ? `<div class="desc">ran on the output of: ${esc(p.chained_from)}</div>` : ""}
       ${p.save_dirs.length || p.source_folder ? `<div class="row" style="margin:6px 0 0"><span class="desc" style="margin:0">Load as input:</span>
         <select data-insel="${RESULTS.indexOf(p)}" title="which frames become the source in Build (the recipe there stays)">
-          ${p.save_dirs.map((d, k) => [d, k]).reverse().map(([d, k], j) => `<option value="${esc(d)}">its output at c${p.saves[k]}${j === 0 ? " (latest)" : ""}</option>`).join("")}
+          ${p.save_dirs.map((d, k) => [d, k]).reverse().map(([d, k], j) => `<option value="${esc(d)}">its output at cycle ${p.saves[k]}${j === 0 ? " (latest)" : ""}</option>`).join("")}
           ${p.source_folder ? `<option value="${esc(p.source_folder)}">the frames it was made from</option>` : ""}</select>
         <button class="small" data-insrc="${RESULTS.indexOf(p)}">Load</button></div>` : ""}
       ${sheetsHTML(p)}
@@ -1876,11 +1984,7 @@ function renderResults() {
   document.querySelectorAll("[data-use]").forEach(b => b.onclick = () => { PRESET_LOADED = ""; loadRecipe(RESULTS[+b.dataset.use].recipe); showTab("build"); });
   document.querySelectorAll("[data-preset]").forEach(b => b.onclick = async () => {
     const p = RESULTS[+b.dataset.preset];
-    const name = await askText("Save this pass's recipe as the preset:", p.name || p.slug.slice(0, 60));
-    if (!name) return;
-    if (PRESETS[name] && !await ask(`There's already a preset called “${name}” with a different recipe. Replace it?`, "Replace")) return;
-    try { const r = await api("/api/presets/save", {name, recipe: p.recipe}); loadPresets(r.name); }
-    catch (e) { say(e.message); }
+    await saveNewPreset(p.recipe, p.name || p.slug.slice(0, 60), p.ident);
   });
   document.querySelectorAll("[data-sheet]").forEach(b => b.onclick = () => { SHEET_SEL[b.dataset.sheet] = +b.dataset.n; renderResults(); });
   const P = el => RESULTS[+el.dataset[Object.keys(el.dataset)[0]]];

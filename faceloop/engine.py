@@ -1168,7 +1168,7 @@ def _sim(steps: list[dict], cur: Size, src: Size, loop: Size | None, biggest: in
     return (_swap(cur) if turned else cur), biggest
 
 
-def plan_sizes(recipe: Recipe, src: Size, models=None) -> dict:
+def plan_sizes(recipe: Recipe, src: Size, models=None, engine_of=None) -> dict:
     """Every step's output size, for showing in the GUI before a run.
 
     Returns {"loop", "lead_in", "cycles", "cycle_starts", "cycle_later", "finish", "stable"}.
@@ -1177,7 +1177,9 @@ def plan_sizes(recipe: Recipe, src: Size, models=None) -> dict:
     its own menu is measured from. Where later runs of a cycle start
     somewhere else (a cycle that doesn't end at the size it started from),
     "cycle_later" has that start. A row is
-    {"width", "height", "from", "raw", "scale", "error", "note"}."""
+    {"width", "height", "from", "raw", "scale", "error", "note"}, and for
+    AI steps "engine" when engine_of(step, width, height) (where it will run,
+    models.engines.planned) is given."""
     from .sizes import aspect_error
     scale_of = _scale_lookup(models)
 
@@ -1195,6 +1197,8 @@ def plan_sizes(recipe: Recipe, src: Size, models=None) -> dict:
                                         if st.get("op") == "resize" and st.get("gradual") else None),
                          "error": round(aspect_error(after, _swap(src) if turned else src), 3),
                          "note": "" if ok else "scale unknown until loaded"})
+            if engine_of is not None and st.get("op") in ("model", "irn", "vsr"):
+                rows[-1]["engine"] = engine_of(st, before.width, before.height)
         if rows and orient_net(steps):
             back = f"then turned / mirrored back to {cur.width}×{cur.height} (automatic)"
             rows[-1]["note"] = (rows[-1]["note"] + "; " if rows[-1]["note"] else "") + back

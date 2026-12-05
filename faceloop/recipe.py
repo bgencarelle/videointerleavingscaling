@@ -773,3 +773,73 @@ def model_short(mid: str) -> str:
             rest = mid[len(pre):]
             return (short + "".join(ch for ch in rest if ch.isalnum()))[:14]
     return "".join(ch for ch in mid if ch.isalnum())[:14]
+
+
+# ------------------------------------------------------- comparing recipes
+_FIELD_LABEL = {"name": "name", "iterations": "cycles total", "save_every": "save every", "pattern": "pattern",
+                "land_on_source": "ends at the source size", "hold_method": "colour hold",
+                "colour_hold": "curves hold levels", "rounding": "rounding", "light": "plain resizes",
+                "precision": "AI models", "output": "saved as"}
+_NO_PIXELS = {"name", "iterations", "save_every"}   # change how long and how often, not what a cycle makes
+
+
+def _step_text(st: dict) -> str:
+    rest = ", ".join(f"{k} {json.dumps(v) if isinstance(v, (dict, list)) else v}" for k, v in st.items() if k != "op")
+    return f"{st.get('op')} ({rest})" if rest else str(st.get("op"))
+
+
+def _steps_diff(where: str, a: list, b: list) -> list[str]:
+    import difflib
+    ka, kb = [json.dumps(s, sort_keys=True) for s in a], [json.dumps(s, sort_keys=True) for s in b]
+    out = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, ka, kb, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        if tag == "replace":   # changed steps side by side, then what's left over on either side
+            m = min(i2 - i1, j2 - j1)
+            for k in range(m):
+                sa, sb = a[i1 + k], b[j1 + k]
+                if sa.get("op") == sb.get("op"):
+                    ch = [f"{f} {sa.get(f, '–')} → {sb.get(f, '–')}" for f in sorted(set(sa) | set(sb))
+                          if f != "op" and sa.get(f) != sb.get(f)]
+                    out.append(f"{where}, step {i1 + k + 1} ({sa.get('op')}): " + "; ".join(ch))
+                else:
+                    out.append(f"{where}, step {i1 + k + 1}: {_step_text(sa)} → {_step_text(sb)}")
+            i1, j1 = i1 + m, j1 + m
+        for k in range(i1, i2):
+            out.append(f"{where}, step {k + 1}: only in the first: {_step_text(a[k])}")
+        for k in range(j1, j2):
+            out.append(f"{where}, step {k + 1}: only in the second: {_step_text(b[k])}")
+    return out
+
+
+def recipe_differences(a: dict, b: dict) -> list[dict]:
+    """What differs between two recipes, read the way they run (older
+    recipes migrated first): [{"what", "pixels"}], "pixels" False for what
+    only changes how many cycles run and when they're saved."""
+    ra, rb = Recipe.from_dict(a).to_dict(), Recipe.from_dict(b).to_dict()
+    out = []
+
+    def add(texts, pixels=True):
+        out.extend({"what": t, "pixels": pixels} for t in texts)
+    add(_steps_diff("lead-in", ra["lead_in"], rb["lead_in"]))
+    for k in sorted(set(ra["cycles"]) | set(rb["cycles"])):
+        if k not in rb["cycles"]:
+            add([f"cycle {k}: only in the first"])
+        elif k not in ra["cycles"]:
+            add([f"cycle {k}: only in the second"])
+        else:
+            add(_steps_diff(f"cycle {k}", ra["cycles"][k], rb["cycles"][k]))
+    add(_steps_diff("finish", ra["finish"], rb["finish"]))
+    curves = "curves" in (ra["hold_method"], rb["hold_method"])
+    for f, label in _FIELD_LABEL.items():
+        if f == "colour_hold" and not curves:
+            continue
+        va, vb = ra[f], rb[f]
+        if f == "pattern":
+            va, vb = ", ".join(va), ", ".join(vb)
+        elif f == "output":
+            va, vb = json.dumps(va, sort_keys=True), json.dumps(vb, sort_keys=True)
+        if va != vb:
+            add([f"{label}: {va if va != '' else '–'} → {vb if vb != '' else '–'}"], f not in _NO_PIXELS)
+    return out
