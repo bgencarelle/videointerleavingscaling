@@ -73,18 +73,29 @@ at an 810×1080 source and a 162×216 loop size, and writes
 `state/speedtest-<mac>-<date>.json`. `--only edi,xbr` limits it to some kinds
 (`resize`, `xbr`, `edi`, `chroma`, `video`, `model`, `irn`, `vsr`).
 `--compile` times the methods that can be fused with `torch.compile` both
-plain and fused. `--tiles` asks whether frames over a megapixel (which AI
-steps now run on the GPU) would be faster on the Neural Engine cut into
-tiles: for a few fast models (`--models` for others) at 1080×1440 and
-1616×2160 (`--sizes` for yours), the GPU on whole frames against the
-network converted once at 512×512 (`--tile`) and run tile by tile, with how
-far apart the pixels are overall and along the cuts; it writes
-`state/tiles-<mac>-<date>.json` and changes nothing a pass does. Preparing a
+plain and fused. `--tiles` compares the GPU with the Neural Engine for a
+few fast models (`--models` for others) at 162×216, 405×540, 810×1080,
+1080×1440 and 1616×2160 (`--sizes` for yours): the GPU on whole frames, the
+Neural Engine on whole frames converted for each size (up to a megapixel,
+as passes can now; `--no-whole` skips it), and the Neural Engine tile by
+tile, converted once at 512×512 (`--tile`), which works at any size. Small
+frames are timed in batches, as a pass runs them. It says how far each is
+from the GPU's pixels and which is fastest, writes
+`state/tiles-<mac>-<date>.json`, and changes nothing a pass does. Preparing a
 model for the Neural Engine the first time can take minutes (Real-ESRGAN
 general: about 5); it says how long it's been every 15 s and gives up after
 `--limit` seconds (300), and Ctrl-C stops it at any point. Passes prepare
 models the same watched way, giving up after 10 minutes (that model and
-size then stay on the GPU, remembered). On the Mac GPU, ICBI, NEDI, xBR, Super-xBR, the 2xSaI
+size then stay on the GPU, remembered). `--neural` tries every tool that
+isn't AI on the Neural Engine: each step, rounding included, captured as a
+fixed network at a loop size and converted with Core ML in half precision,
+timed against how it runs now on the same 16 frames, with the share of 8-bit
+values that come out different. Resizes, xBR, DCCI, interlace, squash and
+some colour resolutions convert; the pixel-art rules (bit operations),
+NEDI and ICBI (picture-dependent), DPID and Super-xBR (Core ML's limits)
+don't, and say why; hqx, EEDI2, NNEDI3, the codecs and ffmpeg's filters
+aren't PyTorch at all. `--only resize,video` picks kinds; it writes
+`state/neural-<mac>-<date>.json`. On the Mac GPU, ICBI, NEDI, xBR, Super-xBR, the 2xSaI
 family and DPID are fused automatically (2x to 25x faster); the first
 frames at each new size wait a little for compiling. `FACELOOP_COMPILE=0`
 in front of the command turns that off, `=1` fuses everything fusable.

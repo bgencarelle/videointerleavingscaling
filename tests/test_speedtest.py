@@ -71,3 +71,37 @@ def test_engines_compares_and_reports(monkeypatch):
     assert {r["model"] for r in rows} == set(mids)
     assert all(("Neural Engine" in r["note"] or "PyTorch" in r["note"]) and "24x32" in r["note"] for r in rows), rows
     assert engines.RETEST is False
+
+
+def test_neural_lists_every_tool_and_captures_them_as_networks():
+    """speedtest --neural: every tool that isn't AI, once; the PyTorch ones
+    captured as a fixed network (torch.export) that gives the step's own
+    pixels on another frame; the CPU tools listed as not PyTorch."""
+    import torch
+
+    from faceloop import fuse
+    from faceloop.colour import Transfer
+    from faceloop.engine import StepContext, apply_step
+    from faceloop.kernels import KernelResizer
+    from faceloop.speedtest import LOOP, NOT_PYTORCH, SRC, _StepNet, neural_cases, test_frames
+    cs = neural_cases()
+    kinds = {c["kind"] for c in cs}
+    assert {"resize", "xbr", "edi", "chroma", "video", "enhance", "compress"} <= kinds
+    assert not any(c["kind"] in ("model", "irn", "vsr") for c in cs)
+    assert sum(1 for c in cs if c["step"]["op"] == "edi" and c["step"]["method"] == "hqx") == 1
+    cpu = [c for c in cs if NOT_PYTORCH.get((c["step"]["op"], c["step"].get("method")))
+           or NOT_PYTORCH.get((c["step"]["op"], None))]
+    assert {c["step"]["op"] for c in cpu} == {"edi", "enhance", "compress"}
+    was = fuse.ENABLED
+    fuse.set_enabled(False)
+    try:
+        for st in ({"op": "resize", "method": "bicubic", "width": 54}, {"op": "video", "mode": "fields"}):
+            ctx = StepContext(src=SRC, transfer=Transfer(), light="encoded", rounding="srgb", resizer=KernelResizer(),
+                              models=None, loop=LOOP, hold_method="off")
+            x = test_frames(2, LOOP)
+            with torch.no_grad():
+                apply_step(x[:1].clone(), st, ctx)
+                ep = torch.export.export(_StepNet(st, ctx), (x[:1].clone(),), strict=False)
+                assert torch.equal(ep.module()(x[1:2].clone()), apply_step(x[1:2].clone(), st, ctx))
+    finally:
+        fuse.set_enabled(was)

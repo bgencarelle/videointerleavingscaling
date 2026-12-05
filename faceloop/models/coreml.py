@@ -122,13 +122,19 @@ def convert(module: torch.nn.Module, shape: tuple[int, ...], path: Path, precisi
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             import coremltools as ct
-            module = _traceable(module.eval().float().cpu())
-            ex = torch.rand(shape)
-            with torch.no_grad():
-                module(ex)  # build any cached constants before tracing
-                traced = torch.jit.trace(module, ex, check_trace=False)
+            ml = None
+            if isinstance(module, torch.export.ExportedProgram):   # already exported (speedtest --neural): float32 in and out
+                ml = ct.convert(module, outputs=[ct.TensorType(name="y")], convert_to="mlprogram",
+                                compute_precision=ct.precision.FLOAT16 if precision == "fp16" else ct.precision.FLOAT32,
+                                minimum_deployment_target=ct.target.macOS14)
+            else:
+                module = _traceable(module.eval().float().cpu())
+                ex = torch.rand(shape)
+                with torch.no_grad():
+                    module(ex)  # build any cached constants before tracing
+                    traced = torch.jit.trace(module, ex, check_trace=False)
             io = np.float16 if precision == "fp16" else np.float32
-            ml = ct.convert(
+            ml = ml or ct.convert(
                 traced,
                 inputs=[ct.TensorType(name="x", shape=shape, dtype=io)],
                 outputs=[ct.TensorType(name="y", dtype=io)],
@@ -211,9 +217,10 @@ _DONE = ".prepared"     # marker next to the package: the watched load finished
 
 
 def _prepare_child(module_file: str, shape, path: str, precision: str, units: str, keep_fp32) -> None:
-    module = torch.load(module_file, weights_only=False)
+    exported = module_file.endswith(".pt2")
+    module = torch.export.load(module_file) if exported else torch.load(module_file, weights_only=False)
     pkg = convert(module, tuple(shape), Path(path), precision, frozenset(keep_fp32))
-    run = CoreMLRunner(pkg, units, precision)
+    run = CoreMLRunner(pkg, units, "fp32" if exported else precision)
     run(torch.zeros(tuple(shape)))   # the first prediction finishes the compiling
     Path(str(pkg) + _DONE).write_text("ok")
 
@@ -230,13 +237,18 @@ def build(module: torch.nn.Module, shape: tuple[int, ...], path: Path, precision
     if not Path(str(path) + _DONE).exists():
         limit = PREPARE_LIMIT if limit is None else limit
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd, mf = tempfile.mkstemp(suffix=".pt", dir=path.parent)
+        exported = isinstance(module, torch.export.ExportedProgram)
+        fd, mf = tempfile.mkstemp(suffix=".pt2" if exported else ".pt", dir=path.parent)
         os.close(fd)
         try:
             try:
-                torch.save(module.eval().float().cpu(), mf)
+                if exported:
+                    torch.export.save(module, mf)
+                else:
+                    torch.save(module.eval().float().cpu(), mf)
             except Exception:  # noqa: BLE001  (a network that can't be handed to another process: here, unwatched, as before)
-                return CoreMLRunner(convert(module, shape, path, precision, keep_fp32), units, precision)
+                return CoreMLRunner(convert(module, shape, path, precision, keep_fp32), units,
+                        "fp32" if isinstance(module, torch.export.ExportedProgram) else precision)
             p = mp.get_context("spawn").Process(target=_prepare_child, daemon=True,
                                                 args=(mf, list(shape), str(path), precision, units, sorted(keep_fp32)))
             t0 = _time.time()
@@ -256,4 +268,5 @@ def build(module: torch.nn.Module, shape: tuple[int, ...], path: Path, precision
                 raise RuntimeError(f"preparing {path.name} for the Neural Engine failed (exit {p.exitcode})")
         finally:
             Path(mf).unlink(missing_ok=True)
-    return CoreMLRunner(convert(module, shape, path, precision, keep_fp32), units, precision)
+    return CoreMLRunner(convert(module, shape, path, precision, keep_fp32), units,
+                        "fp32" if isinstance(module, torch.export.ExportedProgram) else precision)

@@ -274,18 +274,22 @@ def engines(models, mids=None, frames: int = 4, say=None) -> list[dict]:
 
 
 TILE_MODELS = ["w2x-photo", "realesr-general-x4v3", "span-pix-x4"]   # fast ones, so the test stays short
-TILE_SIZES = [Size(1080, 1440), Size(1616, 2160)]
+TILE_SIZES = [Size(162, 216), Size(405, 540), Size(810, 1080), Size(1080, 1440), Size(1616, 2160)]
 
 
 def tiles(models, mids=None, sizes=None, tile: int = 512, overlap: int = 16, frames: int = 2, say=None,
-          limit: float = 300.0) -> list[dict]:
-    """Would big frames gain from the Neural Engine, cut into tiles? Frames
-    over a megapixel stay on the GPU now (engines.MAX_PIXELS). For each model
-    and frame size: the GPU on whole frames, as a pass runs them, against the
-    same network converted once at one tile size and run on the Neural Engine
-    tile by tile (engines.tiled), timed on the same frames, with how far the
-    pixels are apart overall and along the tile cuts. Changes nothing a pass
-    does. Returns [{model, size, gpu_ms, ne_ms, convert_s, diff, seam_diff, verdict}]."""
+          limit: float = 300.0, whole: bool = True) -> list[dict]:
+    """GPU against the Neural Engine at small and big frame sizes. For each
+    model and frame size, on the same frames: the GPU on whole frames, as a
+    pass runs them; the Neural Engine on whole frames, converted for that
+    size, as passes already can up to a megapixel (engines.MAX_PIXELS;
+    whole=False skips it, as it means one conversion per size); and the
+    Neural Engine tile by tile (engines.tiled), converted once at one tile
+    size, which would work at any size. Small frames are timed in batches of
+    16 (8 up to a megapixel), as a pass runs them. Says how far each is from
+    the GPU's pixels (and along the tile cuts) and which is fastest within
+    the accuracy passes allow. Changes nothing a pass does.
+    Returns [{model, size, frames, gpu_ms, whole_ms, tiles_ms, ...}]."""
     from .models import engines as eng
     say = say or (lambda m: print(m, flush=True))
     dev = pick_device(None)
@@ -297,6 +301,19 @@ def tiles(models, mids=None, sizes=None, tile: int = 512, overlap: int = 16, fra
     def sync():
         if dev.type == "mps":
             torch.mps.synchronize()
+
+    def timed(fn, x):   # one frame to warm up, then all of them; (ms a frame, output on the CPU)
+        fn(x[:1]); sync()
+        t1 = time.perf_counter(); y = fn(x); sync()
+        return (time.perf_counter() - t1) / x.shape[0] * 1000, y.float().cpu()
+
+    def apart(y, ref, seam=None):   # mean difference in levels, a frame at a time (big outputs)
+        tot = cut = 0.0
+        for i in range(ref.shape[0]):
+            d = (y[i] - ref[i]).abs().mean(0)
+            tot += float(d.mean())
+            cut += float(d[seam].mean()) if seam is not None and seam.any() else 0.0
+        return tot / ref.shape[0] * 255, cut / ref.shape[0] * 255
     out = []
     for mid in mids or [m for m in TILE_MODELS if models.is_downloaded(m)]:
         info = models.catalog.get(mid)
@@ -307,57 +324,197 @@ def tiles(models, mids=None, sizes=None, tile: int = 512, overlap: int = 16, fra
         if r.picker is None:
             say(f"{mid}: no Neural Engine for it; skipped")
             continue
-        t0 = time.time()
+        t_ = tile - tile % max(1, r.multiple_of)
         try:
-            t_ = tile - tile % max(1, r.multiple_of)
-            say(f"{mid}: preparing it for the Neural Engine at {t_}x{t_} (the first time can take minutes) …")
-            ne_fn = r.picker._coreml(t_, t_, say=say, limit=limit)
+            t0 = time.time()
+            say(f"{mid}: preparing it for the Neural Engine in {t_}x{t_} tiles (the first time can take minutes) …")
+            tile_fn = r.picker._coreml(t_, t_, say=say, limit=limit)
+            say(f"{mid}: ready in {time.time() - t0:.0f} s")
         except Exception as e:  # noqa: BLE001
-            say(f"{mid}: no Neural Engine at {tile}x{tile}: {str(e)[:160] or type(e).__name__}")
-            out.append({"model": mid, "tile": tile, "verdict": f"couldn't prepare: {str(e)[:160]}"})
-            continue
-        convert_s = time.time() - t0
-        say(f"{mid}: converted for the Neural Engine at {t_}x{t_} in {convert_s:.0f} s")
+            say(f"{mid}: no Neural Engine in {t_}x{t_} tiles: {str(e)[:160] or type(e).__name__}")
+            tile_fn = None
         for size in sizes or TILE_SIZES:
-            x = test_frames(frames, size).to(dev)
-            r.micro = frames                       # time exactly these frames, no padding to a full chunk
-            t2 = time.time()
-            say(f"  {size.width}x{size.height}: GPU, whole frames (a first frame to warm up, then {frames}) …")
-            r._call_torch(x[:1]); sync()           # warm up at this size
-            t1 = time.perf_counter(); ref = r._call_torch(x); sync()
-            gpu_ms = (time.perf_counter() - t1) / frames * 1000
-            run = lambda t: ne_fn(t).to(dev, torch.float32)   # noqa: E731
-            ref = ref.cpu()                        # big outputs: keep the GPU's memory for the next run
-            say(f"  {size.width}x{size.height}: GPU done in {time.time() - t2:.0f} s; Neural Engine tiles …")
-            t2 = time.time()
-            eng.tiled(run, x[:1], r.scale, t_, overlap); sync()
-            say(f"  {size.width}x{size.height}: Neural Engine ready after {time.time() - t2:.0f} s; timing …")
-            t1 = time.perf_counter(); y = eng.tiled(run, x, r.scale, t_, overlap); sync()
-            ne_ms = (time.perf_counter() - t1) / frames * 1000
-            y = y.cpu()
+            px = size.width * size.height
+            n = 16 if px <= 400_000 else 8 if px <= eng.MAX_PIXELS else frames
+            x = test_frames(n, size).to(dev)
+            tag = f"  {size.width}x{size.height}"
+            row = {"model": mid, "size": f"{size.width}x{size.height}", "frames": n, "tile": t_}
+            say(f"{tag}: GPU, whole frames, {n} at a time …")
+            r.micro = n                            # as a pass batches them, no padding to a bigger chunk
+            row["gpu_ms"], ref = timed(r._call_torch, x)
+            row["gpu_ms"] = round(row["gpu_ms"], 1)
+            ways = {"GPU": row["gpu_ms"]}
+            if whole and px <= eng.MAX_PIXELS:
+                try:
+                    hp, wp = r._pad_req(x[:1])[0].shape[-2:]
+                    say(f"{tag}: Neural Engine, whole frames (prepared for this size; the first time can take minutes) …")
+                    fn = r.picker._coreml(hp, wp, say=say, limit=limit)
+                    ms, y = timed(lambda t: fn(t).to(dev, torch.float32), x)
+                    d, _ = apart(y, ref)
+                    row.update(whole_ms=round(ms, 1), whole_diff=round(d, 2))
+                    if d <= eng.ACCURACY * 255:
+                        ways["Neural Engine, whole frames"] = row["whole_ms"]
+                    del y
+                except Exception as e:  # noqa: BLE001
+                    row["whole"] = f"couldn't: {str(e)[:120]}"
+                    say(f"{tag}: no Neural Engine on whole frames: {str(e)[:160] or type(e).__name__}")
+            if tile_fn is not None:
+                say(f"{tag}: Neural Engine, {t_}px tiles …")
+                ms, y = timed(lambda t: eng.tiled(lambda u: tile_fn(u).to(dev, torch.float32), t, r.scale, t_, overlap), x)
+                s, core = r.scale, t_ - 2 * overlap
+                seam = torch.zeros(ref.shape[-2:], dtype=torch.bool)
+                for k in range(core, size.height, core):
+                    seam[max(0, k * s - 2):k * s + 2, :] = True
+                for k in range(core, size.width, core):
+                    seam[:, max(0, k * s - 2):k * s + 2] = True
+                d, sd = apart(y, ref, seam)
+                row.update(tiles_ms=round(ms, 1), tiles_diff=round(d, 2), seam_diff=round(sd, 2))
+                if d <= eng.ACCURACY * 255:
+                    ways[f"Neural Engine, {t_}px tiles"] = row["tiles_ms"]
+                del y
+            best = min(ways, key=ways.get)
+            row["fastest"] = best
+            parts = [f"GPU {row['gpu_ms']} ms"]
+            if "whole_ms" in row:
+                parts.append(f"Neural Engine whole {row['whole_ms']} ms ({row['whole_diff']}/255 apart)")
+            if "tiles_ms" in row:
+                parts.append(f"Neural Engine {t_}px tiles {row['tiles_ms']} ms ({row['tiles_diff']}/255 apart, "
+                             f"{row['seam_diff']}/255 along the cuts)")
+            say(f"{mid} at {row['size']}, a frame: " + "; ".join(parts) + f". Fastest: {best}"
+                + (f", {ways['GPU'] / ways[best]:.1f}x the GPU" if best != "GPU" else ""))
+            out.append(row)
+            del x, ref
             if dev.type == "mps":
                 torch.mps.empty_cache()
-            s, core = r.scale, t_ - 2 * overlap
-            seam = torch.zeros(ref.shape[-2:], dtype=torch.bool)
-            for k in range(core, size.height, core):
-                seam[max(0, k * s - 2):k * s + 2, :] = True
-            for k in range(core, size.width, core):
-                seam[:, max(0, k * s - 2):k * s + 2] = True
-            tot = cut = 0.0
-            for i in range(frames):   # a frame at a time: at 1616x2160 x4 one frame's output is 0.7 GB
-                d = (y[i] - ref[i]).abs().mean(0)
-                tot += float(d.mean())
-                cut += float(d[seam].mean()) if seam.any() else 0.0
-            diff, seam_diff = tot / frames * 255, cut / frames * 255
-            good = diff <= eng.ACCURACY * 255
-            verdict = ("Neural Engine tiles faster" if good and ne_ms < gpu_ms * 0.95
-                       else "GPU faster" if good else "tiles too far off")
-            row = {"model": mid, "size": f"{size.width}x{size.height}", "tile": t_, "gpu_ms": round(gpu_ms, 1),
-                   "ne_ms": round(ne_ms, 1), "convert_s": round(convert_s, 1), "diff": round(diff, 2),
-                   "seam_diff": round(seam_diff, 2), "verdict": verdict}
-            say(f"{mid} at {row['size']}: GPU {row['gpu_ms']} ms a frame, Neural Engine in {t_}px tiles "
-                f"{row['ne_ms']} ms (converted once in {row['convert_s']} s); apart by {row['diff']}/255 "
-                f"on average, {row['seam_diff']}/255 along the cuts: {verdict}")
+    return out
+
+
+# ------------------------------------------- every tool on the Neural Engine
+NOT_PYTORCH = {("edi", "hqx"): "the hqx C library", ("edi", "eedi2"): "the EEDI2 filter (compiled C)",
+               ("edi", "nnedi3"): "the NNEDI3 filter (compiled C)", ("enhance", None): "ffmpeg's filter",
+               ("compress", None): "the format's own encoder and decoder"}
+
+
+def neural_cases(only: set | None = None) -> list[dict]:
+    """Every tool that isn't AI, once each at a loop size: resizes shrinking
+    (loop -> a third) and growing (a third -> loop), upscalers at their
+    smallest factor, colour resolution, interlace, squash; and the CPU tools,
+    which can only be listed."""
+    seen, keep = set(), []
+    for c in cases(None, only):
+        st = c["step"]
+        if st["op"] == "resize" and c["size"] == SRC:
+            continue                                  # the loop-size ones are enough to tell
+        if st["op"] in ("xbr", "edi"):                # one factor per upscaler: the smallest
+            key = (st["op"], st.get("method"), st.get("quality"))
+            if key in seen:
+                continue
+            seen.add(key)
+        keep.append(c)
+    if not only or "compress" in only:
+        keep.append({"kind": "compress", "step": {"op": "compress", "format": "jpeg", "quality": 50},
+                     "size": LOOP, "label": "every compression format"})
+    return keep
+
+
+class _StepNet(torch.nn.Module):
+    """One step as a network, for tracing at one size."""
+
+    def __init__(self, step, ctx):
+        super().__init__()
+        self.step, self.ctx = step, ctx
+
+    def forward(self, x):
+        return apply_step(x, dict(self.step), self.ctx)
+
+
+def neural(only: set | None = None, frames: int = 16, limit: float = 120.0, say=None) -> list[dict]:
+    """Every tool that isn't AI on the Neural Engine: each step, as a pass
+    runs it (rounding included), traced at its size and converted with Core
+    ML for the Neural Engine in half precision, then timed against how it
+    runs now (GPU or CPU, its badge), on the same frames, with how many of
+    its 8-bit output values come out different. A tool that won't convert
+    says why; the CPU tools (C filters, codecs, ffmpeg) aren't PyTorch, so
+    there's nothing to convert. Changes nothing a pass does."""
+    import tempfile
+
+    from . import fuse
+    from .engine import placement
+    from .models import engines as eng
+    from .models.coreml import build
+    say = say or (lambda m: print(m, flush=True))
+    dev = pick_device(None)
+    if not eng.can_pick(dev):
+        from .models.coreml import unavailable_reason
+        say(f"no Neural Engine here ({unavailable_reason() or dev.type}): nothing to compare")
+        return []
+    folder = Path(tempfile.mkdtemp(prefix="faceloop-neural-"))
+    todo = neural_cases(only)
+    say(f"{len(todo)} tools; each is converted for the Neural Engine first (up to {limit:.0f} s each), "
+        f"so this can take a while; Ctrl-C stops it")
+    out = []
+    was = fuse.ENABLED
+    try:
+        for i, c in enumerate(todo, 1):
+            st, size = c["step"], c["size"]
+            head = f"[{i}/{len(todo)}] {c['label']}"
+            why = NOT_PYTORCH.get((st["op"], st.get("method"))) or NOT_PYTORCH.get((st["op"], None))
+            if why:
+                say(f"{head}: runs as {why} on the CPU, not PyTorch: nothing to convert")
+                out.append({"label": c["label"], "result": f"not PyTorch ({why})"})
+                continue
+            row = {"label": c["label"], "size": f"{size.width}x{size.height}"}
+            x = test_frames(frames, size)
+            now = placement(None, dev, "fp16", st, size.width, size.height)["label"]
+            run_dev = dev if now == "GPU" else torch.device("cpu")
+            fuse.set_enabled(None)
+            ctx = StepContext(src=SRC, transfer=Transfer(), light="encoded", rounding="srgb",
+                              resizer=KernelResizer(), models=None, loop=LOOP, hold_method="off")
+            try:
+                xd = x.to(run_dev)
+                ref = apply_step(xd, st, ctx); _sync(run_dev)
+                t0 = time.perf_counter(); ref = apply_step(xd, st, ctx); _sync(run_dev)
+                row["now_ms"] = round((time.perf_counter() - t0) / frames * 1000, 2)
+                row["now"] = now
+                ref = ref.float().cpu()
+            except Exception as e:  # noqa: BLE001
+                say(f"{head}: couldn't run it as it is ({type(e).__name__}); skipped")
+                continue
+            try:
+                fuse.set_enabled(False)                     # plain PyTorch, which tracing can follow
+                ctx_cpu = StepContext(src=SRC, transfer=Transfer(), light="encoded", rounding="srgb",
+                                      resizer=KernelResizer(), models=None, loop=LOOP, hold_method="off")
+                with torch.no_grad():
+                    apply_step(x[:1].clone(), st, ctx_cpu)  # its weights built first, so they're constants in the graph
+                    traced = torch.export.export(_StepNet(st, ctx_cpu), (x[:1].clone(),), strict=False).run_decompositions({})
+                    if not torch.equal(traced.module()(x[1:2].clone()), apply_step(x[1:2].clone(), st, ctx_cpu)):
+                        raise RuntimeError("its PyTorch can't be captured as a fixed network (it depends on the picture)")
+                t0 = time.time()
+                say(f"{head}: converting for the Neural Engine …")
+                pkg = folder / f"t{i}.mlpackage"
+                ml = build(traced, (1, 3, size.height, size.width), pkg, "fp16", "ne", limit=limit, say=say)
+                row["convert_s"] = round(time.time() - t0, 1)
+                ml(x[:1])
+                t0 = time.perf_counter(); y = ml(x); row["ne_ms"] = round((time.perf_counter() - t0) / frames * 1000, 2)
+                y = (y.float().clamp(0, 1) * 255).round()
+                r8 = (ref.clamp(0, 1) * 255).round()
+                if y.shape != r8.shape:
+                    raise RuntimeError(f"came out {tuple(y.shape[-2:])}, not {tuple(r8.shape[-2:])}")
+                d = (y - r8).abs()
+                row["values_off"] = round(float((d > 0).float().mean()) * 100, 2)   # percent of 8-bit values
+                row["max_off"] = int(d.max())
+                faster = row["ne_ms"] < row["now_ms"] * 0.95
+                row["result"] = ("Neural Engine faster" if faster else f"{now} faster")
+                say(f"{head}: {now} {row['now_ms']} ms a frame, Neural Engine {row['ne_ms']} ms "
+                    f"(converted in {row['convert_s']} s); {row['values_off']}% of values differ, "
+                    f"by up to {row['max_off']} levels: {row['result']}")
+            except Exception as e:  # noqa: BLE001
+                msg = str(e).splitlines()[0][:160] if str(e) else type(e).__name__
+                row["result"] = f"doesn't convert: {msg}"
+                say(f"{head}: {now} {row.get('now_ms')} ms a frame; doesn't run on the Neural Engine: {msg}")
             out.append(row)
-            del x, ref, y
+    finally:
+        fuse.set_enabled(was)
+        import shutil
+        shutil.rmtree(folder, ignore_errors=True)
     return out
