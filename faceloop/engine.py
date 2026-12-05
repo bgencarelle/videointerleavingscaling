@@ -1177,9 +1177,9 @@ def plan_sizes(recipe: Recipe, src: Size, models=None, engine_of=None) -> dict:
     its own menu is measured from. Where later runs of a cycle start
     somewhere else (a cycle that doesn't end at the size it started from),
     "cycle_later" has that start. A row is
-    {"width", "height", "from", "raw", "scale", "error", "note"}, and for
-    AI steps "engine" when engine_of(step, width, height) (where it will run,
-    models.engines.planned) is given."""
+    {"width", "height", "from", "raw", "scale", "error", "note"}, and
+    "engine" when engine_of(step, width, height) (where it runs: placement)
+    is given."""
     from .sizes import aspect_error
     scale_of = _scale_lookup(models)
 
@@ -1197,7 +1197,7 @@ def plan_sizes(recipe: Recipe, src: Size, models=None, engine_of=None) -> dict:
                                         if st.get("op") == "resize" and st.get("gradual") else None),
                          "error": round(aspect_error(after, _swap(src) if turned else src), 3),
                          "note": "" if ok else "scale unknown until loaded"})
-            if engine_of is not None and st.get("op") in ("model", "irn", "vsr"):
+            if engine_of is not None:
                 rows[-1]["engine"] = engine_of(st, before.width, before.height)
         if rows and orient_net(steps):
             back = f"then turned / mirrored back to {cur.width}×{cur.height} (automatic)"
@@ -1833,3 +1833,28 @@ def _describe_step(s: dict) -> str:
         v = {"plus": "IRN+", "finetune": "IRN-finetune"}.get(s.get("variant", "standard"), "IRN")
         return f"{v} {s['direction']} x{s['scale']}->{w if w else 'native'}"
     return f"{s['op']}->{w}"
+
+
+def placement(models, device: torch.device, precision: str, step: dict, w: int, h: int) -> dict | None:
+    """Where a step runs, for the GUI: {"where": "ne" | "gpu" | "cpu" | "full" |
+    "first", "label", "why"}. AI steps: models.engines.planned (from what
+    earlier runs timed). The rest are fixed by the tool: PyTorch steps run on
+    this device, the compiled C filters and the codecs on the CPU."""
+    op = step.get("op")
+    if op in ("model", "irn", "vsr"):
+        from .models.engines import planned
+        return planned(models, device, precision, step, w, h)
+    here = "GPU" if device.type in ("mps", "cuda") else "CPU"
+    gpu = {"where": "gpu" if here == "GPU" else "cpu", "label": here,
+           "why": "PyTorch on the GPU" if here == "GPU" else "PyTorch on the CPU (no GPU here)"}
+    cpu = lambda why: {"where": "cpu", "label": "CPU", "why": why}   # noqa: E731
+    if op == "edi" and step.get("method") in ("eedi2", "nnedi3"):
+        return cpu(f"the {step['method'].upper()} filter itself (compiled C), on the CPU, on 8-bit codes")
+    if op == "edi" and step.get("method") == "hqx":
+        return cpu("the hqx C library, on the CPU")
+    if op == "compress":
+        at = " (the resizes to and from its size on the " + here + ")" if step.get("at") else ""
+        return cpu("the format's own encoder and decoder (Pillow or ffmpeg), on the CPU" + at)
+    if op == "enhance":
+        return cpu("ffmpeg's filter, on the CPU")
+    return gpu

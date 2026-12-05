@@ -48,6 +48,20 @@ def test_plan_sizes_carries_the_badge(tmp_path, monkeypatch):
                           "cycles": {"A": [{"op": "model", "model": "w2x-photo"},
                                            {"op": "resize", "method": "area", "width": "loop"}]},
                           "pattern": ["A"], "iterations": 2, "save_every": 2, "finish": []})
-    p = plan_sizes(r, Size(128, 96), mm, lambda st, w, h: engines.planned(mm, mps, r.precision, st, w, h))
+    from faceloop.engine import placement
+    p = plan_sizes(r, Size(128, 96), mm, lambda st, w, h: placement(mm, mps, r.precision, st, w, h))
     rows = p["cycles"]["A"]
-    assert rows[0]["engine"]["where"] == "ne" and "engine" not in rows[1]
+    assert rows[0]["engine"]["where"] == "ne" and rows[1]["engine"]["label"] == "GPU"
+
+
+def test_every_step_says_cpu_or_gpu(tmp_path, monkeypatch):
+    from faceloop.engine import placement
+    mm, mps = _setup(tmp_path, monkeypatch)
+    at = lambda st: placement(mm, mps, "fp16", st, 64, 48)   # noqa: E731
+    assert at({"op": "model", "model": "w2x-photo"})["where"] == "ne"
+    assert at({"op": "resize", "method": "lanczos", "width": 32})["label"] == "GPU"
+    assert at({"op": "edi", "method": "dcci", "scale": 2})["label"] == "GPU"
+    for st in ({"op": "edi", "method": "hqx", "scale": 2}, {"op": "edi", "method": "nnedi3", "scale": 2},
+               {"op": "compress", "format": "cinepak"}, {"op": "enhance", "mode": "cas"}):
+        assert at(st)["label"] == "CPU", st
+    assert placement(mm, torch.device("cpu"), "fp16", {"op": "resize", "method": "area", "width": 8}, 64, 48)["label"] == "CPU"

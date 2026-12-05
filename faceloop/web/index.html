@@ -73,6 +73,7 @@
   .ptable td.acts { text-align: right; white-space: nowrap; }
   .badge.eng-ne { color: var(--ok); border-color: var(--ok); }
   .badge.eng-full { color: var(--bad); border-color: var(--bad); }
+  .badge.eng-cpu { color: var(--accent); border-color: var(--accent); }
   #presetState.saved { color: var(--ok); }
   aside { position: sticky; top: 64px; }
   .fname { font-family: var(--mono); font-size: 12px; word-break: break-all; background: var(--panel2); padding: 8px; border-radius: 6px; }
@@ -213,10 +214,8 @@
         <option value="linear">8-bit in linear light (harsh shadow banding)</option></select></div>
     <div class="hint">After every step the frame is rounded to 8 bits, so the loss builds up the way it would saving and reopening a file each time.</div>
     <div class="row">
-      <label class="f">AI models</label>
-      <select id="precision" data-def="fp16"><option value="fp16">fastest: half precision</option>
-        <option value="fp32">full precision (slower, GPU only)</option></select></div>
-    <div class="hint">How the AI steps calculate. <b>Fastest</b> uses half precision, and for each model and frame size whichever of the GPU and the Neural Engine is faster: it's timed the first time, and the log says which. A model that needs more precision gets bf16 or full precision by itself. It usually can't be told apart from <b>full precision</b> (fp32), which never uses the Neural Engine. Each AI step shows where it will run beside its size (from what earlier runs timed; hover for why); in red when full precision keeps it off the Neural Engine.</div>
+      <label class="f">Where</label><span class="muted">each step says where it runs, beside its size</span></div>
+    <div class="hint">AI models run at their native precision, the fastest that holds up: half precision (bf16 or full precision by itself where a model needs it), on whichever of the GPU and the Neural Engine is faster for that model and frame size. That's timed the first time a model meets a frame size, remembered, and the log says which. The codecs, ffmpeg's sharpen / soften, hqx, EEDI2 and NNEDI3 run on the CPU; everything else on the GPU. Hover a badge for why.</div>
     <div class="row">
       <label class="f">Plain resizes</label>
       <select id="light" data-def="encoded"><option value="encoded">on the stored values (colours stay steady)</option><option value="linear">in linear light (slowly brightens over many cycles)</option></select></div>
@@ -232,10 +231,10 @@
         <option value="off">off (let the colours drift)</option></select></label>
       <label id="holdWin">within <input type="number" id="hold" min="1" max="32" step="1" style="width:56px" value="3"> levels <span class="muted">(default 3)</span></label></div>
     <div class="hint">Every kind of step shifts colour a little on each pass, and a loop piles that up (AI models: waifu2x darkens, IRN turns pink; old video codecs: Cinepak turns green, MPEG-1 darkens; classic filters in combination: nearest shrink then bicubic grow lifts the darks, Super Eagle and hq2x darken). The hold pulls it back. The lead-in and finish run once, so they're left alone, and so are the steps whose point is the colour: GIF, 16-bit colour, fixed palettes and fax.
-      <ul><li><b>old style</b>: after every step, the frame's coarse colour (averages over blocks about 1/8 of its width) is put back to the step's input, as whole levels on a share of the pixels; detail, edges and noise stay the step's.</li>
-        <li><b>curves</b>: at the end of each cycle, ffmpeg's curves pull each colour's shadows, darks, mids and highlights back toward the frame as the lead-in left it, by at most the levels set beside it. Drift stays pinned; what a tool really does, usually far more, gets through.</li>
-        <li><b>grey balance</b>: at the end of each cycle, one gain per colour (ffmpeg's colorchannelmixer) brings each colour's average back to the frame's as the lead-in left it, like a white balance off a grey card.</li>
-        <li><b>ffmpeg grayworld</b>: at the end of each cycle, ffmpeg's grayworld white balance, as it is: it makes each frame's average colour neutral, so a warm face goes toward grey once and is kept there.</li></ul></div>
+      <ul><li><b>old style</b>: after every step, the frame's coarse colour (averages over blocks about 1/8 of its width) is put back to the step's input, as whole levels on a share of the pixels; detail, edges and noise stay the step's. On the GPU.</li>
+        <li><b>curves</b>: at the end of each cycle, ffmpeg's curves pull each colour's shadows, darks, mids and highlights back toward the frame as the lead-in left it, by at most the levels set beside it. Drift stays pinned; what a tool really does, usually far more, gets through. On the CPU (ffmpeg).</li>
+        <li><b>grey balance</b>: at the end of each cycle, one gain per colour (ffmpeg's colorchannelmixer) brings each colour's average back to the frame's as the lead-in left it, like a white balance off a grey card. On the CPU (ffmpeg).</li>
+        <li><b>ffmpeg grayworld</b>: at the end of each cycle, ffmpeg's grayworld white balance, as it is: it makes each frame's average colour neutral, so a warm face goes toward grey once and is kept there. On the CPU (ffmpeg).</li></ul></div>
    </section>
   </div>
 
@@ -827,7 +826,7 @@ let preview = null;
 function recipe() {
   return {name: state.name, lead_in: state.lead_in, cycles: state.cycles, pattern: state.pattern,
           iterations: state.iterations, save_every: state.save_every, finish: state.finish,
-          land_on_source: state.land_on_source, rounding: state.rounding, light: state.light, hold_method: state.hold_method, colour_hold: state.colour_hold, precision: state.precision, output: state.output};
+          land_on_source: state.land_on_source, rounding: state.rounding, light: state.light, hold_method: state.hold_method, colour_hold: state.colour_hold, precision: "fp16", output: state.output};
 }
 
 function defaultStep(op) {
@@ -1335,7 +1334,6 @@ function render() {
   $("#hold").value = state.colour_hold;
   $("#holdMethod").value = state.hold_method;
   $("#holdWin").style.display = state.hold_method === "curves" ? "" : "none";
-  $("#precision").value = state.precision;
   $("#format").value = state.output.format;
   $("#outQ").value = state.output.quality ?? 95; $("#outSharp").checked = state.output.sharp_yuv !== false;
   $("#webpOpts").style.display = state.output.format === "png" ? "none" : "";
@@ -1487,7 +1485,6 @@ function bind() {
     state.hold_method = e.target.value;
     $("#holdWin").style.display = state.hold_method === "curves" ? "" : "none"; changed();
   };
-  $("#precision").onchange = e => { state.precision = e.target.value; changed(); };
   $("#land").onchange = e => { state.land_on_source = e.target.value === "1"; changed(); };
   $("#format").onchange = e => { state.output = e.target.value === "png" ? {format: "png"} : {format: "webp", quality: 95, sharp_yuv: true};
     $("#outQ").value = 95; $("#outSharp").checked = true; $("#webpOpts").style.display = e.target.value === "png" ? "none" : ""; changed(); };
@@ -1609,9 +1606,12 @@ function loadRecipe(r) {
     if (v === false || +v === 0) return {hold_method: "off", colour_hold: 3};
     return {hold_method: "curves", colour_hold: +v};
   }
+  // AI always runs at its native precision now; a recipe saved at full precision is said once
+  if (r.precision === "fp32" && usesAI(r))
+    say("This recipe was set to full precision for its AI steps. faceloop now always runs AI at its native precision (the fastest, with the Neural Engine where it's faster), so its passes go to a new folder.");
   state = {name: r.name || "", lead_in: r.lead_in, cycles: r.cycles, pattern: r.pattern,
            iterations: r.iterations, save_every: r.save_every, finish: r.finish || [],
-           land_on_source: r.land_on_source !== false, rounding: r.rounding || "srgb", light: r.light || "linear", ...holdAsSaved(r), precision: r.precision || "fp16",
+           land_on_source: r.land_on_source !== false, rounding: r.rounding || "srgb", light: r.light || "linear", ...holdAsSaved(r), precision: "fp16",
            output: r.output || {format: "webp", quality: 95, sharp_yuv: true}};
   render();
 }
@@ -1828,7 +1828,7 @@ async function estimateAndQueue() {
         ? `${est.later_cycles.first_ms.toFixed(1)} ms per frame at first, about ${est.later_cycles.end_ms.toFixed(1)} by the end (average ${est.later_cycles.average_ms.toFixed(1)})`
         : `${(est.sec_per_frame_cycle * 1000).toFixed(1)} ms per frame`}</span>
       <span>Per save</span><span>${(est.sec_per_frame_finish * 1000).toFixed(1)} ms per frame (finish)</span>
-      <span>Measured</span><span>${est.frames_timed} frames × ${est.cycles_timed} cycles${est.later_cycles ? `, then a few frames for ${est.later_cycles.measured_to} cycles` : ""} on ${esc(est.device)}${usesAI(recipe()) ? `, AI models in ${esc(est.precision)}` : ""}, in ${est.seconds_taken.toFixed(0)} s</span>
+      <span>Measured</span><span>${est.frames_timed} frames × ${est.cycles_timed} cycles${est.later_cycles ? `, then a few frames for ${est.later_cycles.measured_to} cycles` : ""} on ${esc(est.device)}, in ${est.seconds_taken.toFixed(0)} s</span>
       <span>Saved at</span><span>${esc(est.saved_size || est.size)}</span>
     </div>
     ${(est.notes || []).map(n => `<div class="muted" style="margin-top:8px">${esc(n)}</div>`).join("")}
@@ -1842,7 +1842,7 @@ async function estimateAndQueue() {
 // ------------------------------------------------------------------ queue tab
 let qTimer = null;
 function usesAI(r) {
-  return [r.lead_in, ...Object.values(r.cycles), r.finish].some(l => (l || []).some(st => ["model", "irn", "vsr"].includes(st.op)));
+  return [r.lead_in, ...Object.values(r.cycles || {}), r.finish].some(l => (l || []).some(st => ["model", "irn", "vsr"].includes(st.op)));
 }
 function when(iso) {   // "5 Dec, 10:39" (the year only when it isn't this one)
   const d = new Date(iso);
