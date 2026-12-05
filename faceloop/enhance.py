@@ -24,6 +24,18 @@ DEFAULTS = {
     "cas": {"strength": 0.5},
 }
 KEYS = {m: set(d) for m, d in DEFAULTS.items()}
+# ffmpeg's gblur corrupts memory and takes the whole program down on frames
+# one pixel wide and up to three high (seen with PyAV's ffmpeg 7); frames
+# under 4 pixels a side aren't given to it at all
+GBLUR_MIN = 4
+
+
+def too_small(step: dict, w: int, h: int) -> str | None:
+    """Why ffmpeg's filter can't take frames this size, or None."""
+    if step.get("mode", "unsharp") == "gblur" and min(w, h) < GBLUR_MIN:
+        return (f"ffmpeg's gblur crashes on frames this small ({w}x{h}); it needs at least "
+                f"{GBLUR_MIN} pixels a side")
+    return None
 
 
 def _settings(step: dict) -> tuple[str, dict]:
@@ -34,6 +46,10 @@ def _settings(step: dict) -> tuple[str, dict]:
 def enhance(x: torch.Tensor, step: dict) -> torch.Tensor:
     """(N, 3, H, W) in 0..1 -> the same through the ffmpeg filter."""
     from .ffilter import map_frames, run
+    from .recipe import RecipeError
+    why = too_small(step, x.shape[-1], x.shape[-2])
+    if why:
+        raise RecipeError(f"soften: {why}")
     mode, d = _settings(step)
     return map_frames(x, lambda a: run(a, [(mode, d)]))
 

@@ -1207,6 +1207,11 @@ def plan_sizes(recipe: Recipe, src: Size, models=None, engine_of=None) -> dict:
                                         if st.get("op") == "resize" and st.get("gradual") else None),
                          "error": round(aspect_error(after, _swap(src) if turned else src), 3),
                          "note": "" if ok else "scale unknown until loaded"})
+            if st.get("op") == "enhance":
+                from .enhance import too_small
+                why = too_small(st, before.width, before.height)
+                if why:
+                    rows[-1]["note"] = why + ": the pass would stop here"
             if engine_of is not None:
                 rows[-1]["engine"] = engine_of(st, before.width, before.height)
         if rows and orient_net(steps):

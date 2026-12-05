@@ -11,7 +11,8 @@ be combined under GPL-3. Each file named here says where it comes from.
 |---|---|---|---|
 | `faceloop/native/EEDI2.cpp` | EEDI2, VapourSynth version (HomeOfVapourSynthEvolution/VapourSynth-EEDI2, commit 36be83a) | Kevin Stone; VapourSynth port by HolyWu | GPL-2.0-or-later (`faceloop/native/LICENSE-GPL-2.txt`) |
 | `faceloop/native/nnedi3.cpp`, `simd_neon.c` | NNEDI3, VapourSynth version (dubhater/vapoursynth-nnedi3, commit 82993ff) | Kevin Stone; VapourSynth port by dubhater | GPL-2.0-or-later (`faceloop/native/LICENSE-GPL-2.txt`) |
-| `faceloop/native/VapourSynth.h`, `cpufeatures.h` | VapourSynth API headers | Copyright (c) 2012-2017 Fredrik Mellbin | LGPL-2.1-or-later (`LICENSES/LGPL-2.1.txt`) |
+| `faceloop/native/VapourSynth.h` | VapourSynth API header | Copyright (c) 2012-2017 Fredrik Mellbin | LGPL-2.1-or-later (`LICENSES/LGPL-2.1.txt`) |
+| `faceloop/native/cpufeatures.h` | VapourSynth CPU-features header | Copyright (c) 2012-2013 Fredrik Mellbin | LGPL-2.1-or-later (`LICENSES/LGPL-2.1.txt`) |
 | `faceloop/native/VSHelper.h` | VapourSynth helper header | Copyright (c) 2012-2015 Fredrik Mellbin | WTFPL v2 (in the file) |
 | `faceloop/native/hqx/` | hqx (grom358/hqx, commit a1c7d41) | Maxim Stepin; C version by Cameron Zemek and Francois Gannaz | LGPL-2.1-or-later (`faceloop/native/hqx/COPYING`) |
 
