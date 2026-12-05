@@ -1,6 +1,8 @@
-"""Colour hold: in cycles each step's tones are pulled toward the source
-frame's by at most a few levels (ffmpeg's curves, hold.py), so drift can't
-pile up, while what the step really does, and its detail, stay."""
+"""Colour hold, chosen by hold_method: the old style (block averages after
+every step, engine.hold_colour, the default), curves (each cycle's tones
+pulled toward the lead-in's by at most a few levels, hold.py), grey (one gain
+per channel back to the lead-in's averages), ffmpeg grayworld, or off. Drift
+can't pile up, while what the step really does, and its detail, stay."""
 import numpy as np
 import torch
 
@@ -22,12 +24,17 @@ class _Models:
         return run
 
 
-def _ctx(light, hold, source=None):
+def _ctx(light, hold, source=None, method=None):
+    """hold: the curves window (0: off), unless method names another hold."""
+    method = method or ("curves" if hold else "off")
     c = StepContext(src=Size(32, 24), transfer=Transfer(), light=light, rounding="srgb",
-                    resizer=KernelResizer(), models=_Models(), loop=Size(32, 24), colour_hold=hold, cycle=1)
-    if source is not None:   # the source frames' marks, as run_pass reads them before the lead-in
-        from faceloop.hold import marks
-        c.marks = np.stack([marks(f) for f in _u8(source)])
+                    resizer=KernelResizer(), models=_Models(), loop=Size(32, 24), colour_hold=hold or 3,
+                    hold_method=method, cycle=1)
+    if source is not None:   # each frame's reference, as run_pass reads them after the lead-in
+        from faceloop.hold import reference
+        read = reference(method)
+        if read is not None:
+            c.marks = np.stack([read(f) for f in _u8(source)])
     return c
 
 
@@ -77,21 +84,82 @@ def test_hold_is_part_of_the_recipe_code():
     turns = {**base, "cycles": {"A": [{"op": "rotate", "angle": 180}]}}
     ai = {**base, "cycles": {"A": [{"op": "model", "model": "w2x-photo"}]}}
     plain = {**base, "cycles": {"A": [{"op": "resize", "method": "area", "width": 16}]}}
-    assert Recipe.from_dict(turns).code() == Recipe.from_dict({**turns, "colour_hold": False}).code()
-    assert Recipe.from_dict(plain).code() != Recipe.from_dict({**plain, "colour_hold": False}).code()
-    on, off = Recipe.from_dict(ai), Recipe.from_dict({**ai, "colour_hold": False})
-    assert on.code() != off.code() and on.colour_hold == 3 and off.colour_hold == 0
-    assert "drift" in off.slug() and "drift" not in on.slug() and "hold" not in on.slug()
-    assert Recipe.from_dict(on.to_dict()).colour_hold == 3
-    six = Recipe.from_dict({**ai, "colour_hold": 6})
-    assert "hold6" in six.slug() and six.code() != on.code()
-    assert Recipe.from_dict({**ai, "colour_hold": True}).code() == on.code()          # older recipes: true is 3
-    assert Recipe.from_dict({**ai, "colour_hold": 0}).code() == off.code()            # off is off, as before
+    assert Recipe.from_dict(turns).code() == Recipe.from_dict({**turns, "hold_method": "off"}).code()
+    assert Recipe.from_dict(plain).code() != Recipe.from_dict({**plain, "hold_method": "off"}).code()
+    on = Recipe.from_dict(ai)
+    assert on.hold_method == "classic" and on.colour_hold == 3                         # the default: the old style
+    assert on.pixel_identity()["colour_hold"] is True                                       # as it always was: same folder codes
+    assert Recipe.from_dict({**ai, "colour_hold": True}).code() == on.code()          # older recipes: true was the old style
+    off = Recipe.from_dict({**ai, "colour_hold": False})
+    assert off.hold_method == "off" and off.code() != on.code() and "drift" in off.slug()
+    assert Recipe.from_dict({**ai, "colour_hold": 0}).hold_method == "off"
+    six = Recipe.from_dict({**ai, "colour_hold": 6})                                  # saved with a curves window
+    assert six.hold_method == "curves" and six.colour_hold == 6 and "curves6" in six.slug()
+    codes = {on.code(), off.code(), six.code()}
+    for m in ("curves", "grey", "grayworld"):
+        r = Recipe.from_dict({**ai, "hold_method": m})
+        assert m in r.slug() and r.code() not in codes
+        codes.add(r.code())
+        assert Recipe.from_dict(r.to_dict()).code() == r.code()
+    assert "curves" not in on.slug() and "drift" not in on.slug()
     import pytest
     from faceloop.recipe import RecipeError
-    for bad in (33, -1, 2.5, "3"):
+    for bad in (33, 0, -1, 2.5, "3"):
         with pytest.raises(RecipeError):
-            Recipe.from_dict({**ai, "colour_hold": bad}).validate()
+            r = Recipe.from_dict({**ai, "hold_method": "curves"})
+            r.colour_hold = bad
+            r.validate()
+    with pytest.raises(RecipeError):
+        Recipe.from_dict({**ai, "hold_method": "auto"}).validate()
+
+
+def test_old_style_holds_every_step():
+    """The old style puts each step's block averages back to its input's,
+    after every step (not once per cycle), and leaves the colour steps and
+    the lead-in alone."""
+    torch.manual_seed(4)
+    x = ((torch.rand(1, 3, 24, 32) * 0.6 + 0.2) * 255).round() / 255
+    m = lambda t: t.mean((0, 2, 3)) * 255   # noqa: E731
+    ctx = _ctx("encoded", 0, method="classic")
+    held = apply_step(x, {"op": "model", "model": "fake"}, ctx)           # a step alone: held
+    off = apply_step(x, {"op": "model", "model": "fake"}, _ctx("encoded", 0))
+    assert (m(off) - m(x)).abs().max() > 4 and (m(held) - m(x)).abs().max() < 0.6
+    checker = lambda t: (t[..., ::2, ::2] - t[..., ::2, 1::2]).mean().abs()   # noqa: E731
+    assert checker(held) > 0.6 * checker(off)                                # the detail stays
+    pal = {"op": "compress", "format": "rgb16"}
+    assert torch.equal(apply_step(x, pal, ctx), apply_step(x, pal, _ctx("encoded", 0)))
+    ctx.cycle = 0
+    assert torch.equal(apply_step(x, {"op": "model", "model": "fake"}, ctx), off)
+
+
+def test_grey_balance_brings_the_averages_back():
+    """grey: one gain per channel (ffmpeg's colorchannelmixer) back to each
+    frame's averages as the lead-in left them; the checker detail stays."""
+    torch.manual_seed(5)
+    x = ((torch.rand(1, 3, 24, 32) * 0.6 + 0.2) * 255).round() / 255
+    m = lambda t: t.mean((0, 2, 3)) * 255   # noqa: E731
+    step = [{"op": "model", "model": "fake"}, {"op": "resize", "method": "nearest", "width": "loop"}]
+    off = run_cycle(x, step, _ctx("encoded", 0, x))
+    grey = run_cycle(x, step, _ctx("encoded", 0, x, method="grey"))
+    assert (m(off) - m(x)).abs().max() > 4 and (m(grey) - m(x)).abs().max() < 0.8
+    from faceloop.hold import balance, means
+    a = _u8(x)[0]
+    assert balance(a, means(a)) is a                                         # nothing to balance: untouched
+
+
+def test_grayworld_is_ffmpegs():
+    """grayworld: ffmpeg's filter as it is, at the end of the cycle: a
+    pink frame comes out with its average colour nearer neutral."""
+    from faceloop import ffilter
+    from faceloop.hold import grayworld
+    torch.manual_seed(6)
+    x = ((torch.rand(1, 3, 24, 32) * 0.4 + 0.3) * 255).round() / 255
+    x[:, 1] *= 0.7                                                             # pink
+    y = run_cycle(x, [{"op": "resize", "method": "nearest", "width": "loop"}], _ctx("encoded", 0, method="grayworld"))
+    assert np.array_equal(_u8(y)[0], grayworld(_u8(x)[0]))
+    spread = lambda t: float(np.ptp(_u8(t)[0].reshape(-1, 3).mean(0)))   # noqa: E731
+    assert spread(y) < spread(x) / 2
+    assert ffilter.available("grayworld")
 
 
 def test_no_hold_outside_cycles():
@@ -116,7 +184,7 @@ def test_log_spells_out_the_recipe_and_warns_about_a_huge_finish():
     text = "\n".join(describe_plan(r, Size(810, 1080), mm))
     assert "resize bicubic -> 101x135" in text and "realesr-animevideov3 x4 -> 404x540" in text
     assert "xBR x2 -> 808x1080" in text and "12928x17280" in text and "resize area -> 810x1080" in text
-    assert "added automatically" in text and "colour hold within 3 levels of the source" in text
+    assert "added automatically" in text and "colour hold: old style" in text
     assert "12928x17280" in (finish_warning(r, Size(810, 1080), mm) or "")
     small = Recipe.from_dict({**r.to_dict(), "finish": []})
     assert finish_warning(small, Size(810, 1080), mm) is None

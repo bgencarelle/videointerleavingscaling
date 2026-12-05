@@ -23,7 +23,7 @@ def _psnr(a, y):
 
 def _ctx(w=72, h=96):
     c = StepContext(src=Size(w, h), transfer=Transfer(), light="encoded", rounding="srgb", resizer=KernelResizer(), models=None)
-    c.colour_hold = False
+    c.hold_method = "off"
     return c
 
 
@@ -195,15 +195,16 @@ def test_colour_hold_leaves_colour_steps_alone():
     (it would get colours back it doesn't have); other cycles are."""
     x = _t(_frame(192, 144))
 
-    def run(st, hold):
+    def run(st, hold, method="curves"):
         c = _ctx(144, 192)
-        c.colour_hold, c.cycle = hold, 1
+        c.hold_method, c.cycle = (method if hold else "off"), 1
         from faceloop.engine import run_cycle
         return run_cycle(x, [dict(st)], c)
     for st in ({"op": "compress", "format": "palette", "set": "cga"},
                {"op": "compress", "format": "fax"}, {"op": "compress", "format": "rgb16"},
                {"op": "compress", "format": "gif", "colours": 16}):
-        assert torch.equal(run(st, True), run(st, False)), st
+        for method in ("classic", "curves", "grey", "grayworld"):
+            assert torch.equal(run(st, True, method), run(st, False)), (st, method)
     pal = run({"op": "compress", "format": "palette", "set": "cga"}, True)
     assert len(torch.unique((pal * 255).round().reshape(3, -1).T, dim=0)) <= 4
     assert not torch.equal(run({"op": "compress", "format": "jpeg", "quality": 20}, True),

@@ -393,26 +393,40 @@ A recipe is a JSON file with three parts:
   sideways colour smear, the edge methods' creep, the AI's grain) while the
   saved copies still line up with the source. With 90/270 the recipe's
   widths are of the turned frame.
-- `colour_hold`: levels, `3` by default, `0` (off) to `32`. At the end of
-  each cycle, ffmpeg's curves filter pulls each colour channel's tones (the
-  levels below which 1, 10, 25, 50, 75, 90 and 99% of the pixels sit) back
-  toward the frame's as the lead-in left it (where the loop starts), by at
-  most this many levels. Those are read once, as each frame comes out of the
-  lead-in (not from the source file: shrinking to the loop size alone moves
-  its tones by up to 14 levels, unevenly between the colours); faceloop
-  only reads the tones and sets the curve's points, ffmpeg changes the
-  pixels. Once per cycle, so the steps inside a cycle work on each other
-  untouched, and a cycle as a whole moves at most this far back. Drift (a
-  level or two a pass, always the same way: waifu2x darkens, IRN turns pink,
-  Cinepak turns green, MPEG-1 darkens) stays pinned near where the loop
-  started, even with steps pushing different ways; what a tool really does,
-  usually far more than a few levels, gets through, and a curve can't change
-  detail, blocks, blur or where anything is. More levels pull harder and
-  start to swing hues where a tool mixes colours; the cost is the same at
-  any setting. `true` / `false` from older recipes read as 3 / 0. A cycle
-  that only turns or mirrors isn't held, nor one that ends on a step whose
-  point is the colour (GIF, 16-bit colour, fixed palettes, fax). 0 adds
-  `drift` to the name, anything but 3 adds `hold` and the levels.
+- `hold_method`: how drift is held, `"classic"` by default. Every kind of
+  step shifts colour a little each pass (waifu2x darkens, IRN turns pink,
+  Cinepak turns green, MPEG-1 darkens) and a loop piles it up. Only inside
+  cycles (the lead-in and finish run once), and never on a step whose point
+  is the colour (GIF, 16-bit colour, fixed palettes, fax) or one that only
+  turns or mirrors.
+  - `"classic"` (the old style): after every step, the frame's coarse
+    colour (averages over blocks about 1/8 of its width, in the light the
+    resizes blend in; the stored values for codecs and filters) is put back
+    to the step's input, as whole levels on a share of the pixels (an 8×8
+    ordered dither, shifted each cycle); detail, edges and noise stay the
+    step's.
+  - `"curves"`: at the end of each cycle, ffmpeg's curves filter pulls each
+    channel's tones (the levels below which 1, 10, 25, 50, 75, 90 and 99% of
+    the pixels sit) back toward the frame's as the lead-in left it, by at
+    most `colour_hold` levels (`3` by default, `1` to `32`). Drift stays
+    pinned; what a tool really does, usually far more, gets through. More
+    levels pull harder and start to swing hues.
+  - `"grey"`: at the end of each cycle, one gain per channel (ffmpeg's
+    colorchannelmixer) brings each channel's average back to the frame's as
+    the lead-in left it: a grey-card white balance with the lead-in as the
+    card.
+  - `"grayworld"`: at the end of each cycle, ffmpeg's grayworld filter as it
+    is: each frame's average colour made neutral (a warm face goes toward
+    grey once and is kept there).
+  - `"off"`: drift piles up; adds `drift` to the name.
+
+  The curves and grey references are read once, as each frame comes out of
+  the lead-in (shrinking to the loop size alone moves the tones by up to 14
+  levels), and kept in `.work/` for resuming. faceloop only reads the
+  frames and sets the filters' numbers; ffmpeg changes the pixels. Recipes
+  from before `hold_method`: `colour_hold: true` (or none) is the old style,
+  `false` / `0` off, a number of levels curves. `curves` adds `curves` and
+  the levels to the name, `grey` and `grayworld` their names.
 - `output`: default `{"format": "webp", "quality": 95, "sharp_yuv": true}`;
   `"png"` also works.
 

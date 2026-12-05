@@ -1,4 +1,7 @@
-"""The colour hold: at the end of each cycle, each colour channel's
+"""The colour holds that run at the end of each cycle (the old-style hold,
+which runs after every step, is in engine.py: hold_colour).
+
+curves: at the end of each cycle, each colour channel's
 tones are pulled a few levels back toward the frame's as the lead-in left it
 (where the loop starts), by ffmpeg's curves filter. faceloop only reads where
 the tones sit (the glue's meter) and sets the curve's points; ffmpeg changes
@@ -16,6 +19,14 @@ pushing different ways, stay pinned; what a tool really does, usually far
 more than a few levels, gets through. Being a curve per channel, it can't
 move anything or change detail: the same value becomes the same value
 everywhere in the frame.
+
+grey: one gain per channel (ffmpeg's colorchannelmixer: rr, gg, bb) so
+each channel's average comes back to the frame's as the lead-in left it.
+A grey-card white balance with the lead-in as the card.
+
+grayworld: ffmpeg's grayworld filter, as it is: it makes each frame's
+average colour neutral (it doesn't look at where the loop started; a warm
+face is taken toward grey once, then kept there).
 """
 from __future__ import annotations
 
@@ -63,3 +74,32 @@ def pull(a: np.ndarray, ref: np.ndarray, window: float) -> np.ndarray:
         pts.append((1.0, 1.0))
         o[name] = " ".join(f"{x:.5f}/{y:.5f}" for x, y in pts)
     return run(a, [("curves", o)])
+
+
+GAIN_MAX = 2.0   # colorchannelmixer takes -2..2
+
+
+def means(a: np.ndarray) -> np.ndarray:
+    """(H, W, 3) uint8 -> (3,) each channel's average level."""
+    return a.reshape(-1, 3).mean(0, dtype=np.float64)
+
+
+def balance(a: np.ndarray, ref: np.ndarray) -> np.ndarray:
+    """a with each channel scaled (ffmpeg's colorchannelmixer) so its average
+    is ref's. Unchanged when no channel is off by 0.05 of a level."""
+    have = means(a)
+    if np.abs(ref - have).max() < 0.05:
+        return a
+    from .ffilter import run
+    g = [float(np.clip(r / max(h, 0.5), 1 / GAIN_MAX, GAIN_MAX)) for r, h in zip(ref, have)]
+    return run(a, [("colorchannelmixer", {"rr": f"{g[0]:.6f}", "gg": f"{g[1]:.6f}", "bb": f"{g[2]:.6f}"})])
+
+
+def grayworld(a: np.ndarray) -> np.ndarray:
+    from .ffilter import run
+    return run(a, [("grayworld", {})])
+
+
+def reference(method: str):
+    """What a frame's reference is read as for `method` (None: it needs none)."""
+    return {"curves": marks, "grey": means}.get(method)

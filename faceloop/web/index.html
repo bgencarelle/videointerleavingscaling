@@ -220,11 +220,18 @@
       <b>Linear light</b> blends like real light (bright edges stay bright), but in a loop textured areas slowly get brighter.</div>
     <div class="row">
       <label class="f">Colour</label>
-      <label>hold the colours within <input type="number" id="hold" min="0" max="32" step="1" style="width:56px" value="3"> levels of where the loop starts, each cycle <span class="muted">(default 3; 0 = off)</span></label></div>
-    <div class="hint">Every kind of step shifts colour a little on each pass, and a loop piles that up. At the end of each cycle, ffmpeg's curves pull each colour's shadows, darks, mids and highlights back toward the frame as the lead-in left it (where the loop starts), by at most this many levels; the steps inside a cycle work on each other untouched. Drift (a level or two a pass, always the same way) stays pinned; what a tool really does, usually far more, gets through, and detail, blocks, blur and the decay stay the tool's own. 3 holds every drift measured so far; more pulls harder and starts to swing hues; 0 lets the colours drift. It costs the same at any setting. The lead-in and finish run once, so they're left alone, and so is a cycle that ends on a step whose point is the colour: GIF, 16-bit colour, fixed palettes and fax.
-      <ul><li>AI models: waifu2x darkens, IRN turns pink</li>
-        <li>old video codecs: Cinepak turns green, MPEG-1 darkens</li>
-        <li>classic filters in combination: nearest shrink then bicubic grow lifts the darks; Super Eagle and hq2x darken</li></ul></div>
+      <label>hold <select id="holdMethod">
+        <option value="classic">old style (block averages, every step)</option>
+        <option value="curves">curves toward the lead-in, each cycle</option>
+        <option value="grey">grey balance toward the lead-in, each cycle</option>
+        <option value="grayworld">ffmpeg grayworld, each cycle</option>
+        <option value="off">off (let the colours drift)</option></select></label>
+      <label id="holdWin">within <input type="number" id="hold" min="1" max="32" step="1" style="width:56px" value="3"> levels <span class="muted">(default 3)</span></label></div>
+    <div class="hint">Every kind of step shifts colour a little on each pass, and a loop piles that up (AI models: waifu2x darkens, IRN turns pink; old video codecs: Cinepak turns green, MPEG-1 darkens; classic filters in combination: nearest shrink then bicubic grow lifts the darks, Super Eagle and hq2x darken). The hold pulls it back. The lead-in and finish run once, so they're left alone, and so are the steps whose point is the colour: GIF, 16-bit colour, fixed palettes and fax.
+      <ul><li><b>old style</b> (the default): after every step, the frame's coarse colour (averages over blocks about 1/8 of its width) is put back to the step's input, as whole levels on a share of the pixels; detail, edges and noise stay the step's.</li>
+        <li><b>curves</b>: at the end of each cycle, ffmpeg's curves pull each colour's shadows, darks, mids and highlights back toward the frame as the lead-in left it, by at most this many levels. Drift stays pinned; what a tool really does, usually far more, gets through.</li>
+        <li><b>grey balance</b>: at the end of each cycle, one gain per colour (ffmpeg's colorchannelmixer) brings each colour's average back to the frame's as the lead-in left it, like a white balance off a grey card.</li>
+        <li><b>ffmpeg grayworld</b>: at the end of each cycle, ffmpeg's grayworld white balance, as it is: it makes each frame's average colour neutral, so a warm face goes toward grey once and is kept there.</li></ul></div>
    </section>
   </div>
 
@@ -802,14 +809,14 @@ let state = {
   pattern: ["A"], iterations: 200, save_every: 25,
   finish: [{op: "resize", method: "bicubic", width: "source"}],
   land_on_source: true,
-  rounding: "srgb", light: "encoded", colour_hold: 3, precision: "fp16", output: {format: "webp", quality: 95, sharp_yuv: true},
+  rounding: "srgb", light: "encoded", colour_hold: 3, hold_method: "classic", precision: "fp16", output: {format: "webp", quality: 95, sharp_yuv: true},
 };
 let preview = null;
 
 function recipe() {
   return {name: state.name, lead_in: state.lead_in, cycles: state.cycles, pattern: state.pattern,
           iterations: state.iterations, save_every: state.save_every, finish: state.finish,
-          land_on_source: state.land_on_source, rounding: state.rounding, light: state.light, colour_hold: state.colour_hold, precision: state.precision, output: state.output};
+          land_on_source: state.land_on_source, rounding: state.rounding, light: state.light, hold_method: state.hold_method, colour_hold: state.colour_hold, precision: state.precision, output: state.output};
 }
 
 function defaultStep(op) {
@@ -1313,6 +1320,8 @@ function render() {
   $("#rounding").value = state.rounding;
   $("#light").value = state.light;
   $("#hold").value = state.colour_hold;
+  $("#holdMethod").value = state.hold_method;
+  $("#holdWin").style.display = state.hold_method === "curves" ? "" : "none";
   $("#precision").value = state.precision;
   $("#format").value = state.output.format;
   $("#outQ").value = state.output.quality ?? 95; $("#outSharp").checked = state.output.sharp_yuv !== false;
@@ -1450,10 +1459,14 @@ function bind() {
   $("#saveEvery").onchange = e => { state.save_every = Math.max(1, +e.target.value || 1); changed(); };
   $("#rounding").onchange = e => { state.rounding = e.target.value; changed(); };
   $("#light").onchange = e => { state.light = e.target.value; changed(); };
-  $("#hold").onchange = e => {   // whole levels, 0 (off) to 32
+  $("#hold").onchange = e => {   // whole levels, 1 to 32
     let v = Math.round(parseFloat(e.target.value));
     if (isNaN(v)) v = 3;
-    state.colour_hold = Math.max(0, Math.min(32, v)); e.target.value = state.colour_hold; changed();
+    state.colour_hold = Math.max(1, Math.min(32, v)); e.target.value = state.colour_hold; changed();
+  };
+  $("#holdMethod").onchange = e => {
+    state.hold_method = e.target.value;
+    $("#holdWin").style.display = state.hold_method === "curves" ? "" : "none"; changed();
   };
   $("#precision").onchange = e => { state.precision = e.target.value; changed(); };
   $("#land").onchange = e => { state.land_on_source = e.target.value === "1"; changed(); };
@@ -1575,9 +1588,17 @@ function loadRecipe(r) {
   // bit depths left behind when fixed-point went (a bug before): they'd make the recipe invalid
   for (const st of [...r.lead_in, ...r.finish, ...Object.values(r.cycles).flat()])
     if (st && st.op === "resize" && !st.fixed_point) { delete st.phase_bits; delete st.coef_bits; }
+  // as recipe.py's _hold_as_saved: before hold_method, true meant the old-style hold, a number the curves window
+  function holdAsSaved(r) {
+    const v = r.colour_hold;
+    if (r.hold_method) return {hold_method: r.hold_method, colour_hold: typeof v === "number" && v >= 1 ? v : 3};
+    if (v === true || v === undefined) return {hold_method: "classic", colour_hold: 3};
+    if (v === false || +v === 0) return {hold_method: "off", colour_hold: 3};
+    return {hold_method: "curves", colour_hold: +v};
+  }
   state = {name: r.name || "", lead_in: r.lead_in, cycles: r.cycles, pattern: r.pattern,
            iterations: r.iterations, save_every: r.save_every, finish: r.finish || [],
-           land_on_source: r.land_on_source !== false, rounding: r.rounding || "srgb", light: r.light || "linear", colour_hold: r.colour_hold === true || r.colour_hold === undefined ? 3 : r.colour_hold === false ? 0 : +r.colour_hold, precision: r.precision || "fp16",
+           land_on_source: r.land_on_source !== false, rounding: r.rounding || "srgb", light: r.light || "linear", ...holdAsSaved(r), precision: r.precision || "fp16",
            output: r.output || {format: "webp", quality: 95, sharp_yuv: true}};
   render();
 }

@@ -21,7 +21,7 @@ def _face(h=64, w=48):
 def _ctx(w=48, h=64):
     c = StepContext(src=Size(w, h), transfer=Transfer(), light="encoded", rounding="srgb",
                     resizer=KernelResizer(), models=None)
-    c.colour_hold = False
+    c.hold_method = "off"
     return c
 
 

@@ -133,9 +133,11 @@ release or a fixed commit) and SHA-256 (`faceloop/models/catalog.json`).
 - **Kernel steps** resize in linear light (decode with the tone curve, resize,
   encode). The recipe field `light: "encoded"` switches this off for a pass.
 - **Model steps** see encoded values, which is what they were trained on.
-- **Colour hold** (`colour_hold`, default on): only inside cycles (the
-  lead-in and finish run once, so nothing piles up there); after a model,
-  IRN or video AI step, the output's 8×8-pixel-ish block averages (blocks of 1/8 of the
+- **Colour hold** (`hold_method`, default `"classic"`; the others,
+  `curves`, `grey`, `grayworld`, run once per cycle through ffmpeg's
+  filters, see the README): only inside cycles (the
+  lead-in and finish run once, so nothing piles up there); classic: after
+  every step but the colour steps, the output's 8×8-pixel-ish block averages (blocks of 1/8 of the
   smaller frame's width) are set to the input's, by adding the bilinearly
   upsampled difference; everything finer is the model's. Taken in the same
   space the resizes blend in (`light`). Measured over 25 cycles on photos:
