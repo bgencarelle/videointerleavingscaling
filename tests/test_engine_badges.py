@@ -87,7 +87,10 @@ def test_tiles_stitch_to_the_whole_frame():
         for h, w in ((131, 97), (40, 40), (23, 17)):
             x = torch.rand(2, 3, h, w)
             assert torch.equal(engines.tiled(fixed, x, 2, 40, 4), net(x)), (h, w)
-    assert len(calls) == 3                     # one call per run, all tiles at once
+    assert max(calls) <= 16                    # a batch of tiles at a time, never a whole run's
+    x = torch.rand(1, 3, 131, 97)
+    with torch.no_grad():
+        assert torch.equal(engines.tiled(fixed, x, 2, 40, 4, batch=3), net(x))
 
 
 def test_tiles_speedtest_reports_without_a_mac(monkeypatch):
@@ -110,6 +113,9 @@ def test_tiles_speedtest_reports_without_a_mac(monkeypatch):
         def _call_torch(self, x):
             return net(x)
 
+        def _pad_req(self, x):
+            return x, x.shape[-2], x.shape[-1]
+
     class Info:
         family = "spandrel"
 
@@ -121,9 +127,14 @@ def test_tiles_speedtest_reports_without_a_mac(monkeypatch):
 
         def get(self, *a):
             return Runner()
-    rows = speedtest.tiles(MM(), ["fake"], [Size(150, 110)], tile=64, frames=2, say=lambda m: None)
-    assert len(rows) == 1 and rows[0]["size"] == "150x110" and abs(rows[0]["diff"] - 1) < 0.01
-    assert rows[0]["verdict"] in ("Neural Engine tiles faster", "GPU faster")
+    lines = []
+    rows = speedtest.tiles(MM(), ["fake"], [Size(150, 110), Size(1200, 1000)], tile=64, frames=2, say=lines.append)
+    small, big = rows
+    assert small["size"] == "150x110" and small["frames"] == 16            # small frames timed as a pass batches them
+    assert abs(small["whole_diff"] - 1) < 0.01 and abs(small["tiles_diff"] - 1) < 0.01
+    assert "whole_ms" not in big and big["frames"] == 2                    # over a megapixel: tiles only
+    assert all(r["fastest"] in ("GPU", "Neural Engine, whole frames", "Neural Engine, 64px tiles") for r in rows)
+    assert any("Fastest:" in m for m in lines)
 
 
 def test_core_ml_preparing_is_watched(tmp_path, monkeypatch):
