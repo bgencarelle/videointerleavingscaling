@@ -193,3 +193,67 @@ class CoreMLRunner:
             outs = [self.model.predict(f) for f in feeds]
         y = np.concatenate([np.asarray(o["y"]) for o in outs], 0).astype(np.float32)
         return torch.from_numpy(y).to(dev)
+
+
+# ------------------------------------------- preparing, watched from outside
+# Core ML's first load of a network for the Neural Engine (Apple's compiler,
+# in the aned service) can take minutes, or never finish, for some networks
+# at some sizes (Real-ESRGAN's compact x4 at 256 and 512 on an M-series Mac
+# mini), and it can't be interrupted: not by Ctrl-C, not by a timer in the
+# same process. So the first conversion and load of each network and size
+# happen in a separate process, watched: it says how long it's been, and is
+# stopped at a time limit, which counts as "the Neural Engine couldn't run
+# it" (the callers then stay on PyTorch, and remember that). Once that
+# process has loaded and run the network, Core ML has it compiled, and
+# loading it here is quick.
+PREPARE_LIMIT = 600.0   # seconds
+_DONE = ".prepared"     # marker next to the package: the watched load finished
+
+
+def _prepare_child(module_file: str, shape, path: str, precision: str, units: str, keep_fp32) -> None:
+    module = torch.load(module_file, weights_only=False)
+    pkg = convert(module, tuple(shape), Path(path), precision, frozenset(keep_fp32))
+    run = CoreMLRunner(pkg, units, precision)
+    run(torch.zeros(tuple(shape)))   # the first prediction finishes the compiling
+    Path(str(pkg) + _DONE).write_text("ok")
+
+
+def build(module: torch.nn.Module, shape: tuple[int, ...], path: Path, precision: str, units: str,
+          keep_fp32: frozenset = frozenset(), limit: float | None = None, say=None) -> "CoreMLRunner":
+    """convert + CoreMLRunner, the first time in a watched process (see
+    above). say(text) gets a line every 15 s while it runs. Raises
+    TimeoutError past `limit` seconds (PREPARE_LIMIT), RuntimeError if the
+    process fails."""
+    import multiprocessing as mp
+    import time as _time
+    path = Path(path)
+    if not Path(str(path) + _DONE).exists():
+        limit = PREPARE_LIMIT if limit is None else limit
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, mf = tempfile.mkstemp(suffix=".pt", dir=path.parent)
+        os.close(fd)
+        try:
+            try:
+                torch.save(module.eval().float().cpu(), mf)
+            except Exception:  # noqa: BLE001  (a network that can't be handed to another process: here, unwatched, as before)
+                return CoreMLRunner(convert(module, shape, path, precision, keep_fp32), units, precision)
+            p = mp.get_context("spawn").Process(target=_prepare_child, daemon=True,
+                                                args=(mf, list(shape), str(path), precision, units, sorted(keep_fp32)))
+            t0 = _time.time()
+            p.start()
+            while True:
+                p.join(max(0.5, min(15.0, limit - (_time.time() - t0) + 0.1)))
+                if p.exitcode is not None:
+                    break
+                took = _time.time() - t0
+                if took > limit:
+                    p.kill()
+                    p.join(5)
+                    raise TimeoutError(f"Core ML took over {limit:.0f} s preparing {path.name} for the Neural Engine; stopped")
+                if say:
+                    say(f"    still preparing {path.name} for the Neural Engine ({took:.0f} s; stops at {limit:.0f} s)")
+            if p.exitcode != 0:
+                raise RuntimeError(f"preparing {path.name} for the Neural Engine failed (exit {p.exitcode})")
+        finally:
+            Path(mf).unlink(missing_ok=True)
+    return CoreMLRunner(convert(module, shape, path, precision, keep_fp32), units, precision)

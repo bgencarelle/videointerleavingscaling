@@ -79,7 +79,12 @@ tiles: for a few fast models (`--models` for others) at 1080×1440 and
 1616×2160 (`--sizes` for yours), the GPU on whole frames against the
 network converted once at 512×512 (`--tile`) and run tile by tile, with how
 far apart the pixels are overall and along the cuts; it writes
-`state/tiles-<mac>-<date>.json` and changes nothing a pass does. On the Mac GPU, ICBI, NEDI, xBR, Super-xBR, the 2xSaI
+`state/tiles-<mac>-<date>.json` and changes nothing a pass does. Preparing a
+model for the Neural Engine the first time can take minutes (Real-ESRGAN
+general: about 5); it says how long it's been every 15 s and gives up after
+`--limit` seconds (300), and Ctrl-C stops it at any point. Passes prepare
+models the same watched way, giving up after 10 minutes (that model and
+size then stay on the GPU, remembered). On the Mac GPU, ICBI, NEDI, xBR, Super-xBR, the 2xSaI
 family and DPID are fused automatically (2x to 25x faster); the first
 frames at each new size wait a little for compiling. `FACELOOP_COMPILE=0`
 in front of the command turns that off, `=1` fuses everything fusable.

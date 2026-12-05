@@ -435,7 +435,7 @@ class IRN(nn.Module):
 
     def _coreml_engine(self, d: str, h: int, w: int, precision: str, units: str,
                        keep_fp32: frozenset = frozenset()) -> Engine:
-        from .coreml import FORMAT_VERSION, CoreMLRunner, convert
+        from .coreml import FORMAT_VERSION, build
         s = self.scale
         tag = self._weights_tag()
         if d == "down":
@@ -445,8 +445,7 @@ class IRN(nn.Module):
             module, shape = _Up(copy.deepcopy(self.net), s, h, w, self.z), (1, 3, h, w)
         mix = ("-keep32-" + hashlib.sha256(",".join(sorted(keep_fp32)).encode()).hexdigest()[:6]) if keep_fp32 else ""
         name = f"{self.path.stem}-{tag}-{d}-{shape[3]}x{shape[2]}-{precision}{mix}-v{FORMAT_VERSION}.mlpackage"
-        pkg = convert(module, shape, self.path.parent / "coreml" / name, precision, keep_fp32)
-        run = CoreMLRunner(pkg, units, precision)
+        run = build(module, shape, self.path.parent / "coreml" / name, precision, units, keep_fp32)
         if d == "down":
             def fn(x):
                 if ph != h or pw != w:
