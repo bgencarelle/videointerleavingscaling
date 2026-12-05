@@ -194,6 +194,8 @@ def bench(recipe, source: Path, frames: int | None = None, cycles: int | None = 
                       rounding=recipe.rounding, resizer=KernelResizer(), models=models,
                       precision=recipe.precision, colour_hold=recipe.colour_hold,
                       hold_method=recipe.hold_method, check=check)
+    from .nesteps import for_device
+    ctx.ne = for_device(device, getattr(models, "weights_dir", None))
     plen = len(recipe.pattern)
     cycles = cycles or max(plen, min(recipe.iterations, 2 * plen))
 
@@ -343,7 +345,8 @@ def bench(recipe, source: Path, frames: int | None = None, cycles: int | None = 
         "saved_size": f"{fin[0].shape[1]}x{fin[0].shape[0]}" if len(fin) else str(src),
         "precision": recipe.precision,
         "notes": ([_later_note(later, recipe.iterations)] if later else [])
-                 + (models.take_notes(set(), recipe.model_ids()) if models is not None and hasattr(models, "take_notes") else []),
+                 + (models.take_notes(set(), recipe.model_ids()) if models is not None and hasattr(models, "take_notes") else [])
+                 + (ctx.ne.take_notes(set()) if ctx.ne is not None else []),
     }
 
 

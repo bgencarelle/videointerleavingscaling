@@ -486,8 +486,9 @@ class IRN(nn.Module):
         except Exception:  # noqa: BLE001
             ctv = "none"
         from .coreml import FORMAT_VERSION
+        from .engines import RULE
         return (f"{self.path.name}:{self._weights_tag()}|{d}|{w}x{h}|{self.precision}|{self.dtype}|"
-                f"{self._device().type}|torch {torch.__version__}|coremltools {ctv}|v{FORMAT_VERSION}")
+                f"{self._device().type}|torch {torch.__version__}|coremltools {ctv}|v{FORMAT_VERSION}|rule {RULE}")
 
     def _load_choices(self) -> dict:
         try:
@@ -555,6 +556,7 @@ class IRN(nn.Module):
         return None  # not usable any more: test again
 
     def _choose_from(self, d, x, best, cands) -> Engine:
+        from .engines import RULE
         h, w = x.shape[-2:]
         dev = x.device
         _free(dev)  # hand PyTorch's cached GPU memory back before testing
@@ -587,7 +589,7 @@ class IRN(nn.Module):
                     continue
                 tried.append(f"{label}: {eng.ms:.1f} ms, off by {diff * 255:.2f}/255 on average"
                              + (f", set up in {setup:.0f} s" if setup >= 2 else ""))
-                if eng.ms < best.ms * 0.95:
+                if eng.ms <= best.ms * RULE:   # as fast or faster: frees the GPU (engines.RULE)
                     best = eng
             except Exception as e:  # noqa: BLE001
                 tried.append(f"{label}: couldn't run ({type(e).__name__}: {str(e).splitlines()[0][:120] if str(e) else ''})")

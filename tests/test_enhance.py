@@ -116,3 +116,34 @@ def test_old_modes_become_ffmpeg_filters():
     assert t({"mode": "unsharp", "lx": 7}) == {"op": "enhance", "mode": "unsharp", "lx": 7}             # new steps as they are
     for st in ({"mode": "edge", "radius": 10}, {"mode": "edge", "radius": 10, "axis": "both"}, {"mode": "soften", "amount": 0}):
         _recipe(t(st)).validate()
+
+
+def test_a_graph_that_ends_without_a_frame_says_what_it_was(monkeypatch):
+    """PyAV's EOFError (seen once on a Mac in a quick try): the error says
+    which filter, with which options, on what size of frame."""
+    import av
+    import numpy as np
+    import pytest
+
+    import faceloop.ffilter as ff
+
+    def broken(a, chain, second):
+        raise av.error.EOFError(541478725, "End of file")
+    monkeypatch.setattr(ff, "_run_once", broken)
+    a = np.zeros((24, 16, 3), np.uint8)
+    with pytest.raises(RuntimeError, match=r"cas\(strength=0.5\) ended without a frame for a 16x24 frame"):
+        ff.run(a, [("cas", {"strength": 0.5})])
+
+
+def test_filters_in_ffmpegs_order():
+    """Frame in, output asked for; the end of input only when the graph asks
+    for it: every filter this uses gives its frame back."""
+    import numpy as np
+
+    from faceloop.ffilter import run
+    a = np.random.default_rng(1).integers(0, 255, (40, 30, 3), dtype=np.uint8)
+    for chain in ([("unsharp", {"lx": 5, "ly": 5, "la": 1.0})], [("gblur", {"sigma": 0.5})], [("cas", {"strength": 0.5})],
+                  [("curves", {"red": "0/0 0.5/0.6 1/1"})], [("colorchannelmixer", {"rr": 0.9})], [("grayworld", {})]):
+        assert run(a, chain).shape == a.shape, chain
+    pal = np.random.default_rng(2).integers(0, 255, (16, 16, 3), dtype=np.uint8)
+    assert run(a, [("paletteuse", {})], second=pal).shape == a.shape

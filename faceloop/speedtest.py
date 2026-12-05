@@ -417,6 +417,29 @@ def neural_cases(only: set | None = None) -> list[dict]:
     return keep
 
 
+def _median_ms(fn, frames: int, runs: int = 7):
+    """ms a frame, the median of several runs (one run of a step that takes
+    a tenth of a millisecond is mostly noise), and the last output."""
+    ts, out = [], None
+    for _ in range(runs):
+        t0 = time.perf_counter()
+        out = fn()
+        ts.append(time.perf_counter() - t0)
+    return round(statistics.median(ts) / frames * 1000, 3), out
+
+
+def _verdict(now_ms: float, ne_ms: float, now: str, share: float = 0.0, worst: float = 0.0) -> str:
+    """By the rule passes use (nesteps.py): the Neural Engine as fast or
+    faster (equal: within engines.RULE) and its values close enough moves."""
+    from .models.engines import RULE
+    from .nesteps import MAX_LEVELS, MAX_SHARE
+    if worst > MAX_LEVELS or share > MAX_SHARE:
+        return f"values too far off: would stay on the {now}"
+    if ne_ms <= now_ms * RULE:
+        return "Neural Engine as fast or faster: would move"
+    return f"{now} faster: would stay"
+
+
 class _StepNet(torch.nn.Module):
     """One step as a network, for tracing at one size."""
 
@@ -473,8 +496,11 @@ def neural(only: set | None = None, frames: int = 16, limit: float = 120.0, say=
             try:
                 xd = x.to(run_dev)
                 ref = apply_step(xd, st, ctx); _sync(run_dev)
-                t0 = time.perf_counter(); ref = apply_step(xd, st, ctx); _sync(run_dev)
-                row["now_ms"] = round((time.perf_counter() - t0) / frames * 1000, 2)
+
+                def go():
+                    out = apply_step(xd, st, ctx); _sync(run_dev)
+                    return out
+                row["now_ms"], ref = _median_ms(go, frames)
                 row["now"] = now
                 ref = ref.float().cpu()
             except Exception as e:  # noqa: BLE001
@@ -495,7 +521,7 @@ def neural(only: set | None = None, frames: int = 16, limit: float = 120.0, say=
                 ml = build(traced, (1, 3, size.height, size.width), pkg, "fp16", "ne", limit=limit, say=say)
                 row["convert_s"] = round(time.time() - t0, 1)
                 ml(x[:1])
-                t0 = time.perf_counter(); y = ml(x); row["ne_ms"] = round((time.perf_counter() - t0) / frames * 1000, 2)
+                row["ne_ms"], y = _median_ms(lambda: ml(x), frames)
                 y = (y.float().clamp(0, 1) * 255).round()
                 r8 = (ref.clamp(0, 1) * 255).round()
                 if y.shape != r8.shape:
@@ -503,8 +529,7 @@ def neural(only: set | None = None, frames: int = 16, limit: float = 120.0, say=
                 d = (y - r8).abs()
                 row["values_off"] = round(float((d > 0).float().mean()) * 100, 2)   # percent of 8-bit values
                 row["max_off"] = int(d.max())
-                faster = row["ne_ms"] < row["now_ms"] * 0.95
-                row["result"] = ("Neural Engine faster" if faster else f"{now} faster")
+                row["result"] = _verdict(row["now_ms"], row["ne_ms"], now, row["values_off"] / 100, row["max_off"])
                 say(f"{head}: {now} {row['now_ms']} ms a frame, Neural Engine {row['ne_ms']} ms "
                     f"(converted in {row['convert_s']} s); {row['values_off']}% of values differ, "
                     f"by up to {row['max_off']} levels: {row['result']}")

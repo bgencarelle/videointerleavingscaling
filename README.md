@@ -409,7 +409,14 @@ A recipe is a JSON file with three parts:
 - `rounding`: `"srgb"` (default) or `"linear"` (harsh shadow banding).
 - `precision`: `"fp16"` (default): AI models at their native precision,
   half where the model holds up in it (else bf16 or full by itself), on the
-  GPU or the Neural Engine, whichever is faster. `"fp32"` (full precision,
+  Neural Engine wherever it's as fast as the GPU or faster (equal: within
+  5%, the timing's noise), so the GPU is free for the rest and for other apps. The tools
+  that aren't AI (resizes, edge upscalers, colour resolution, interlace,
+  squash) move there by the same rule, each step at each frame size timed
+  the first time and remembered in `weights/coreml/engines.json`: its own
+  PyTorch captured as a network, so nothing is rewritten, but in half
+  precision some of its 8-bit values come out a level apart (up to about
+  10%), as the AI's do; a step further off than 2 levels stays. `"fp32"` (full precision,
   never the Neural Engine) is still read from recipe files and the command
   line, but the GUI always runs `"fp16"`.
   `bench ... --precision fp16` lets you compare without editing anything.
