@@ -314,14 +314,21 @@ def tiles(models, mids=None, sizes=None, tile: int = 512, overlap: int = 16, fra
             say(f"{mid}: couldn't convert at {tile}x{tile} ({type(e).__name__}: {str(e)[:100]})")
             continue
         convert_s = time.time() - t0
+        say(f"{mid}: converted for the Neural Engine at {t_}x{t_} in {convert_s:.0f} s")
         for size in sizes or TILE_SIZES:
             x = test_frames(frames, size).to(dev)
             r.micro = frames                       # time exactly these frames, no padding to a full chunk
+            t2 = time.time()
+            say(f"  {size.width}x{size.height}: GPU, whole frames (a first frame to warm up, then {frames}) …")
             r._call_torch(x[:1]); sync()           # warm up at this size
             t1 = time.perf_counter(); ref = r._call_torch(x); sync()
             gpu_ms = (time.perf_counter() - t1) / frames * 1000
             run = lambda t: ne_fn(t).to(dev, torch.float32)   # noqa: E731
+            say(f"  {size.width}x{size.height}: GPU done in {time.time() - t2:.0f} s; Neural Engine tiles "
+                "(the first run compiles the network for it, which can take minutes and prints nothing) …")
+            t2 = time.time()
             eng.tiled(run, x[:1], r.scale, t_, overlap); sync()
+            say(f"  {size.width}x{size.height}: Neural Engine ready after {time.time() - t2:.0f} s; timing …")
             t1 = time.perf_counter(); y = eng.tiled(run, x, r.scale, t_, overlap); sync()
             ne_ms = (time.perf_counter() - t1) / frames * 1000
             d = (y - ref).abs().mean(1)                                # (N, H, W)
