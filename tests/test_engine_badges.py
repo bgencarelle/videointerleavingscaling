@@ -101,7 +101,7 @@ def test_tiles_speedtest_reports_without_a_mac(monkeypatch):
     net = lambda t: torch.nn.functional.interpolate(t, scale_factor=2, mode="nearest")   # noqa: E731
 
     class Picker:
-        def _coreml(self, h, w):
+        def _coreml(self, h, w, **kw):
             return lambda t: net(t) + 1 / 255   # a level off everywhere, like half precision
 
     class Runner:
@@ -124,3 +124,22 @@ def test_tiles_speedtest_reports_without_a_mac(monkeypatch):
     rows = speedtest.tiles(MM(), ["fake"], [Size(150, 110)], tile=64, frames=2, say=lambda m: None)
     assert len(rows) == 1 and rows[0]["size"] == "150x110" and abs(rows[0]["diff"] - 1) < 0.01
     assert rows[0]["verdict"] in ("Neural Engine tiles faster", "GPU faster")
+
+
+def test_core_ml_preparing_is_watched(tmp_path, monkeypatch):
+    """Core ML's first load of a network can take minutes or never finish,
+    and can't be interrupted in the same process; build() does it in another
+    process, says how long it's been, and stops it at a time limit."""
+    import faceloop.models.coreml as cm
+    monkeypatch.setattr(cm, "_prepare_child", _slow_child)
+    lines = []
+    import pytest
+    with pytest.raises(TimeoutError, match="over 2 s"):
+        cm.build(torch.nn.Conv2d(3, 3, 1), (1, 3, 8, 8), tmp_path / "net.mlpackage", "fp16", "ne",
+                 limit=2, say=lines.append)
+    assert not (tmp_path / "net.mlpackage.prepared").exists()
+
+
+def _slow_child(*a):
+    import time
+    time.sleep(60)

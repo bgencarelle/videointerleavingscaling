@@ -277,7 +277,8 @@ TILE_MODELS = ["w2x-photo", "realesr-general-x4v3", "span-pix-x4"]   # fast ones
 TILE_SIZES = [Size(1080, 1440), Size(1616, 2160)]
 
 
-def tiles(models, mids=None, sizes=None, tile: int = 512, overlap: int = 16, frames: int = 2, say=None) -> list[dict]:
+def tiles(models, mids=None, sizes=None, tile: int = 512, overlap: int = 16, frames: int = 2, say=None,
+          limit: float = 300.0) -> list[dict]:
     """Would big frames gain from the Neural Engine, cut into tiles? Frames
     over a megapixel stay on the GPU now (engines.MAX_PIXELS). For each model
     and frame size: the GPU on whole frames, as a pass runs them, against the
@@ -309,9 +310,11 @@ def tiles(models, mids=None, sizes=None, tile: int = 512, overlap: int = 16, fra
         t0 = time.time()
         try:
             t_ = tile - tile % max(1, r.multiple_of)
-            ne_fn = r.picker._coreml(t_, t_)
+            say(f"{mid}: preparing it for the Neural Engine at {t_}x{t_} (the first time can take minutes) …")
+            ne_fn = r.picker._coreml(t_, t_, say=say, limit=limit)
         except Exception as e:  # noqa: BLE001
-            say(f"{mid}: couldn't convert at {tile}x{tile} ({type(e).__name__}: {str(e)[:100]})")
+            say(f"{mid}: no Neural Engine at {tile}x{tile}: {str(e)[:160] or type(e).__name__}")
+            out.append({"model": mid, "tile": tile, "verdict": f"couldn't prepare: {str(e)[:160]}"})
             continue
         convert_s = time.time() - t0
         say(f"{mid}: converted for the Neural Engine at {t_}x{t_} in {convert_s:.0f} s")
@@ -324,22 +327,28 @@ def tiles(models, mids=None, sizes=None, tile: int = 512, overlap: int = 16, fra
             t1 = time.perf_counter(); ref = r._call_torch(x); sync()
             gpu_ms = (time.perf_counter() - t1) / frames * 1000
             run = lambda t: ne_fn(t).to(dev, torch.float32)   # noqa: E731
-            say(f"  {size.width}x{size.height}: GPU done in {time.time() - t2:.0f} s; Neural Engine tiles "
-                "(the first run compiles the network for it, which can take minutes and prints nothing) …")
+            ref = ref.cpu()                        # big outputs: keep the GPU's memory for the next run
+            say(f"  {size.width}x{size.height}: GPU done in {time.time() - t2:.0f} s; Neural Engine tiles …")
             t2 = time.time()
             eng.tiled(run, x[:1], r.scale, t_, overlap); sync()
             say(f"  {size.width}x{size.height}: Neural Engine ready after {time.time() - t2:.0f} s; timing …")
             t1 = time.perf_counter(); y = eng.tiled(run, x, r.scale, t_, overlap); sync()
             ne_ms = (time.perf_counter() - t1) / frames * 1000
-            d = (y - ref).abs().mean(1)                                # (N, H, W)
+            y = y.cpu()
+            if dev.type == "mps":
+                torch.mps.empty_cache()
             s, core = r.scale, t_ - 2 * overlap
-            seam = torch.zeros(d.shape[-2:], dtype=torch.bool, device=d.device)
+            seam = torch.zeros(ref.shape[-2:], dtype=torch.bool)
             for k in range(core, size.height, core):
                 seam[max(0, k * s - 2):k * s + 2, :] = True
             for k in range(core, size.width, core):
                 seam[:, max(0, k * s - 2):k * s + 2] = True
-            diff = float(d.mean()) * 255
-            seam_diff = float(d[:, seam].mean()) * 255 if seam.any() else 0.0
+            tot = cut = 0.0
+            for i in range(frames):   # a frame at a time: at 1616x2160 x4 one frame's output is 0.7 GB
+                d = (y[i] - ref[i]).abs().mean(0)
+                tot += float(d.mean())
+                cut += float(d[seam].mean()) if seam.any() else 0.0
+            diff, seam_diff = tot / frames * 255, cut / frames * 255
             good = diff <= eng.ACCURACY * 255
             verdict = ("Neural Engine tiles faster" if good and ne_ms < gpu_ms * 0.95
                        else "GPU faster" if good else "tiles too far off")

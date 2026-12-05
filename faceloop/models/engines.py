@@ -98,11 +98,10 @@ class EnginePicker:
             pass
 
     # ------------------------------------------------------------ engines
-    def _coreml(self, hp, wp):
-        from .coreml import FORMAT_VERSION, CoreMLRunner, convert
+    def _coreml(self, hp, wp, say=None, limit=None):
+        from .coreml import FORMAT_VERSION, build
         name = f"{self.mid}-{self._tag()}-{wp}x{hp}-fp16-v{FORMAT_VERSION}.mlpackage"
-        pkg = convert(copy.deepcopy(self.cpu_copy), (1, 3, hp, wp), self.folder / name, "fp16")
-        ml = CoreMLRunner(pkg, "ne", "fp16")
+        ml = build(copy.deepcopy(self.cpu_copy), (1, 3, hp, wp), self.folder / name, "fp16", "ne", say=say, limit=limit)
         r = self.runner
 
         def run(x):
@@ -221,15 +220,14 @@ class VSRPicker:
 
     def _coreml(self, h, w) -> dict:
         from .basicvsr import ReconstructNet
-        from .coreml import FORMAT_VERSION, CoreMLRunner, convert
+        from .coreml import FORMAT_VERSION, build
         c = self.cpu_copy
         parts = {"b": (c.backward_resblocks, c.mid + 3), "f": (c.forward_resblocks, c.mid + 3),
                  "r": (ReconstructNet(c), 3 + 2 * c.mid)}
         out = {}
         for k, (mod, cin) in parts.items():
             name = f"{self.mid}-{self._tag()}-{k}-{w}x{h}-fp16-v{FORMAT_VERSION}.mlpackage"
-            pkg = convert(copy.deepcopy(mod), (1, cin, h, w), self.folder / name, "fp16")
-            out[k] = CoreMLRunner(pkg, "ne", "fp16")
+            out[k] = build(copy.deepcopy(mod), (1, cin, h, w), self.folder / name, "fp16", "ne")
         return out
 
     def pick(self, frames: list):

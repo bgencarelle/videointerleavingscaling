@@ -539,12 +539,14 @@ def cmd_speedtest(args):
     if pick_device(None).type == "mps":
         cap_gpu_memory(4.0)
     if args.tiles:
+        import signal
+        signal.signal(signal.SIGINT, signal.SIG_DFL)   # Ctrl-C stops it even inside Core ML or the GPU
         sizes = None
         if args.sizes:
             from .sizes import Size
             sizes = [Size(*map(int, z.lower().split("x"))) for z in args.sizes.split(",")]
         rows = speedtest.tiles(ModelManager(), args.models.split(",") if args.models else None, sizes,
-                               tile=args.tile, frames=min(args.frames, 4))
+                               tile=args.tile, frames=min(args.frames, 4), limit=args.limit)
         out = Path(args.out) if args.out else speedtest.default_path().with_name(
             speedtest.default_path().name.replace("speedtest-", "tiles-"))
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -624,6 +626,7 @@ def main(argv=None):
                    help="only: would frames over a megapixel gain from the Neural Engine in tiles? (GPU whole frames against it)")
     t.add_argument("--sizes", default=None, help="with --tiles: comma list of frame sizes, e.g. 1080x1440,1616x2160")
     t.add_argument("--tile", type=int, default=512, help="with --tiles: tile size in pixels (default 512)")
+    t.add_argument("--limit", type=float, default=300, help="with --tiles: seconds Core ML may take preparing a model (default 300)")
     args = p.parse_args(argv)
     return {"models": cmd_models, "selftest": cmd_selftest, "bench": cmd_bench, "run": cmd_run, "gui": cmd_gui,
             "update": cmd_update, "speedtest": cmd_speedtest, "stop": cmd_stop, "status": cmd_status}[args.cmd](args)
