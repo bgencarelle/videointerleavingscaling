@@ -51,7 +51,7 @@ def test_plan_sizes_carries_the_badge(tmp_path, monkeypatch):
     from faceloop.engine import placement
     p = plan_sizes(r, Size(128, 96), mm, lambda st, w, h: placement(mm, mps, r.precision, st, w, h))
     rows = p["cycles"]["A"]
-    assert rows[0]["engine"]["where"] == "ne" and rows[1]["engine"]["label"] == "GPU"
+    assert rows[0]["engine"]["where"] == "ne" and rows[1]["engine"]["label"].startswith("GPU")
 
 
 def test_every_step_says_cpu_or_gpu(tmp_path, monkeypatch):
@@ -59,8 +59,8 @@ def test_every_step_says_cpu_or_gpu(tmp_path, monkeypatch):
     mm, mps = _setup(tmp_path, monkeypatch)
     at = lambda st: placement(mm, mps, "fp16", st, 64, 48)   # noqa: E731
     assert at({"op": "model", "model": "w2x-photo"})["where"] == "ne"
-    assert at({"op": "resize", "method": "lanczos", "width": 32})["label"] == "GPU"
-    assert at({"op": "edi", "method": "dcci", "scale": 2})["label"] == "GPU"
+    assert at({"op": "resize", "method": "lanczos", "width": 32})["label"].startswith("GPU")   # not timed yet
+    assert at({"op": "edi", "method": "dcci", "scale": 2})["where"] == "first"
     for st in ({"op": "edi", "method": "hqx", "scale": 2}, {"op": "edi", "method": "nnedi3", "scale": 2},
                {"op": "compress", "format": "cinepak"}, {"op": "enhance", "mode": "cas"}):
         assert at(st)["label"] == "CPU", st
@@ -154,3 +154,16 @@ def test_core_ml_preparing_is_watched(tmp_path, monkeypatch):
 def _slow_child(*a):
     import time
     time.sleep(60)
+
+
+def test_classic_step_badge_after_it_moved(tmp_path, monkeypatch):
+    from faceloop.engine import placement
+    mm, mps = _setup(tmp_path, monkeypatch)
+    st = {"op": "resize", "method": "bicubic", "width": 24}
+    p = tmp_path / "coreml" / "engines.json"
+    data = json.loads(p.read_text())
+    data['step:' + json.dumps(st, sort_keys=True) + '|48x64|src 48x64|loop 48x64|turn 0|encoded|srgb'
+         + engines._versions(mps)] = "coreml-ne"
+    p.write_text(json.dumps(data))
+    assert placement(mm, mps, "fp16", st, 48, 64)["label"] == "Neural Engine"
+    assert placement(mm, mps, "fp16", {**st, "method": "lanczos"}, 48, 64)["where"] == "first"

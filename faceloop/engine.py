@@ -116,6 +116,7 @@ class StepContext:
     batch_names: list | None = None   # the batch's file names, set only while a cycle runs on it
     turn: int = 0             # degrees the frames are turned by rotate steps in the running part
     undo: list = field(default_factory=list)   # rotate / mirror steps run in this part, to undo at its end
+    ne: object | None = None  # nesteps.StepEngines: steps moved to the Neural Engine where as fast or faster
 
 
 def _swap(s: Size | None) -> Size | None:
@@ -270,18 +271,31 @@ def _free_gpu(device):
 
 
 def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
-    cur = Size(x.shape[-1], x.shape[-2])
     op = step["op"]
     if op in ORIENT_OPS:   # lossless; sizes after a quarter turn are for the turned frame
         if op == "rotate":
             ctx.turn = (ctx.turn + int(step["angle"])) % 360
         ctx.undo.append(step)
         return _orient(x, step)
-    # turned a quarter: "source", "loop" and widths are the turned frame's
-    src, loop = (ctx.src, ctx.loop) if ctx.turn % 180 == 0 else (_swap(ctx.src), _swap(ctx.loop))
     # the old-style colour hold (see hold_colour and _held_step): every step in a cycle
     from .recipe import unheld
     x_in = x if ctx.hold_method == "classic" and ctx.cycle >= 1 and not unheld(step) else None
+    # on the Neural Engine where a pass timed it as fast or faster (nesteps.py), else as written
+    ne = ctx.ne.pick(x, step, ctx) if ctx.ne is not None else None
+    x = ne(x) if ne is not None else run_op(x, step, ctx)
+    if x_in is not None:
+        # steps that work on the stored values drift there; resizes in the light they blend in
+        stored = op in ("edi", "xbr", "compress", "chroma", "enhance") or (op == "video" and step["mode"] == "fields")
+        return _held_step(x, x_in, ctx, stored)
+    return quantize(x, ctx.rounding, ctx.transfer)
+
+
+def run_op(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
+    """What a step does to the frames, before its rounding (and hold)."""
+    cur = Size(x.shape[-1], x.shape[-2])
+    op = step["op"]
+    # turned a quarter: "source", "loop" and widths are the turned frame's
+    src, loop = (ctx.src, ctx.loop) if ctx.turn % 180 == 0 else (_swap(ctx.src), _swap(ctx.loop))
     if op == "resize":
         if step["method"] == "dpid":
             kw = {"lam": step.get("lambda", 1.0)}
@@ -378,11 +392,7 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
                        x, cur.width * cur.height, "chroma")
     else:
         raise RecipeError(f"unknown op {op!r}")
-    if x_in is not None:
-        # steps that work on the stored values drift there; resizes in the light they blend in
-        stored = op in ("edi", "xbr", "compress", "chroma", "enhance") or (op == "video" and step["mode"] == "fields")
-        return _held_step(x, x_in, ctx, stored)
-    return quantize(x, ctx.rounding, ctx.transfer)
+    return x
 
 
 _BAYER = None
@@ -1435,6 +1445,8 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
     ctx = StepContext(src=src, transfer=transfer, light=recipe.light, rounding=recipe.rounding,
                       resizer=KernelResizer(), models=models, precision=recipe.precision,
                       colour_hold=recipe.colour_hold, hold_method=recipe.hold_method)
+    from .nesteps import for_device
+    ctx.ne = for_device(device, getattr(models, "weights_dir", None))
 
     def _stop_check():  # Stop takes effect between steps, not only between cycles
         if controls.stop_requested:
@@ -1693,6 +1705,9 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
                 if ci == 1 and bi == 0 and models is not None and hasattr(models, "take_notes"):
                     for note in models.take_notes(noted, recipe.model_ids()):  # engines chosen in cycle 1
                         _log(note)
+                if ctx.ne is not None:
+                    for note in ctx.ne.take_notes(noted):
+                        _log(note)
                 del x
             # the stage before this one has had a whole stage to finish saving
             if lagging is not None:
@@ -1847,6 +1862,23 @@ def placement(models, device: torch.device, precision: str, step: dict, w: int, 
     here = "GPU" if device.type in ("mps", "cuda") else "CPU"
     gpu = {"where": "gpu" if here == "GPU" else "cpu", "label": here,
            "why": "PyTorch on the GPU" if here == "GPU" else "PyTorch on the CPU (no GPU here)"}
+    from .nesteps import movable
+    from .models import engines as eng
+    if movable(step) and here == "GPU" and eng.can_pick(device) and getattr(models, "weights_dir", None):
+        if w * h > eng.MAX_PIXELS:
+            return {**gpu, "why": f"PyTorch on the GPU: frames over a megapixel ({w}×{h}) stay off the Neural Engine"}
+        got = eng._remembered(Path(models.weights_dir) / "coreml" / "engines.json",
+                              f"step:{json.dumps(step, sort_keys=True)}|{w}x{h}|", eng._versions(device))
+        if got == "coreml-ne":
+            return {"where": "ne", "label": "Neural Engine",
+                    "why": f"an earlier pass timed it at {w}×{h}: as fast or faster on the Neural Engine, so it moved "
+                           "there to free the GPU (its values can come out a level apart)"}
+        if got == "torch":
+            return {**gpu, "why": f"an earlier pass timed it at {w}×{h}: faster on the GPU, or the Neural "
+                                  "Engine couldn't run it"}
+        return {"where": "first", "label": "GPU, timed on first run",
+                "why": f"not run at {w}×{h} yet: the first pass times it on the GPU and the Neural Engine, and moves it "
+                       "if the Neural Engine is as fast or faster"}
     cpu = lambda why: {"where": "cpu", "label": "CPU", "why": why}   # noqa: E731
     if op == "edi" and step.get("method") in ("eedi2", "nnedi3"):
         return cpu(f"the {step['method'].upper()} filter itself (compiled C), on the CPU, on 8-bit codes")

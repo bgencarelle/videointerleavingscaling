@@ -105,3 +105,12 @@ def test_neural_lists_every_tool_and_captures_them_as_networks():
                 assert torch.equal(ep.module()(x[1:2].clone()), apply_step(x[1:2].clone(), st, ctx))
     finally:
         fuse.set_enabled(was)
+
+
+def test_neural_verdict_is_the_pass_rule():
+    from faceloop.speedtest import _verdict
+    assert _verdict(0.1, 0.104, "GPU").startswith("Neural Engine as fast")   # within 5%: equal
+    assert _verdict(4.0, 1.0, "GPU").startswith("Neural Engine as fast")
+    assert _verdict(0.09, 0.1, "GPU") == "GPU faster: would stay"
+    assert _verdict(1.0, 4.0, "CPU") == "CPU faster: would stay"
+    assert _verdict(1.0, 0.5, "GPU", share=0.4, worst=25).startswith("values too far off")

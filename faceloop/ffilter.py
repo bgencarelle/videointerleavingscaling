@@ -19,7 +19,23 @@ def _opts(o: dict) -> str:
 def run(a: np.ndarray, chain: list[tuple[str, dict]], second: np.ndarray | None = None) -> np.ndarray:
     """(H, W, 3) uint8 RGB through the filters in `chain` ((name, options)
     pairs, in order) and back as (H, W, 3) uint8 RGB. `second` is a picture
-    for the last filter's second input (paletteuse's palette)."""
+    for the last filter's second input (paletteuse's palette).
+
+    In ffmpeg's own order (libavfilter's buffersrc / buffersink): the frame
+    goes in, the output is asked for; only if the graph answers that it needs
+    more (EAGAIN) is it told the input has ended, and asked again. If it ends
+    without a frame (EOF), the error says which filter, with which options, on
+    what size of frame."""
+    import av
+    try:
+        return _run_once(a, chain, second)
+    except av.error.EOFError as e:
+        names = ", ".join(f"{n}({_opts(o)})" for n, o in chain)
+        raise RuntimeError(f"ffmpeg's {names} ended without a frame for a {a.shape[1]}x{a.shape[0]} frame "
+                           f"({e})") from e
+
+
+def _run_once(a, chain, second):
     import av
     g = av.filter.Graph()
     h, w = a.shape[:2]
@@ -45,8 +61,11 @@ def run(a: np.ndarray, chain: list[tuple[str, dict]], second: np.ndarray | None 
         p.pts = 0
         src2.push(p)
         src2.push(None)
-    src.push(None)
-    return g.pull().to_ndarray()
+    try:
+        return sink.pull().to_ndarray()    # most filters hand it back at once
+    except av.error.BlockingIOError:
+        src.push(None)                      # the rest once told there's no more
+        return sink.pull().to_ndarray()
 
 
 def available(name: str) -> bool:

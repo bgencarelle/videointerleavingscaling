@@ -25,6 +25,8 @@ from pathlib import Path
 import torch
 
 ACCURACY = 6 / 255        # mean difference from PyTorch an engine may have
+RULE = 1.05               # the Neural Engine is used when it's as fast as PyTorch or faster: equal counts
+                          # (within 5%, the timing's noise), as it frees the GPU for the rest (nesteps.py too)
 MAX_PIXELS = 1024 * 1024  # bigger frames stay on PyTorch (fixed-size Neural Engine models get unwieldy)
 SETUP = {"seconds": 0.0}
 RETEST = False            # speedtest --engines: time again whatever engines.json says
@@ -77,7 +79,7 @@ class EnginePicker:
             ctv = "none"
         from .coreml import FORMAT_VERSION
         return (f"{self.mid}:{self._tag()}|{w}x{h}|fp16|{self.runner.dtype}|{self.runner.device.type}|"
-                f"torch {torch.__version__}|coremltools {ctv}|v{FORMAT_VERSION}")
+                f"torch {torch.__version__}|coremltools {ctv}|v{FORMAT_VERSION}|rule {RULE}")
 
     def _load(self) -> dict:
         try:
@@ -161,7 +163,7 @@ class EnginePicker:
             self._save(key, "torch")
             return None
         good = bool(torch.isfinite(out).all()) and diff <= ACCURACY
-        if good and ms < torch_ms * 0.95:
+        if good and ms <= torch_ms * RULE:
             r.notes.append(f"{what} runs on the Neural Engine: {ms:.1f} ms per frame (PyTorch {torch_ms:.1f} ms; "
                            f"off by {diff * 255:.2f}/255 on average; converted in {setup:.0f} s)")
             self._save(key, "coreml-ne")
@@ -216,7 +218,7 @@ class VSRPicker:
         from .coreml import FORMAT_VERSION
         dev = next(self.net.parameters()).device.type
         return (f"{self.mid}:{self._tag()}|{w}x{h}|fp16|vsr|{dev}|torch {torch.__version__}|"
-                f"coremltools {ctv}|v{FORMAT_VERSION}")
+                f"coremltools {ctv}|v{FORMAT_VERSION}|rule {RULE}")
 
     def _coreml(self, h, w) -> dict:
         from .basicvsr import ReconstructNet
@@ -298,7 +300,7 @@ class VSRPicker:
             self._save(key, "torch")
             return None
         good = bool(torch.isfinite(out).all()) and diff <= ACCURACY
-        if good and ms < torch_ms * 0.95:
+        if good and ms <= torch_ms * RULE:
             notes.append(f"{what}: residual chains and reconstruction run on the Neural Engine, flow on the GPU: "
                          f"{ms:.1f} ms per frame (PyTorch {torch_ms:.1f} ms; off by {diff * 255:.2f}/255; "
                          f"converted in {setup:.0f} s)")
@@ -340,7 +342,7 @@ def _versions(device: torch.device) -> str:
     except Exception:  # noqa: BLE001
         ctv = "none"
     from .coreml import FORMAT_VERSION
-    return f"|{device.type}|torch {torch.__version__}|coremltools {ctv}|v{FORMAT_VERSION}"
+    return f"|{device.type}|torch {torch.__version__}|coremltools {ctv}|v{FORMAT_VERSION}|rule {RULE}"
 
 
 def _weights_tag(p: Path) -> str | None:
@@ -403,12 +405,12 @@ def planned(models, device: torch.device, precision: str, step: dict, w: int, h:
                               f"{tag_id}:{tag}|{w}x{h}|fp16|", tail)
     if got == "coreml-ne":
         return {"where": "ne", "label": "Neural Engine",
-                "why": f"an earlier run timed it at {w}×{h}: the Neural Engine was faster"}
+                "why": f"an earlier run timed it at {w}×{h}: the Neural Engine was as fast or faster, so it frees the GPU"}
     if got == "torch":
         return {"where": where, "label": gpu,
                 "why": f"an earlier run timed it at {w}×{h}: the GPU was faster (or the Neural Engine couldn't run it)"}
     return {"where": "first", "label": "timed on first run",
-            "why": f"not run at {w}×{h} yet: the first run times the GPU and the Neural Engine and keeps the faster; the log says which"}
+            "why": f"not run at {w}×{h} yet: the first run times the GPU and the Neural Engine and uses the Neural Engine if it's as fast or faster; the log says which"}
 
 
 def tiled(fn, x: torch.Tensor, scale: int, tile: int, overlap: int = 16, batch: int = 16) -> torch.Tensor:
