@@ -319,3 +319,95 @@ def attach_vsr(net, mid: str, weights: Path, folder: Path) -> None:
             net.picker = VSRPicker(net, mid, weights, folder)
         except Exception:  # noqa: BLE001
             net.picker = None
+
+
+def _remembered(path: Path, head: str, tail: str):
+    """The engine engines.json remembers for a key starting with `head` and
+    ending with `tail` (what's between, the half-precision type, is only known
+    once the model loads), or None."""
+    try:
+        data = json.loads(path.read_text())
+    except Exception:  # noqa: BLE001
+        return None
+    for k, v in data.items():
+        if k.startswith(head) and k.endswith(tail):
+            return v
+    return None
+
+
+def _versions(device: torch.device) -> str:
+    try:
+        import coremltools
+        ctv = coremltools.__version__
+    except Exception:  # noqa: BLE001
+        ctv = "none"
+    from .coreml import FORMAT_VERSION
+    return f"|{device.type}|torch {torch.__version__}|coremltools {ctv}|v{FORMAT_VERSION}"
+
+
+def _weights_tag(p: Path) -> str | None:
+    try:
+        st = p.stat()
+    except OSError:
+        return None
+    return hashlib.sha256(f"{p.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:8]
+
+
+def planned(models, device: torch.device, precision: str, step: dict, w: int, h: int) -> dict | None:
+    """Where an AI step will run, for the GUI, without loading anything:
+    {"where": "ne" | "gpu" | "cpu" | "full" | "first", "label", "why"}. None for a step
+    that isn't AI. Read from the choices earlier runs remembered (engines.json,
+    which these pickers write) for this model, frame size, and versions."""
+    from ..recipe import BLENDS, VSR_DEFAULT, irn_id
+    op = step.get("op")
+    if op not in ("model", "irn", "vsr"):
+        return None
+    gpu = {"mps": "GPU", "cuda": "GPU"}.get(device.type, "CPU")
+    where = "gpu" if gpu == "GPU" else "cpu"
+    if device.type == "cpu":
+        return {"where": "cpu", "label": "CPU", "why": "no GPU here"}
+    if precision != "fp16":
+        return {"where": "full", "label": f"{gpu} · full precision",
+                "why": "full precision has no Neural Engine: this step runs in PyTorch on the GPU"}
+    from .coreml import unavailable_reason
+    if unavailable_reason() is not None:
+        return {"where": where, "label": gpu, "why": f"no Neural Engine here: {unavailable_reason()}"}
+    if w * h > MAX_PIXELS:
+        return {"where": where, "label": gpu, "why": f"frames over {MAX_PIXELS // (1024 * 1024)} megapixel "
+                                                     f"({w}×{h}) stay on the GPU"}
+    tail = _versions(device)
+    if op == "irn":
+        mid = irn_id(step)
+        info = models.catalog.get(mid)
+        p = models.weights_dir / "irn" / info.args["file"] if info else None
+        tag = _weights_tag(p) if p else None
+        got = tag and _remembered(p.parent / "coreml" / "engines.json",
+                                  f"{p.name}:{tag}|{step['direction']}|{w}x{h}|fp16|", tail)
+    else:
+        mid = step.get("model", VSR_DEFAULT) if op == "vsr" else step["model"]
+        dn = step.get("dn")
+        tag_id = mid
+        if op == "model" and dn is not None and mid in BLENDS:
+            if dn <= 0:
+                mid = tag_id = BLENDS[mid]
+            elif dn < 1:
+                tag_id = f"{mid}-dn{dn:g}"
+        info = models.catalog.get(mid)
+        p = models.weights_dir / info.files[0]["path"] if info and info.files else None
+        tag = _weights_tag(p) if p else None
+        if tag is None:
+            got = None
+        elif op == "vsr":
+            got = _remembered(models.weights_dir / "coreml" / "engines.json",
+                              f"{mid}:{tag}|{w}x{h}|fp16|vsr|", tail)
+        else:
+            got = _remembered(models.weights_dir / "coreml" / "engines.json",
+                              f"{tag_id}:{tag}|{w}x{h}|fp16|", tail)
+    if got == "coreml-ne":
+        return {"where": "ne", "label": "Neural Engine",
+                "why": f"an earlier run timed it at {w}×{h}: the Neural Engine was faster"}
+    if got == "torch":
+        return {"where": where, "label": gpu,
+                "why": f"an earlier run timed it at {w}×{h}: the GPU was faster (or the Neural Engine couldn't run it)"}
+    return {"where": "first", "label": "timed on first run",
+            "why": f"not run at {w}×{h} yet: the first run times the GPU and the Neural Engine and keeps the faster; the log says which"}

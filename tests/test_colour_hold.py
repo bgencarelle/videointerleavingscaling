@@ -294,3 +294,21 @@ def test_hold_runs_once_per_cycle_and_not_after_colour_steps():
     plain = _Models().get("fake", None, None)(x).clamp(0, 1)
     from faceloop.colour import quantize
     assert torch.equal(mid, quantize(plain, "srgb", ctx.transfer))
+
+
+def test_recipe_differences_read_like_the_recipe():
+    from faceloop.recipe import recipe_differences
+    a = {"lead_in": [{"op": "resize", "method": "area", "width": 32}], "pattern": ["A"], "iterations": 4,
+         "save_every": 2, "finish": [],
+         "cycles": {"A": [{"op": "resize", "method": "nearest", "width": 16},
+                          {"op": "resize", "method": "bicubic", "width": "loop"}]}}
+    b = {**a, "iterations": 8, "hold_method": "grey",
+         "cycles": {"A": [{"op": "resize", "method": "nearest", "width": 16},
+                          {"op": "resize", "method": "lanczos", "width": "loop"},
+                          {"op": "compress", "format": "jpeg", "quality": 30}]}}
+    d = recipe_differences(a, b)
+    assert {"what": "cycle A, step 2 (resize): method bicubic → lanczos", "pixels": True} in d
+    assert any(x["what"].startswith("cycle A, step 3: only in the second: compress") for x in d)
+    assert {"what": "cycles total: 4 → 8", "pixels": False} in d
+    assert {"what": "colour hold: classic → grey", "pixels": True} in d
+    assert recipe_differences(a, {**a, "colour_hold": True}) == []   # older spelling of the same thing

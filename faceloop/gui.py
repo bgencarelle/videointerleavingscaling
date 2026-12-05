@@ -840,7 +840,14 @@ class App:
         if src:
             try:
                 info = self.source_info(src)
-                p = plan_sizes(r, Size(info["width"], info["height"]), self.models)
+                from .models.engines import planned
+
+                def engine_of(st, w, h):
+                    try:
+                        return planned(self.models, self.device, r.precision, st, w, h)
+                    except Exception:  # noqa: BLE001  (only a note for the GUI)
+                        return None
+                p = plan_sizes(r, Size(info["width"], info["height"]), self.models, engine_of)
                 out["sizes"] = {"loop": [p["loop"].width, p["loop"].height], "lead_in": p["lead_in"],
                                 "cycles": p["cycles"], "finish": p["finish"], "cycle_starts": p["cycle_starts"], "cycle_later": p["cycle_later"],
                                 "cycle_auto": p["cycle_auto"], "saved": p["saved"],
@@ -1154,29 +1161,78 @@ class App:
     def api_presets(self, _q):
         """Names, plus what each one makes (ident) so pages can say which
         recipes are already saved as a preset."""
+        from .recipe import recipe_differences
         self.presets_dir.mkdir(exist_ok=True)
-        names, info = [], {}
+        names, info, raw = [], {}, {}
         for p in sorted(self.presets_dir.glob("*.json")):
             names.append(p.stem)
             try:
-                r = Recipe.from_dict(json.loads(p.read_text(encoding="utf-8")))
+                d = json.loads(p.read_text(encoding="utf-8"))
+                r = Recipe.from_dict(d)
                 info[p.stem] = {"ident": r.ident(), "iterations": r.iterations, "save_every": r.save_every}
+                raw[p.stem] = d
             except Exception:
                 info[p.stem] = {"ident": None}
+        # the nearest other preset (fewest differences that change the pixels),
+        # so near-copies saved under other names show up
+        for n in raw:
+            best = None
+            for m in raw:
+                if m == n:
+                    continue
+                try:
+                    diffs = recipe_differences(raw[n], raw[m])
+                except Exception:
+                    continue
+                key = (sum(d["pixels"] for d in diffs), len(diffs))
+                if best is None or key < best[0]:
+                    best = (key, m)
+            if best is not None:
+                info[n]["closest"] = {"name": best[1], "pixels": best[0][0], "all": best[0][1]}
         return {"presets": names, "info": info}
+
+    def api_preset_compare(self, body):
+        """What differs between two presets (recipe.recipe_differences)."""
+        from .recipe import recipe_differences
+        a, b = (json.loads((self.presets_dir / (_safe_name(body[k]) + ".json")).read_text(encoding="utf-8"))
+                for k in ("a", "b"))
+        return {"differences": recipe_differences(a, b)}
 
     def api_preset_load(self, body):
         return json.loads((self.presets_dir / (_safe_name(body["name"]) + ".json")).read_text())
 
     def api_preset_save(self, body):
+        """mode "new" (the default) only makes a preset that doesn't exist yet;
+        "replace" only overwrites one that does: saving can't overwrite a
+        preset by accident, and replacing is always asked for by name."""
         Recipe.from_dict(body["recipe"])  # must be valid
         name = _safe_name(body["name"])
         if not name:
             raise ValueError("give the preset a name")
+        mode = body.get("mode", "new")
+        exists = (self.presets_dir / f"{name}.json").exists()
+        if mode == "new" and exists:
+            raise ValueError(f"there's already a preset called \"{name}\": pick another name (to change it, use Replace in Manage presets)")
+        if mode == "replace" and not exists:
+            raise ValueError(f"there's no preset called \"{name}\" to replace")
+        if mode not in ("new", "replace"):
+            raise ValueError(f"unknown save mode {mode!r}")
         self.presets_dir.mkdir(exist_ok=True)
         rec = {k: v for k, v in body["recipe"].items() if k not in ("code", "slug", "version")}
         (self.presets_dir / f"{name}.json").write_text(json.dumps(rec, indent=2), encoding="utf-8")
         return {"name": name}
+
+    def api_preset_rename(self, body):
+        old, new = _safe_name(body["name"]), _safe_name(body["to"])
+        src, dst = self.presets_dir / f"{old}.json", self.presets_dir / f"{new}.json"
+        if not new:
+            raise ValueError("give the preset a name")
+        if not src.exists():
+            raise ValueError(f"there's no preset called \"{old}\"")
+        if new != old and dst.exists():
+            raise ValueError(f"there's already a preset called \"{new}\"")
+        src.rename(dst)
+        return {"name": new}
 
     def api_preset_delete(self, body):
         (self.presets_dir / (_safe_name(body["name"]) + ".json")).unlink(missing_ok=True)
@@ -1379,7 +1435,8 @@ POST_ROUTES = {"/api/pick_folder": "api_pick_folder", "/api/source": "api_source
                "/api/throttle": "api_throttle",
                "/api/queue/add": "api_queue_add", "/api/queue/action": "api_queue_action",
                "/api/presets/load": "api_preset_load", "/api/presets/save": "api_preset_save",
-               "/api/presets/delete": "api_preset_delete", "/api/log/clear": "api_log_clear",
+               "/api/presets/delete": "api_preset_delete", "/api/presets/rename": "api_preset_rename",
+               "/api/presets/compare": "api_preset_compare", "/api/log/clear": "api_log_clear",
                "/api/try/start": "api_try_start", "/api/try/cancel": "api_try_cancel",
                "/api/models/download": "api_model_download", "/api/models/delete": "api_model_delete",
                "/api/models/engines/reset": "api_model_engines_reset",

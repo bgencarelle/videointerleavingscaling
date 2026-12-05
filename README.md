@@ -107,8 +107,13 @@ in front of the command turns that off, `=1` fuses everything fusable.
   whether the recipe on the page is already saved as one ("✓ Saved as the
   preset …", or "Changed since loading the preset …"); a recipe counts as
   saved when its steps and settings match, whatever its name, cycle count
-  and saves. Saving over a preset with a different recipe, or saving a
-  second copy of one, asks first. **Recent** lists finished passes
+  and saves. "Save as new preset…" only ever makes a new one (a name
+  that's taken is refused, and saving a second copy of a recipe asks
+  first); Results' "Save as preset" works the same way. **Manage…** lists
+  them all to load, rename, delete, or replace one with the recipe in
+  Build, the only way a preset changes (it asks, naming both). Each one
+  says which other preset is closest ("same recipe as …" when only cycles
+  or saves differ), and Compare lists what differs, step by step. **Recent** lists finished passes
   (from `catalog.csv`, newest first), and Load puts that exact recipe back
   in Build. "Estimate & queue…" times one batch on
   the GPU, shows hours and disk space, and asks before adding the pass to
