@@ -192,7 +192,8 @@ def bench(recipe, source: Path, frames: int | None = None, cycles: int | None = 
     arrs = [load_frame(p)[0] for p in pick_all[:n_warm]]
     ctx = StepContext(src=src, transfer=Transfer(curves_from_icc(icc)[0]), light=recipe.light,
                       rounding=recipe.rounding, resizer=KernelResizer(), models=models,
-                      precision=recipe.precision, colour_hold=recipe.colour_hold, check=check)
+                      precision=recipe.precision, colour_hold=recipe.colour_hold,
+                      hold_method=recipe.hold_method, check=check)
     plen = len(recipe.pattern)
     cycles = cycles or max(plen, min(recipe.iterations, 2 * plen))
 

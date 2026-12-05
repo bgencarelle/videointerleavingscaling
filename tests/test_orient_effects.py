@@ -22,7 +22,7 @@ def _face(h=48, w=48):
 def _diff(step, t, h=48, w=48):
     ctx = StepContext(src=Size(w, h), transfer=Transfer(), light="encoded", rounding="srgb",
                       resizer=KernelResizer(), models=None)
-    ctx.colour_hold = False
+    ctx.hold_method = "off"
     x = _face(h, w)
     ref = apply_step(x, dict(step), ctx)
     y = _orient(apply_step(_orient(x, t), dict(step), ctx), t, back=True)

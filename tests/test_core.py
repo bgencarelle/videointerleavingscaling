@@ -742,9 +742,10 @@ def test_colour_hold_reference_is_where_the_loop_starts(tmp_path):
             "cycles": {"A": [{"op": "resize", "method": "nearest", "width": 48},
                              {"op": "resize", "method": "area", "width": "loop"}]}}   # 2x up, 2x down: unchanged
     outs = {}
-    for hold in (0, 3):
-        r = Recipe.from_dict({**base, "colour_hold": hold})
-        res = run_pass(r, src, tmp_path / f"o{hold}", device=torch.device("cpu"), batch_size=3)
+    for hold in ("off", "curves", "grey"):
+        r = Recipe.from_dict({**base, "hold_method": hold})
+        res = run_pass(r, src, tmp_path / hold, device=torch.device("cpu"), batch_size=3)
         outs[hold] = _frames(res.folder)
-    assert outs[0].keys() == outs[3].keys()
-    assert all((outs[0][k] == outs[3][k]).all() for k in outs[0])
+    for hold in ("curves", "grey"):
+        assert outs["off"].keys() == outs[hold].keys()
+        assert all((outs["off"][k] == outs[hold][k]).all() for k in outs["off"]), hold

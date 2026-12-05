@@ -98,14 +98,23 @@ def use_twins(steps) -> list[dict]:
                 st[key] = TWINS[st[key]]
         out.append(st)
     return out
-def _hold_levels(v):
-    """colour_hold as saved: true / false before it had a size (the default
-    then is 3 levels now; off stays off), or the levels."""
-    if isinstance(v, bool):
-        return 3 if v else 0
+HOLD_METHODS = ("classic", "curves", "grey", "grayworld", "off")
+
+
+def _hold_as_saved(d: dict) -> tuple[str, object]:
+    """(hold_method, colour_hold levels) from a recipe as saved. Without a
+    hold_method: true is the old-style hold it then meant, a number the
+    curves window it then meant, false or 0 off."""
+    v = d.get("colour_hold", 3)
     if isinstance(v, float) and v.is_integer():
-        return int(v)
-    return v
+        v = int(v)
+    if "hold_method" in d:
+        return d["hold_method"], (v if isinstance(v, int) and not isinstance(v, bool) and v >= 1 else 3)
+    if v is True or "colour_hold" not in d:
+        return "classic", 3
+    if v is False or v == 0:
+        return "off", 3
+    return "curves", v
 
 
 def _odd_size(sigma: float) -> int:
@@ -220,7 +229,8 @@ class Recipe:
         "format": "webp", "quality": 95, "sharp_yuv": True})
     name: str = ""                  # optional label, shown in the slug
     land_on_source: bool = True     # finish ends with an area resize to the source size
-    colour_hold: int = 3            # levels each cycle's tones may be pulled back toward the frame where the loop starts (hold.py); 0: off
+    colour_hold: int = 3            # curves: levels each cycle's tones may be pulled back toward where the loop starts (hold.py)
+    hold_method: str = "classic"    # the colour hold: classic | curves | grey | grayworld | off (engine.py, hold.py)
 
     # ------------------------------------------------------------------ io
     @classmethod
@@ -235,7 +245,7 @@ class Recipe:
             d["cycles"] = {k: tools(use_twins(split_landing(v))) for k, v in d["cycles"].items()}
         known = {"lead_in", "cycles", "pattern", "iterations", "save_every", "finish",
                  "rounding", "light", "precision", "output", "name", "land_on_source",
-                 "colour_hold"}
+                 "colour_hold", "hold_method"}
         extra = set(d) - known - {"version", "code", "slug", "engine", "source"}
         if extra:
             raise RecipeError(f"unknown recipe keys: {sorted(extra)}")
@@ -256,8 +266,8 @@ class Recipe:
             output=dict(d.get("output") or {"format": "webp", "quality": 95, "sharp_yuv": True}),
             name=d.get("name", ""),
             land_on_source=bool(d.get("land_on_source", True)),
-            colour_hold=_hold_levels(d.get("colour_hold", True)),
         )
+        r.hold_method, r.colour_hold = _hold_as_saved(d)
         r.validate()
         return r
 
@@ -277,6 +287,7 @@ class Recipe:
             "save_every": self.save_every,
             "finish": copy.deepcopy(self.finish),
             "land_on_source": self.land_on_source,
+            "hold_method": self.hold_method,
             "colour_hold": self.colour_hold,
             "rounding": self.rounding,
             "light": self.light,
@@ -328,8 +339,10 @@ class Recipe:
         if self.precision not in ("fp32", "fp16"):
             raise RecipeError("precision must be 'fp32' or 'fp16'")
         from .hold import WINDOW_MAX
-        if not isinstance(self.colour_hold, int) or isinstance(self.colour_hold, bool) or not 0 <= self.colour_hold <= WINDOW_MAX:
-            raise RecipeError(f"colour_hold is the levels a step may be pulled back toward where the loop starts: 0 (off) to {WINDOW_MAX}")
+        if self.hold_method not in HOLD_METHODS:
+            raise RecipeError(f"hold_method must be one of {', '.join(HOLD_METHODS)}")
+        if not isinstance(self.colour_hold, int) or isinstance(self.colour_hold, bool) or not 1 <= self.colour_hold <= WINDOW_MAX:
+            raise RecipeError(f"colour_hold is the levels the curves hold may pull a cycle back: 1 to {WINDOW_MAX}")
         if not isinstance(self.finish, list):
             raise RecipeError("finish must be a list of steps")
         fmt = self.output.get("format", "webp")
@@ -519,19 +532,26 @@ class Recipe:
             # only matters when a model is used; absent for fp32 so old codes stay
             **({"precision": self.precision} if self.model_ids() else {}),
             # only matters with AI steps; recipes without any keep their old codes
-            # "per cycle toward lead-in, N": curves at the end of each cycle toward each frame's tones
-            # after the lead-in (before: after every step; toward the source file's; block averages)
-            **({"colour_hold": f"per cycle toward lead-in, {self.colour_hold}" if self.colour_hold else False}
-               if self.holds_colour() else {}),
+            **({"colour_hold": self._hold_ident()} if self.holds_colour() else {}),
         }
 
     def uses_ai(self) -> bool:
         """Any AI model, IRN or video AI step."""
         return any(st.get("op") in ("model", "irn", "vsr") for _, st in self.all_steps())
 
+    def _hold_ident(self):
+        """The colour hold as it counts for the folder code. The old-style hold
+        keeps the value it always had (true), so its passes keep their codes."""
+        return {"classic": True, "off": False, "curves": f"per cycle toward lead-in, {self.colour_hold}",
+                "grey": "grey balance per cycle toward lead-in", "grayworld": "ffmpeg grayworld per cycle"}[self.hold_method]
+
     def holds_colour(self) -> bool:
-        """Any cycle the colour hold runs after (engine.cycle_held): it runs
-        once at the end of each cycle (where drift piles up)."""
+        """Any step or cycle the colour hold runs on: the old-style hold runs
+        after every step in the cycles (turns, mirrors and the colour steps
+        excepted); the others once at the end of a cycle (engine.cycle_held)."""
+        if self.hold_method == "classic":
+            return any(st.get("op") not in ("rotate", "mirror") and not unheld(st)
+                       for steps in self.cycles.values() for st in steps)
         from .engine import cycle_held
         return any(cycle_held(steps) for steps in self.cycles.values())
 
@@ -564,10 +584,9 @@ class Recipe:
             flags.append("enc")
         if self.precision == "fp32" and self.model_ids():   # half precision is the default
             flags.append("f32")
-        if self.holds_colour() and not self.colour_hold:
-            flags.append("drift")
-        elif self.holds_colour() and self.colour_hold != 3:
-            flags.append(f"hold{self.colour_hold}")
+        if self.holds_colour():
+            flags += {"off": ["drift"], "classic": [], "grey": ["grey"], "grayworld": ["grayworld"],
+                      "curves": [f"curves{self.colour_hold}"]}[self.hold_method]
         prefix = _clean(self.name) + "_" if self.name else ""
         tail = ("_" + "_".join(flags)) if flags else ""
         fixed = len(prefix) + len(lead) + len(fin) + len(tail) + 2

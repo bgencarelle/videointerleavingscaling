@@ -104,16 +104,17 @@ def test_video_codecs_hold_colour_in_a_loop():
     drift = {}
     from faceloop.hold import marks
     src_marks = np.stack([marks(_frame(64, 48))])
-    for hold, light in ((3, "encoded"), (3, "linear"), (0, "encoded")):
+    for hold, light in (("curves", "encoded"), ("curves", "linear"), ("classic", "encoded"), ("off", "encoded")):
         ctx = StepContext(src=Size(48, 64), transfer=Transfer(), light=light, rounding="srgb",
-                          resizer=KernelResizer(), models=None, colour_hold=hold)
+                          resizer=KernelResizer(), models=None, hold_method=hold)
         ctx.cycle, ctx.marks = 1, src_marks
         x = x0
         from faceloop.engine import run_cycle
         for _ in range(15):
             x = run_cycle(x, [{"op": "compress", "format": fmt}], ctx)
         drift[hold, light] = (x - x0).mean((0, 2, 3)).abs().max().item() * 255
-    assert drift[3, "encoded"] < 2.5 and drift[3, "linear"] < 2.5 < drift[0, "encoded"], drift   # held: within the window
+    assert drift["curves", "encoded"] < 2.5 and drift["curves", "linear"] < 2.5 < drift["off", "encoded"], drift   # held: within the window
+    assert drift["classic", "encoded"] < 2.5, drift
     r = _recipe({"op": "compress", "format": "cinepak"})
     assert r.holds_colour()
 
@@ -172,7 +173,7 @@ def test_compress_at_a_size():
     x = torch.from_numpy(a).permute(2, 0, 1)[None].float() / 255
     ctx = StepContext(src=Size(90, 120), transfer=Transfer(), light="encoded", rounding="srgb",
                       resizer=KernelResizer(), models=None)
-    ctx.colour_hold = False
+    ctx.hold_method = "off"
     st = {"op": "compress", "format": "jpeg", "quality": 60}
     small = apply_step(x, {**st, "at": {"width": 30, "height": 40}}, ctx)
     full = apply_step(x, dict(st), ctx)
