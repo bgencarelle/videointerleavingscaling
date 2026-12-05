@@ -411,3 +411,40 @@ def planned(models, device: torch.device, precision: str, step: dict, w: int, h:
                 "why": f"an earlier run timed it at {w}×{h}: the GPU was faster (or the Neural Engine couldn't run it)"}
     return {"where": "first", "label": "timed on first run",
             "why": f"not run at {w}×{h} yet: the first run times the GPU and the Neural Engine and keeps the faster; the log says which"}
+
+
+def tiled(fn, x: torch.Tensor, scale: int, tile: int, overlap: int = 16) -> torch.Tensor:
+    """x (N,3,H,W) through fn, which takes fixed-size (k,3,tile,tile) inputs
+    (a network converted for the Neural Engine at one shape) and returns
+    (k,3,tile*scale,tile*scale), by overlapping tiles of the frame. Each
+    tile's window is a whole tile of the real frame wherever the frame is big
+    enough (shifted inward at the edges, never padded), and only its middle,
+    at least `overlap` pixels from a cut, is kept. Smaller frames are padded
+    by repeating their edge. One call to fn for all tiles of all frames."""
+    n, c, h, w = x.shape
+    s, core = scale, tile - 2 * overlap
+    if core < 1:
+        raise ValueError("tile must be bigger than twice the overlap")
+
+    def cuts(size):   # (core start, core end, window start) along one axis
+        out = []
+        for a in range(0, size, core):
+            b = min(size, a + core)
+            ws = min(max(0, a - overlap), max(0, size - tile))
+            out.append((a, b, ws))
+        return out
+    ys, xs = cuts(h), cuts(w)
+    ph, pw = max(0, tile - h), max(0, tile - w)
+    xp = torch.nn.functional.pad(x, (0, pw, 0, ph), mode="replicate") if ph or pw else x
+    wins = [xp[i:i + 1, :, wy:wy + tile, wx:wx + tile]
+            for i in range(n) for (_, _, wy) in ys for (_, _, wx) in xs]
+    outs = fn(torch.cat(wins, 0))
+    out = torch.empty(n, c, h * s, w * s, dtype=outs.dtype, device=outs.device)
+    k = 0
+    for i in range(n):
+        for (y0, y1, wy) in ys:
+            for (x0, x1, wx) in xs:
+                out[i, :, y0 * s:y1 * s, x0 * s:x1 * s] = \
+                    outs[k, :, (y0 - wy) * s:(y1 - wy) * s, (x0 - wx) * s:(x1 - wx) * s]
+                k += 1
+    return out

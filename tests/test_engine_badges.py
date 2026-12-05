@@ -65,3 +65,62 @@ def test_every_step_says_cpu_or_gpu(tmp_path, monkeypatch):
                {"op": "compress", "format": "cinepak"}, {"op": "enhance", "mode": "cas"}):
         assert at(st)["label"] == "CPU", st
     assert placement(mm, torch.device("cpu"), "fp16", {"op": "resize", "method": "area", "width": 8}, 64, 48)["label"] == "CPU"
+
+
+def test_tiles_stitch_to_the_whole_frame():
+    """Big frames through a fixed-size network tile by tile: windows of the
+    real frame (shifted in at the edges), only their middles kept, so a
+    network that looks no further than the overlap gives the whole-frame
+    result exactly; frames smaller than a tile are padded and cropped."""
+    torch.manual_seed(0)
+    conv = torch.nn.Conv2d(3, 3, 7, padding=3, padding_mode="replicate")
+
+    def net(t):
+        return torch.nn.functional.interpolate(conv(t), scale_factor=2, mode="nearest")
+    calls = []
+
+    def fixed(t):   # like a Core ML model converted at one shape
+        assert t.shape[-2:] == (40, 40)
+        calls.append(t.shape[0])
+        return net(t)
+    with torch.no_grad():
+        for h, w in ((131, 97), (40, 40), (23, 17)):
+            x = torch.rand(2, 3, h, w)
+            assert torch.equal(engines.tiled(fixed, x, 2, 40, 4), net(x)), (h, w)
+    assert len(calls) == 3                     # one call per run, all tiles at once
+
+
+def test_tiles_speedtest_reports_without_a_mac(monkeypatch):
+    """speedtest --tiles, with a stand-in for the Neural Engine (the same
+    network in PyTorch): it times both ways, measures how far apart they are
+    and says which would win; nothing a pass does changes."""
+    from faceloop import speedtest
+    from faceloop.sizes import Size
+    monkeypatch.setattr(engines, "can_pick", lambda dev: True)
+    monkeypatch.setattr(speedtest, "pick_device", lambda _: torch.device("cpu"))
+    net = lambda t: torch.nn.functional.interpolate(t, scale_factor=2, mode="nearest")   # noqa: E731
+
+    class Picker:
+        def _coreml(self, h, w):
+            return lambda t: net(t) + 1 / 255   # a level off everywhere, like half precision
+
+    class Runner:
+        scale, multiple_of, micro, picker = 2, 1, 16, Picker()
+
+        def _call_torch(self, x):
+            return net(x)
+
+    class Info:
+        family = "spandrel"
+
+    class MM:
+        catalog = {"fake": Info()}
+
+        def is_downloaded(self, m):
+            return True
+
+        def get(self, *a):
+            return Runner()
+    rows = speedtest.tiles(MM(), ["fake"], [Size(150, 110)], tile=64, frames=2, say=lambda m: None)
+    assert len(rows) == 1 and rows[0]["size"] == "150x110" and abs(rows[0]["diff"] - 1) < 0.01
+    assert rows[0]["verdict"] in ("Neural Engine tiles faster", "GPU faster")
