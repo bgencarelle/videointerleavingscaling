@@ -73,7 +73,13 @@ at an 810×1080 source and a 162×216 loop size, and writes
 `state/speedtest-<mac>-<date>.json`. `--only edi,xbr` limits it to some kinds
 (`resize`, `xbr`, `edi`, `chroma`, `video`, `model`, `irn`, `vsr`).
 `--compile` times the methods that can be fused with `torch.compile` both
-plain and fused. On the Mac GPU, ICBI, NEDI, xBR, Super-xBR, the 2xSaI
+plain and fused. `--tiles` asks whether frames over a megapixel (which AI
+steps now run on the GPU) would be faster on the Neural Engine cut into
+tiles: for a few fast models (`--models` for others) at 1080×1440 and
+1616×2160 (`--sizes` for yours), the GPU on whole frames against the
+network converted once at 512×512 (`--tile`) and run tile by tile, with how
+far apart the pixels are overall and along the cuts; it writes
+`state/tiles-<mac>-<date>.json` and changes nothing a pass does. On the Mac GPU, ICBI, NEDI, xBR, Super-xBR, the 2xSaI
 family and DPID are fused automatically (2x to 25x faster); the first
 frames at each new size wait a little for compiling. `FACELOOP_COMPILE=0`
 in front of the command turns that off, `=1` fuses everything fusable.

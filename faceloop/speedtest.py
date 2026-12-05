@@ -4,6 +4,7 @@ on each device, at the sizes a loop actually uses. Writes a JSON report.
     .venv/bin/python -m faceloop speedtest                 everything, GPU and CPU
     .venv/bin/python -m faceloop speedtest --only edi,xbr  just some kinds
     .venv/bin/python -m faceloop speedtest --engines       GPU against Neural Engine, a model of each kind
+    .venv/bin/python -m faceloop speedtest --tiles         big frames: GPU against Neural Engine tiles
 """
 from __future__ import annotations
 
@@ -269,4 +270,78 @@ def engines(models, mids=None, frames: int = 4, say=None) -> list[dict]:
                 out.append({"model": mid, "note": n})
     finally:
         eng.RETEST = False
+    return out
+
+
+TILE_MODELS = ["w2x-photo", "realesr-general-x4v3", "span-pix-x4"]   # fast ones, so the test stays short
+TILE_SIZES = [Size(1080, 1440), Size(1616, 2160)]
+
+
+def tiles(models, mids=None, sizes=None, tile: int = 512, overlap: int = 16, frames: int = 2, say=None) -> list[dict]:
+    """Would big frames gain from the Neural Engine, cut into tiles? Frames
+    over a megapixel stay on the GPU now (engines.MAX_PIXELS). For each model
+    and frame size: the GPU on whole frames, as a pass runs them, against the
+    same network converted once at one tile size and run on the Neural Engine
+    tile by tile (engines.tiled), timed on the same frames, with how far the
+    pixels are apart overall and along the tile cuts. Changes nothing a pass
+    does. Returns [{model, size, gpu_ms, ne_ms, convert_s, diff, seam_diff, verdict}]."""
+    from .models import engines as eng
+    say = say or (lambda m: print(m, flush=True))
+    dev = pick_device(None)
+    if not eng.can_pick(dev):
+        from .models.coreml import unavailable_reason
+        say(f"no Neural Engine here ({unavailable_reason() or dev.type}): nothing to compare")
+        return []
+
+    def sync():
+        if dev.type == "mps":
+            torch.mps.synchronize()
+    out = []
+    for mid in mids or [m for m in TILE_MODELS if models.is_downloaded(m)]:
+        info = models.catalog.get(mid)
+        if info is None or info.family in ("irn", "vsr") or not models.is_downloaded(mid):
+            say(f"{mid}: not an image model here, or not downloaded; skipped")
+            continue
+        r = models.get(mid, dev, "fp16")
+        if r.picker is None:
+            say(f"{mid}: no Neural Engine for it; skipped")
+            continue
+        t0 = time.time()
+        try:
+            t_ = tile - tile % max(1, r.multiple_of)
+            ne_fn = r.picker._coreml(t_, t_)
+        except Exception as e:  # noqa: BLE001
+            say(f"{mid}: couldn't convert at {tile}x{tile} ({type(e).__name__}: {str(e)[:100]})")
+            continue
+        convert_s = time.time() - t0
+        for size in sizes or TILE_SIZES:
+            x = test_frames(frames, size).to(dev)
+            r.micro = frames                       # time exactly these frames, no padding to a full chunk
+            r._call_torch(x[:1]); sync()           # warm up at this size
+            t1 = time.perf_counter(); ref = r._call_torch(x); sync()
+            gpu_ms = (time.perf_counter() - t1) / frames * 1000
+            run = lambda t: ne_fn(t).to(dev, torch.float32)   # noqa: E731
+            eng.tiled(run, x[:1], r.scale, t_, overlap); sync()
+            t1 = time.perf_counter(); y = eng.tiled(run, x, r.scale, t_, overlap); sync()
+            ne_ms = (time.perf_counter() - t1) / frames * 1000
+            d = (y - ref).abs().mean(1)                                # (N, H, W)
+            s, core = r.scale, t_ - 2 * overlap
+            seam = torch.zeros(d.shape[-2:], dtype=torch.bool, device=d.device)
+            for k in range(core, size.height, core):
+                seam[max(0, k * s - 2):k * s + 2, :] = True
+            for k in range(core, size.width, core):
+                seam[:, max(0, k * s - 2):k * s + 2] = True
+            diff = float(d.mean()) * 255
+            seam_diff = float(d[:, seam].mean()) * 255 if seam.any() else 0.0
+            good = diff <= eng.ACCURACY * 255
+            verdict = ("Neural Engine tiles faster" if good and ne_ms < gpu_ms * 0.95
+                       else "GPU faster" if good else "tiles too far off")
+            row = {"model": mid, "size": f"{size.width}x{size.height}", "tile": t_, "gpu_ms": round(gpu_ms, 1),
+                   "ne_ms": round(ne_ms, 1), "convert_s": round(convert_s, 1), "diff": round(diff, 2),
+                   "seam_diff": round(seam_diff, 2), "verdict": verdict}
+            say(f"{mid} at {row['size']}: GPU {row['gpu_ms']} ms a frame, Neural Engine in {t_}px tiles "
+                f"{row['ne_ms']} ms (converted once in {row['convert_s']} s); apart by {row['diff']}/255 "
+                f"on average, {row['seam_diff']}/255 along the cuts: {verdict}")
+            out.append(row)
+            del x, ref, y
     return out
