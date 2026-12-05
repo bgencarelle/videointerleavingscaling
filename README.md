@@ -90,10 +90,12 @@ in front of the command turns that off, `=1` fuses everything fusable.
   - one or more cycles of steps (each step is a method plus a size)
   - the pattern (e.g. `A, B`), the number of cycles, and how often to save
   - the finish (a copy at each save, landed on the source size or left where it ends)
-  - pass settings: rounding, AI precision, how plain resizes blend, and
-    holding the colours steady
+  - pass settings: rounding, how plain resizes blend, and holding the
+    colours steady
 
-  Every step shows the size it produces, and the folder name updates as you
+  Every step shows the size it produces and where it runs: GPU or CPU, and
+  for AI steps the Neural Engine where an earlier run timed it faster
+  (hover for why), and the folder name updates as you
   go. "turn / mirror" is a step kind of its own (turn 90° either way or
   180°, mirror left-right or top-bottom); a part that ends turned is turned
   back automatically. Steps that run on turned or mirrored frames get a ↻
@@ -383,10 +385,11 @@ A recipe is a JSON file with three parts:
 - `land_on_source`: `true` (default) or `false`: save at whatever size the
   finish ends (`[]` then saves the loop frames as they are).
 - `rounding`: `"srgb"` (default) or `"linear"` (harsh shadow banding).
-- `precision`: `"fp32"` or `"fp16"`: AI models in half precision, often
-  much faster, with slightly different pixels; needed for IRN on the Neural
-  Engine. A recipe file without it means `"fp32"`; new recipes in the GUI
-  start at `"fp16"`.
+- `precision`: `"fp16"` (default): AI models at their native precision,
+  half where the model holds up in it (else bf16 or full by itself), on the
+  GPU or the Neural Engine, whichever is faster. `"fp32"` (full precision,
+  never the Neural Engine) is still read from recipe files and the command
+  line, but the GUI always runs `"fp16"`.
   `bench ... --precision fp16` lets you compare without editing anything.
 - `light`: `"linear"` or `"encoded"`. A recipe file without it means
   `"linear"`; new recipes in the GUI start at `"encoded"`, which keeps the
