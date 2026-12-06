@@ -461,7 +461,7 @@ function defaultForKind(kind) {
   if (kind === "enhance") return {op: "enhance", mode: "unsharp"};
   return defaultStep("resize");
 }
-const EDI_SCALES = {scale3x: [3, 9], hqx: [2, 3, 4], scalefx: [3, 9], "vt-fast": [2], "vt-best": [2, 4], metalfx: [2, 3, 4]};
+const EDI_SCALES = {scale3x: [3, 9], hqx: [2, 3, 4], scalefx: [3, 9], "vt-fast": [2], "vt-best": [4], metalfx: [2, 3, 4]};
 // AI image upscalers: one entry per network; its trained versions (scale, denoise strength) are settings
 // grouped by what they do to a face (from how each was trained, see the hints), mildest first in each group
 const NET_GROUPS = [
@@ -566,8 +566,8 @@ const HINT = {
     irn: "A learned shrink and its matching enlarge: the shrink hides detail the enlarge brings back. Mixed with other steps it invents texture. SAIN (2023) is IRN's successor, trained so its small image survives JPEG or WebP: pair it with the compression step.",
     vsr: "BasicVSR, a video upscaler ×4: can borrow detail from neighbouring frames (memory). Three trainings: REDS and Vimeo bicubic, Vimeo blurred.",
     nnedi3: "A small neural net from video deinterlacing, used for doubling: clean, smooth diagonals.",
-    "vt-fast": "Apple's real-time machine-learning upscaler in VideoToolbox (macOS 26+), made for live video: light, fast, mild. ×2. macOS decides where it runs (normally the Neural Engine); 8-bit codes. The first use compiles a small helper (needs Xcode's command line tools).",
-    "vt-best": "Apple's still-image super-resolution model in VideoToolbox (macOS 26+): restores more detail, slower. ×2 or ×4; frames up to 1920 high. macOS downloads the model the first time, which can take a while.",
+    "vt-fast": "Apple's real-time machine-learning upscaler in VideoToolbox (macOS 26+), made for live video: light, fast, mild. ×2, from frames of about 162×216 up to 540×720 (outside that macOS offers nothing). macOS decides where it runs (normally the Neural Engine); 8-bit codes. The first use compiles a small helper (needs Xcode's command line tools).",
+    "vt-best": "Apple's still-image super-resolution model in VideoToolbox (macOS 26+): restores more detail, slower. ×4; frames up to 1920 high. macOS downloads the model the first time, which can take a while.",
     realesrgan: "Real-ESRGAN, the full network for real photos (×4, or ×2): repairs blur, noise and JPEG damage and invents crisp detail and skin-like texture.",
     general: "Real-ESRGAN's small general network (×4): like Real-ESRGAN, lighter and faster. Denoise strength 0 keeps the noise, 1 cleans it; in between blends the two trained versions.",
     "w2x-cunet": "waifu2x's best network, trained on anime art: clean lines and flat areas. ×1 is denoise only.",

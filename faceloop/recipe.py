@@ -452,7 +452,8 @@ class Recipe:
                     raise RecipeError(f"{where}: unknown 2x method {s.get('method')!r}")
                 ok = EDI_SCALES[s["method"]]
                 if s.get("scale") not in ok:
-                    raise RecipeError(f"{where}: {s['method']} scale must be {', '.join(map(str, ok[:-1]))} or {ok[-1]}")
+                    raise RecipeError(f"{where}: {s['method']} scale must be "
+                                      + (f"{', '.join(map(str, ok[:-1]))} or {ok[-1]}" if len(ok) > 1 else str(ok[0])))
                 if s.get("method") == "nnedi3" and s.get("quality", "fast") not in ("fast", "best"):
                     raise RecipeError(f"{where}: nnedi3 quality must be 'fast' or 'best'")
             elif op == "irn":
