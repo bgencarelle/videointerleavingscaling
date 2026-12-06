@@ -116,8 +116,29 @@ with. `speedtest --configure` runs all three for everything, one after the
 other: every model you've downloaded at the loop size, every image model
 over a megapixel in tiles (at 1080×1440 and 1616×2160, or `--sizes`), and
 every tool that isn't AI; the first time it can take an hour or more,
-Ctrl-C stops it and what's done is kept. Run it again after updating torch
-or Core ML. On the Mac GPU, ICBI, NEDI, xBR, Super-xBR, the 2xSaI
+Ctrl-C stops it and what's done is kept (the report is written after each
+part; `--parts 2,3` runs only those). Run it again after updating torch
+or Core ML. Every one of these runs ends with a readable summary, printed
+and kept next to its report (`.md`): what passes now use for each model
+and tool, how much faster the Neural Engine ways are, and what stays on
+the GPU and why. It ends with the outliers: models
+and tools stupidly slow next to others of their kind (a model 4 times the
+fastest model of its scale for the pixels it makes, a tool 10 times the
+median tool at its size), ways so far off they're broken, 8-bit ways Core ML runs partly off the Neural Engine, preparations
+over 2 minutes; the Build page flags those models and tools with a red
+"slow" beside their step (hover for why), from
+`weights/coreml/outliers.json`. An 8-bit way is chosen over half precision
+only when it's clearly faster (by more than the timing's noise).
+Anything over 300 ms a frame on its fastest way, timed twice so it isn't
+a one-off, is pulled at that size and bigger: the test says so and
+doesn't try bigger sizes (nor sizes estimated far over, time growing with
+the pixels), and a recipe that would run it there is refused, on the
+Build page and when a pass starts, with the time it took (or the estimate
+from the nearest timed size), from `weights/coreml/frametimes.json`. A
+model the GPU can't fit at a size (out of memory) isn't tried bigger, and
+the run goes on.
+`speedtest --summary` makes one for the newest report
+(or `--summary state/<report>.json` for another, older ones included). On the Mac GPU, ICBI, NEDI, xBR, Super-xBR, the 2xSaI
 family and DPID are fused automatically (2x to 25x faster); the first
 frames at each new size wait a little for compiling. `FACELOOP_COMPILE=0`
 in front of the command turns that off, `=1` fuses everything fusable.

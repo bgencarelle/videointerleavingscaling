@@ -137,6 +137,64 @@ def test_tiles_speedtest_reports_without_a_mac(monkeypatch):
     assert any("Fastest:" in m for m in lines)
 
 
+def test_tiles_speedtest_pulls_what_is_too_slow_and_goes_on(tmp_path, monkeypatch):
+    """Over speedsummary.PULL_MS a frame, timed twice: pulled, bigger sizes
+    not tried. A GPU that can't (out of memory) stops that model's bigger
+    sizes, not the run; frame times are kept for the recipe check."""
+    import json
+
+    from faceloop import speedsummary, speedtest
+    from faceloop.sizes import Size
+    monkeypatch.setattr(engines, "can_pick", lambda dev: True)
+    monkeypatch.setattr(speedtest, "pick_device", lambda _: torch.device("cpu"))
+    monkeypatch.setattr(speedsummary, "PULL_MS", -1.0)   # everything is over it
+    net = lambda t: torch.nn.functional.interpolate(t, scale_factor=2, mode="nearest")   # noqa: E731
+
+    class Picker:
+        def _coreml(self, h, w, **kw):
+            return net
+
+    class Runner:
+        scale, multiple_of, micro, picker = 2, 1, 16, Picker()
+
+        def __init__(self, oom):
+            self.oom = oom
+
+        def _call_torch(self, x):
+            if self.oom and x.shape[-1] > 100:
+                raise RuntimeError("Invalid buffer size: 13.32 GiB")
+            return net(x)
+
+        def _pad_req(self, x):
+            return x, x.shape[-2], x.shape[-1]
+
+    class Info:
+        family = "spandrel"
+
+    class MM:
+        weights_dir = tmp_path
+        catalog = {"slow": Info(), "oom": Info()}
+
+        def is_downloaded(self, m):
+            return True
+
+        def get(self, mid, *a):
+            return Runner(mid == "oom")
+    lines = []
+    sizes = [Size(200, 150), Size(60, 40)]          # out of order: tried smallest first
+    rows = speedtest.tiles(MM(), ["slow"], sizes, tile=64, frames=2, say=lines.append)
+    assert [r["size"] for r in rows] == ["60x40"] and rows[0]["pulled"]
+    assert any(m.startswith("ALERT slow at 60x40") for m in lines) and any("timing it again" in m for m in lines)
+    monkeypatch.setattr(speedsummary, "PULL_MS", 1e9)
+    lines.clear()
+    rows = speedtest.tiles(MM(), ["oom", "slow"], sizes, tile=64, frames=2, say=lines.append)
+    oom = [r for r in rows if r["model"] == "oom"]
+    assert oom[0]["size"] == "60x40" and "gpu_ms" in oom[0] and oom[1]["gpu"].startswith("couldn't")
+    assert any(r["model"] == "slow" for r in rows)                # the run went on
+    times = json.loads((tmp_path / "coreml" / "frametimes.json").read_text())
+    assert [p for p, *_ in times["model|oom"]] == [60 * 40]
+
+
 def test_core_ml_preparing_is_watched(tmp_path, monkeypatch):
     """Core ML's first load of a network can take minutes or never finish,
     and can't be interrupted in the same process; build() does it in another

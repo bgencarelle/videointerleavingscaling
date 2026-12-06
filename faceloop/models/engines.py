@@ -645,9 +645,11 @@ def compare_variants(picker, x, torch_fn, h: int, w: int, tiles: bool = False, s
     """For a speed test: PyTorch against the Neural Engine in half precision
     and with Core ML's 8-bit quantization (coreml.QUANTS), on frames x (whole
     frames, or in TILE tiles). Returns (choice, rows): choice "gpu", or the
-    fastest Neural Engine way that is as fast as PyTorch or faster (RULE) and
-    within ACCURACY ("ne", "ne-w8", "ne-w8a8", or "tiles…"); rows [{way, ms,
-    diff}] (diff in levels of 255; ms None when it couldn't run)."""
+    Neural Engine way to use, of those as fast as PyTorch or faster (RULE) and
+    within ACCURACY ("ne", "ne-w8", "ne-w8a8", or "tiles…"): half precision,
+    unless an 8-bit way beats it by more than the timing's noise (RULE again:
+    a few percent faster isn't worth pixels further off); rows [{way, ms,
+    diff, prepare_s}] (diff in levels of 255; ms None when it couldn't run)."""
     from .coreml import QUANTS
     r = picker.runner
     say = say or (lambda m: None)
@@ -657,21 +659,29 @@ def compare_variants(picker, x, torch_fn, h: int, w: int, tiles: bool = False, s
     calib = x[:4] if calib is None else calib
     ref, torch_ms = _timed(torch_fn, x)
     rows = [{"way": "gpu", "ms": round(torch_ms, 2), "diff": 0.0}]
-    best, best_ms = "gpu", None
+    good = {}                                         # way -> ms, the ways that count
     for q in (None,) + QUANTS:
         way = base + (f"-{q}" if q else "")
         try:
             c = calib[:, :, :t, :t] if tiles else calib
+            t0 = time.time()
             fn = picker._coreml(hp, wp, quant=q, calib=c if q else None, say=say)
+            prepare_s = round(time.time() - t0, 1)
             if tiles:
                 one = fn
                 fn = lambda u, one=one: tiled(one, u, r.scale, t, TILE_OVERLAP)   # noqa: E731
             out, ms = _timed(fn, x)
             diff = float((out.float() - ref.float()).abs().mean()) if out.shape == ref.shape else float("inf")
             ok = bool(torch.isfinite(out).all()) and diff <= ACCURACY
-            rows.append({"way": way, "ms": round(ms, 2), "diff": round(diff * 255, 2), "within": ok})
-            if ok and ms <= torch_ms * RULE and (best_ms is None or ms < best_ms):
-                best, best_ms = way, ms
+            rows.append({"way": way, "ms": round(ms, 2), "diff": round(diff * 255, 2), "within": ok,
+                         "prepare_s": prepare_s})
+            if ok and ms <= torch_ms * RULE:
+                good[way] = ms
         except Exception as e:  # noqa: BLE001
             rows.append({"way": way, "ms": None, "error": (str(e).splitlines() or [type(e).__name__])[0][:120]})
-    return best, rows
+    if not good:
+        return "gpu", rows
+    if base in good:   # 8-bit only where it's clearly faster than half precision
+        faster = {w_: ms for w_, ms in good.items() if w_ != base and ms * RULE < good[base]}
+        return (min(faster, key=faster.get) if faster else base), rows
+    return min(good, key=good.get), rows
