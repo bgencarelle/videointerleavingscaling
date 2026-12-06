@@ -2,10 +2,12 @@
 (faceloop/native/apple_upscale.swift, compiled with swiftc the first time):
 
 vt-fast   VideoToolbox low-latency super resolution (macOS 26): Apple's
-          real-time machine-learning upscaler, made for live video.
+          real-time machine-learning upscaler, made for live video. x2 from
+          frames of about 162x216 up to 540x720 (bigger: only x1.5 or
+          nothing; smaller: nothing).
 vt-best   VideoToolbox super resolution (macOS 26), its still-image model:
-          slower, restores more detail. macOS downloads the model the first
-          time it's used.
+          slower, restores more detail; x4. macOS downloads the model the
+          first time it's used.
 metalfx   MetalFX spatial upscaling (macOS 13), on the GPU: the
           edge-adaptive upscaler Apple made for games; not AI.
 
@@ -24,7 +26,7 @@ import numpy as np
 import torch
 
 METHODS = ("vt-fast", "vt-best", "metalfx")
-SCALES = {"vt-fast": (2,), "vt-best": (2, 4), "metalfx": (2, 3, 4)}
+SCALES = {"vt-fast": (2,), "vt-best": (4,), "metalfx": (2, 3, 4)}   # what macOS 26 offers on an M6
 NAMES = {"vt-fast": "VideoToolbox low-latency super resolution", "vt-best": "VideoToolbox super resolution",
          "metalfx": "MetalFX spatial upscaling"}
 KEEP = 4                      # helper processes kept open (a pass uses one or two sizes per step)
@@ -45,13 +47,22 @@ class Helper:
         self.size_in, self.size_out = (iw, ih), (ow, oh)
         self.lock = threading.Lock()
         self.proc = subprocess.Popen([str(exe), method, str(iw), str(ih), str(ow), str(oh)],
-                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE)   # stderr: progress, to the log
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        threading.Thread(target=self._messages, daemon=True).start()
         first = self.proc.stdout.readline().decode(errors="replace").strip()
         if not first.startswith("ok"):
             self.close()
             raise RuntimeError(f"{NAMES[method]}: " + (first[len("error "):] if first.startswith("error ")
                                                        else f"the helper stopped ({first or 'no answer'})"))
         self.detail = first[3:]
+
+    def _messages(self):
+        """The helper's own lines (a model download) go on; the frameworks'
+        debug chatter on the same stream (Core ML's compile flags) doesn't."""
+        for line in self.proc.stderr:
+            text = line.decode(errors="replace").rstrip()
+            if text.startswith(("VideoToolbox:", "MetalFX:")):
+                print(text, file=sys.stderr, flush=True)
 
     def run(self, bgra: np.ndarray) -> np.ndarray:
         """(H,W,4) uint8 BGRA -> (OH,OW,4)."""

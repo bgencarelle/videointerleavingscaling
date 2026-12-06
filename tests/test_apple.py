@@ -75,6 +75,8 @@ def test_recipes_and_badges_know_them():
     from faceloop.nesteps import movable
     base = {"lead_in": [], "pattern": ["A"], "iterations": 1, "save_every": 1, "finish": []}
     Recipe.from_dict({**base, "cycles": {"A": [{"op": "edi", "method": "vt-best", "scale": 4}]}})
+    with pytest.raises(RecipeError, match="vt-best scale must be 4"):
+        Recipe.from_dict({**base, "cycles": {"A": [{"op": "edi", "method": "vt-best", "scale": 2}]}})
     with pytest.raises(RecipeError, match="vt-fast scale must be"):
         Recipe.from_dict({**base, "cycles": {"A": [{"op": "edi", "method": "vt-fast", "scale": 4}]}})
     assert not movable({"op": "edi", "method": "metalfx", "scale": 2})       # no Core ML conversion of Apple's
@@ -87,8 +89,11 @@ def test_recipes_and_badges_know_them():
                     reason="the real helper: on a Mac, with FACELOOP_APPLE_TEST=1")
 @pytest.mark.parametrize("method", apple.METHODS)
 def test_the_real_helper_on_a_mac(method):
-    x = torch.rand(1, 3, 108, 81)
-    y = apple.upscale(x, method, 2)
-    assert y.shape == (1, 3, 216, 162)
-    small = torch.nn.functional.avg_pool2d(y, 2)
-    assert (small - x).abs().mean() < 0.1                   # it's the same picture, bigger
+    """A smooth picture (noise can't come back from any upscaler), at a size
+    every one of them takes."""
+    s = apple.SCALES[method][0]
+    yy, xx = torch.meshgrid(torch.linspace(0, 1, 216), torch.linspace(0, 1, 162), indexing="ij")
+    x = torch.stack([xx, yy, (xx + yy) / 2])[None]
+    y = apple.upscale(x, method, s)
+    assert y.shape == (1, 3, 216 * s, 162 * s)
+    assert (torch.nn.functional.avg_pool2d(y, s) - x).abs().mean() < 0.03   # the same picture, bigger
