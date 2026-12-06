@@ -285,7 +285,7 @@ def outliers(report) -> list[dict]:
 def outliers_section(items) -> list[str]:
     head = ["## Outliers / stupidly slow", "",
             f"Pulled: over {PULL_MS:.0f} ms a frame on the fastest way (timed twice, or estimated far over); "
-            "recipes that would run one at that size or bigger are refused. "
+            "the Build page warns on a step that would run one at that size or bigger (it still runs). "
             "Slow next to others of their kind (times are a frame's; next to an AI step's tens to hundreds of "
             "ms, a few ms is still little). The Build page flags the models and tools listed here.", ""]
     if not items:
@@ -322,9 +322,9 @@ def flag(path: Path, key: str) -> str | None:
 # ------------------------------------------------ pulled: over 300 ms a frame
 # A model or tool that takes longer than this a frame on its fastest way,
 # timed twice so it isn't a one-off, is pulled at that size and bigger: the
-# speed tests say so and don't try bigger sizes, and a recipe that would run
-# it there is refused (engine.check_pattern). Sizes not timed are estimated
-# from the nearest timed one, time growing with the pixels.
+# speed tests say so and don't try bigger sizes, and the Build page warns on
+# a step that would run it there (engine.placement); it still runs. Sizes not
+# timed are estimated from the nearest timed one, time growing with the pixels.
 
 
 def frame_times(report) -> dict:
@@ -390,4 +390,4 @@ def too_slow(path: Path, key: str, w: int, h: int) -> str | None:
     ms, size, exact = got
     t = f"{ms / 1000:.1f} s" if ms >= 1000 else f"{ms:.0f} ms"
     how = "timed" if exact else f"estimated from {size}"
-    return f"{t} a frame at {w}x{h} ({how}), over {PULL_MS:.0f} ms: pulled"
+    return f"{t} a frame at {w}x{h} ({how}), over {PULL_MS:.0f} ms"
