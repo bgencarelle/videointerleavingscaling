@@ -220,7 +220,7 @@ ENGINE_MODELS = ["w2x-photo", "w2x-cunet", "rcugan-x2", "rcugan-x4", "realesr-an
                  "sain-x2-jpeg", "irn-x2"]
 
 
-def engines(models, mids=None, frames: int = 4, say=None) -> list[dict]:
+def engines(models, mids=None, frames: int = 4, say=None, limit: float | None = None) -> list[dict]:
     """For each model, in half precision at the loop size: GPU against the
     Neural Engine, the way a pass chooses (models/engines.py), but timed
     afresh whatever an earlier run chose. One conversion per model, so the
@@ -232,14 +232,21 @@ def engines(models, mids=None, frames: int = 4, say=None) -> list[dict]:
         from .models.coreml import unavailable_reason
         say(f"no Neural Engine here ({unavailable_reason() or dev.type}): nothing to compare")
         return []
+    from .models import coreml as cm
     eng.RETEST = True
+    old = cm.PREPARE_LIMIT, cm.PREPARE_SAY
+    cm.PREPARE_SAY = say                       # progress while Core ML prepares a model
+    if limit is not None:
+        cm.PREPARE_LIMIT = limit
     x = test_frames(frames, LOOP).to(dev)
     out = []
+    todo = mids or [m for m in ENGINE_MODELS if models.is_downloaded(m)]
     try:
-        for mid in mids or [m for m in ENGINE_MODELS if models.is_downloaded(m)]:
+        for k, mid in enumerate(todo, 1):
             if not models.is_downloaded(mid):
                 say(f"{mid}: not downloaded, skipped")
                 continue
+            say(f"[{k}/{len(todo)}] {mid}: GPU against the Neural Engine at {LOOP.width}x{LOOP.height} …")
             t0 = time.time()
             try:
                 if models.catalog[mid].family == "irn":
@@ -263,6 +270,11 @@ def engines(models, mids=None, frames: int = 4, say=None) -> list[dict]:
                         r.picker.chosen.clear()
                     r(x)
                     notes = [n for n in r.notes if "frames" in n]
+                    if getattr(r, "picker", None) is not None and (LOOP.height, LOOP.width) in r.picker.chosen:
+                        choice = "ne" if r.picker.chosen[(LOOP.height, LOOP.width)] is not None else "gpu"
+                        eng.save_tool_choice(r.picker.folder, f"model|{mid}|small", choice, dev, "speedtest --engines")
+                        say(f"{mid}: passes will use the {'Neural Engine' if choice == 'ne' else 'GPU'} "
+                            "for it up to a megapixel (saved as the test's choice)")
             except Exception as e:  # noqa: BLE001
                 notes = [f"{mid}: failed ({type(e).__name__}: {str(e)[:120]})"]
             for n in notes or [f"{mid}: no engine choice made (frames too big, or no picker)"]:
@@ -270,6 +282,7 @@ def engines(models, mids=None, frames: int = 4, say=None) -> list[dict]:
                 out.append({"model": mid, "note": n})
     finally:
         eng.RETEST = False
+        cm.PREPARE_LIMIT, cm.PREPARE_SAY = old
     return out
 
 
@@ -386,7 +399,38 @@ def tiles(models, mids=None, sizes=None, tile: int = 512, overlap: int = 16, fra
             del x, ref
             if dev.type == "mps":
                 torch.mps.empty_cache()
+        if getattr(r.picker, "folder", None) is not None:
+            _save_tiles_choices(mid, [r_ for r_ in out if r_.get("model") == mid], r.picker.folder, dev, say)
     return out
+
+
+def _save_tiles_choices(mid, rows, folder, dev, say):
+    """The test's verdict for a model, from the sizes it timed: up to a
+    megapixel, the Neural Engine on whole frames against the GPU; over it,
+    tiles of engines.TILE against the GPU; each by the pass rule, the most
+    sizes deciding (a tie: the GPU)."""
+    from .models import engines as eng
+
+    def verdict(rows_, ms_key, diff_key):
+        votes = [r_[ms_key] <= r_["gpu_ms"] * eng.RULE and r_[diff_key] <= eng.ACCURACY * 255
+                 for r_ in rows_ if ms_key in r_]
+        return None if not votes else sum(votes) > len(votes) / 2
+    small = [r_ for r_ in rows if _px(r_["size"]) <= eng.MAX_PIXELS]
+    big = [r_ for r_ in rows if _px(r_["size"]) > eng.MAX_PIXELS and r_.get("tile") == eng.TILE]
+    for cls, rows_, ms_key, diff_key, ne in (("small", small, "whole_ms", "whole_diff", "ne"),
+                                             ("big", big, "tiles_ms", "tiles_diff", "tiles")):
+        v = verdict(rows_, ms_key, diff_key)
+        if v is None:
+            continue
+        choice = ne if v else "gpu"
+        eng.save_tool_choice(folder, f"model|{mid}|{cls}", choice, dev, "speedtest --tiles")
+        say(f"{mid}: passes will use the {'GPU' if choice == 'gpu' else 'Neural Engine' + (' in tiles' if ne == 'tiles' else '')} "
+            f"for it {'up to' if cls == 'small' else 'over'} a megapixel (saved as the test's choice)")
+
+
+def _px(size: str) -> int:
+    w, h = map(int, size.split("x"))
+    return w * h
 
 
 # ------------------------------------------- every tool on the Neural Engine
@@ -411,6 +455,9 @@ def neural_cases(only: set | None = None) -> list[dict]:
                 continue
             seen.add(key)
         keep.append(c)
+    if not only or "hold" in only:   # runs after every step in every cycle, so it adds up
+        keep.append({"kind": "hold", "step": {"op": "hold"}, "size": LOOP,
+                     "label": f"colour hold (old style) at {LOOP.width}"})
     if not only or "compress" in only:
         keep.append({"kind": "compress", "step": {"op": "compress", "format": "jpeg", "quality": 50},
                      "size": LOOP, "label": "every compression format"})
@@ -448,7 +495,41 @@ class _StepNet(torch.nn.Module):
         self.step, self.ctx = step, ctx
 
     def forward(self, x):
-        return apply_step(x, dict(self.step), self.ctx)
+        return _run_case(x, self.step, self.ctx)
+
+
+def _save_step_choice(st, size, row, dev, say):
+    """The test's verdict for a tool that passes can move (nesteps.movable),
+    for every size it shrinks / enlarges / keeps (engines.step_class)."""
+    from .models import default_weights_dir
+    from .models import engines as eng
+    from .nesteps import movable
+    if not movable(st) or "out" not in row or row.get("now") != "GPU":
+        return
+    choice = "ne" if row["result"].startswith("Neural Engine as fast") else "gpu"
+    key = eng.step_class(st, size.width, size.height, *row["out"])
+    eng.save_tool_choice(Path(default_weights_dir()) / "coreml", key, choice, dev, "speedtest --neural")
+    say(f"    saved as the test's choice: passes will run {key.split('|', 1)[1].replace('|', ' ')} on the "
+        f"{'Neural Engine' if choice == 'ne' else 'GPU'}")
+
+
+def _run_case(x, step, ctx):
+    """A step as a pass runs it; for the old-style colour hold, x holds a
+    step's output and its input side by side in its channels (6 of them),
+    and the hold runs as after a step on the stored values."""
+    if step["op"] == "hold":
+        from .engine import _held_step
+        return _held_step(x[:, :3], x[:, 3:], ctx, True)
+    return apply_step(x, step, ctx)
+
+
+def _case_frames(n, size, step):
+    x = test_frames(n, size)
+    if step["op"] == "hold":   # an output that drifted a little from its input, as steps do
+        y = (x * 0.97 + 0.01 + 0.01 * torch.roll(x, 1, -1)).clamp(0, 1)
+        y = (y * 255).round() / 255
+        return torch.cat([y, x], 1)
+    return x
 
 
 def neural(only: set | None = None, frames: int = 16, limit: float = 120.0, say=None) -> list[dict]:
@@ -487,18 +568,19 @@ def neural(only: set | None = None, frames: int = 16, limit: float = 120.0, say=
                 out.append({"label": c["label"], "result": f"not PyTorch ({why})"})
                 continue
             row = {"label": c["label"], "size": f"{size.width}x{size.height}"}
-            x = test_frames(frames, size)
-            now = placement(None, dev, "fp16", st, size.width, size.height)["label"]
+            x = _case_frames(frames, size, st)
+            now = ("GPU" if dev.type in ("mps", "cuda") else "CPU") if st["op"] == "hold" else \
+                placement(None, dev, "fp16", st, size.width, size.height)["label"]
             run_dev = dev if now == "GPU" else torch.device("cpu")
             fuse.set_enabled(None)
             ctx = StepContext(src=SRC, transfer=Transfer(), light="encoded", rounding="srgb",
-                              resizer=KernelResizer(), models=None, loop=LOOP, hold_method="off")
+                              resizer=KernelResizer(), models=None, loop=LOOP, hold_method="off", cycle=1)
             try:
                 xd = x.to(run_dev)
-                ref = apply_step(xd, st, ctx); _sync(run_dev)
+                ref = _run_case(xd, st, ctx); _sync(run_dev)
 
                 def go():
-                    out = apply_step(xd, st, ctx); _sync(run_dev)
+                    out = _run_case(xd, st, ctx); _sync(run_dev)
                     return out
                 row["now_ms"], ref = _median_ms(go, frames)
                 row["now"] = now
@@ -509,16 +591,16 @@ def neural(only: set | None = None, frames: int = 16, limit: float = 120.0, say=
             try:
                 fuse.set_enabled(False)                     # plain PyTorch, which tracing can follow
                 ctx_cpu = StepContext(src=SRC, transfer=Transfer(), light="encoded", rounding="srgb",
-                                      resizer=KernelResizer(), models=None, loop=LOOP, hold_method="off")
+                                      resizer=KernelResizer(), models=None, loop=LOOP, hold_method="off", cycle=1)
                 with torch.no_grad():
-                    apply_step(x[:1].clone(), st, ctx_cpu)  # its weights built first, so they're constants in the graph
+                    _run_case(x[:1].clone(), st, ctx_cpu)  # its weights built first, so they're constants in the graph
                     traced = torch.export.export(_StepNet(st, ctx_cpu), (x[:1].clone(),), strict=False).run_decompositions({})
-                    if not torch.equal(traced.module()(x[1:2].clone()), apply_step(x[1:2].clone(), st, ctx_cpu)):
+                    if not torch.equal(traced.module()(x[1:2].clone()), _run_case(x[1:2].clone(), st, ctx_cpu)):
                         raise RuntimeError("its PyTorch can't be captured as a fixed network (it depends on the picture)")
                 t0 = time.time()
                 say(f"{head}: converting for the Neural Engine …")
                 pkg = folder / f"t{i}.mlpackage"
-                ml = build(traced, (1, 3, size.height, size.width), pkg, "fp16", "ne", limit=limit, say=say)
+                ml = build(traced, tuple(x[:1].shape), pkg, "fp16", "ne", limit=limit, say=say)
                 row["convert_s"] = round(time.time() - t0, 1)
                 ml(x[:1])
                 row["ne_ms"], y = _median_ms(lambda: ml(x), frames)
@@ -530,14 +612,17 @@ def neural(only: set | None = None, frames: int = 16, limit: float = 120.0, say=
                 row["values_off"] = round(float((d > 0).float().mean()) * 100, 2)   # percent of 8-bit values
                 row["max_off"] = int(d.max())
                 row["result"] = _verdict(row["now_ms"], row["ne_ms"], now, row["values_off"] / 100, row["max_off"])
+                row["out"] = [int(r8.shape[-1]), int(r8.shape[-2])]
                 say(f"{head}: {now} {row['now_ms']} ms a frame, Neural Engine {row['ne_ms']} ms "
                     f"(converted in {row['convert_s']} s); {row['values_off']}% of values differ, "
                     f"by up to {row['max_off']} levels: {row['result']}")
             except Exception as e:  # noqa: BLE001
                 msg = str(e).splitlines()[0][:160] if str(e) else type(e).__name__
                 row["result"] = f"doesn't convert: {msg}"
+                row["out"] = [int(ref.shape[-1]), int(ref.shape[-2])]
                 say(f"{head}: {now} {row.get('now_ms')} ms a frame; doesn't run on the Neural Engine: {msg}")
             out.append(row)
+            _save_step_choice(st, size, row, dev, say)
     finally:
         fuse.set_enabled(was)
         import shutil

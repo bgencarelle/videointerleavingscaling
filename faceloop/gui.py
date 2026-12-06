@@ -842,9 +842,9 @@ class App:
                 info = self.source_info(src)
                 from .engine import placement
 
-                def engine_of(st, w, h):
+                def engine_of(st, w, h, ow=None, oh=None):
                     try:
-                        return placement(self.models, self.device, r.precision, st, w, h)
+                        return placement(self.models, self.device, r.precision, st, w, h, ow, oh)
                     except Exception:  # noqa: BLE001  (only a note for the GUI)
                         return None
                 p = plan_sizes(r, Size(info["width"], info["height"]), self.models, engine_of)

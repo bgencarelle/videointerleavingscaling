@@ -63,6 +63,8 @@ def test_engines_compares_and_reports(monkeypatch):
     monkeypatch.setattr(engines.VSRPicker, "_coreml", fake_vsr)
     monkeypatch.setattr(engines.EnginePicker, "_save", lambda *a: None)
     monkeypatch.setattr(engines.VSRPicker, "_save", lambda *a: None)
+    saved = []
+    monkeypatch.setattr(engines, "save_tool_choice", lambda *a: saved.append(a[1:3]))   # not into weights/
     if "basicvsr-reds4" in mids:   # on the CPU the network stays in full precision and gets no picker
         net = mm.get_vsr("basicvsr-reds4", torch.device("cpu"), "fp16")
         engines.attach_vsr(net, "basicvsr-reds4", mm.weights_dir / "x.pth", mm.weights_dir / "coreml")
@@ -71,6 +73,8 @@ def test_engines_compares_and_reports(monkeypatch):
     assert {r["model"] for r in rows} == set(mids)
     assert all(("Neural Engine" in r["note"] or "PyTorch" in r["note"]) and "24x32" in r["note"] for r in rows), rows
     assert engines.RETEST is False
+    if "w2x-photo" in mids:
+        assert ("model|w2x-photo|small", "ne") in saved        # the test's choice, for passes to follow
 
 
 def test_neural_lists_every_tool_and_captures_them_as_networks():
@@ -114,3 +118,49 @@ def test_neural_verdict_is_the_pass_rule():
     assert _verdict(0.09, 0.1, "GPU") == "GPU faster: would stay"
     assert _verdict(1.0, 4.0, "CPU") == "CPU faster: would stay"
     assert _verdict(1.0, 0.5, "GPU", share=0.4, worst=25).startswith("values too far off")
+
+
+def test_neural_includes_the_old_style_hold():
+    """The old-style colour hold runs after every step: --neural times it
+    too, captured with a step's output and input side by side."""
+    import torch
+
+    from faceloop import fuse
+    from faceloop.colour import Transfer
+    from faceloop.engine import StepContext
+    from faceloop.kernels import KernelResizer
+    from faceloop.speedtest import LOOP, SRC, _case_frames, _run_case, _StepNet, neural_cases
+    assert any(c["step"]["op"] == "hold" for c in neural_cases())
+    assert [c["kind"] for c in neural_cases({"hold"})] == ["hold"]
+    st = {"op": "hold"}
+    ctx = StepContext(src=SRC, transfer=Transfer(), light="encoded", rounding="srgb", resizer=KernelResizer(),
+                      models=None, loop=LOOP, hold_method="off", cycle=1)
+    x = _case_frames(2, LOOP, st)
+    assert x.shape[1] == 6
+    was = fuse.ENABLED
+    fuse.set_enabled(False)
+    try:
+        with torch.no_grad():
+            _run_case(x[:1].clone(), st, ctx)
+            ep = torch.export.export(_StepNet(st, ctx), (x[:1].clone(),), strict=False)
+            assert torch.equal(ep.module()(x[1:2].clone()), _run_case(x[1:2].clone(), st, ctx))
+    finally:
+        fuse.set_enabled(was)
+
+
+def test_configure_runs_every_choosing_test(monkeypatch, tmp_path):
+    """speedtest --configure: --engines for every model, --tiles for the image
+    models over a megapixel (no whole frames), --neural; one report."""
+    import json
+
+    from faceloop import __main__ as m
+    from faceloop import speedtest
+    calls = []
+    monkeypatch.setattr(speedtest, "engines", lambda mm, mids, **k: calls.append(("engines", len(mids))) or [])
+    monkeypatch.setattr(speedtest, "tiles", lambda mm, mids, sizes, **k: calls.append(("tiles", k["whole"], [s.width for s in sizes])) or [])
+    monkeypatch.setattr(speedtest, "neural", lambda only, **k: calls.append(("neural", only)) or [])
+    out = tmp_path / "r.json"
+    assert m.main(["speedtest", "--configure", "--out", str(out)]) == 0
+    assert [c[0] for c in calls] == ["engines", "tiles", "neural"]
+    assert calls[1][1:] == (False, [1080, 1616]) and calls[2][1] is None
+    assert set(json.loads(out.read_text())) == {"engines", "tiles", "neural"}

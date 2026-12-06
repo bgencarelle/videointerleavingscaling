@@ -1213,7 +1213,7 @@ def plan_sizes(recipe: Recipe, src: Size, models=None, engine_of=None) -> dict:
                 if why:
                     rows[-1]["note"] = why + ": the pass would stop here"
             if engine_of is not None:
-                rows[-1]["engine"] = engine_of(st, before.width, before.height)
+                rows[-1]["engine"] = engine_of(st, before.width, before.height, after.width, after.height)
         if rows and orient_net(steps):
             back = f"then turned / mirrored back to {cur.width}×{cur.height} (automatic)"
             rows[-1]["note"] = (rows[-1]["note"] + "; " if rows[-1]["note"] else "") + back
@@ -1855,7 +1855,8 @@ def _describe_step(s: dict) -> str:
     return f"{s['op']}->{w}"
 
 
-def placement(models, device: torch.device, precision: str, step: dict, w: int, h: int) -> dict | None:
+def placement(models, device: torch.device, precision: str, step: dict, w: int, h: int,
+              ow: int | None = None, oh: int | None = None) -> dict | None:
     """Where a step runs, for the GUI: {"where": "ne" | "gpu" | "cpu" | "full" |
     "first", "label", "why"}. AI steps: models.engines.planned (from what
     earlier runs timed). The rest are fixed by the tool: PyTorch steps run on
@@ -1881,6 +1882,13 @@ def placement(models, device: torch.device, precision: str, step: dict, w: int, 
         if got == "torch":
             return {**gpu, "why": f"an earlier pass timed it at {w}×{h}: faster on the GPU, or the Neural "
                                   "Engine couldn't run it"}
+        if ow is not None:
+            test = eng.tool_choice(Path(models.weights_dir) / "coreml", eng.step_class(step, w, h, ow, oh), device)
+            if test == "ne":
+                return {"where": "ne", "label": "Neural Engine",
+                        "why": "the speed test chose the Neural Engine for this tool (its values can come out a level apart)"}
+            if test == "gpu":
+                return {**gpu, "why": "the speed test chose the GPU for this tool"}
         return {"where": "first", "label": "GPU, timed on first run",
                 "why": f"not run at {w}×{h} yet: the first pass times it on the GPU and the Neural Engine, and moves it "
                        "if the Neural Engine is as fast or faster"}
