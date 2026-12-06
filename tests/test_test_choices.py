@@ -86,3 +86,66 @@ def test_tiles_test_saves_a_verdict_per_size_class(tmp_path):
     _save_tiles_choices("m", rows, tmp_path, torch.device("cpu"), lambda m: None)
     assert engines.tool_choice(tmp_path, "model|m|small", torch.device("cpu")) == "ne"     # two sizes of three
     assert engines.tool_choice(tmp_path, "model|m|big", torch.device("cpu")) == "gpu"
+
+
+def test_eight_bit_ways_are_compared_and_the_fastest_close_one_chosen(tmp_path, monkeypatch):
+    """speedtest --engines: PyTorch against the Neural Engine in half
+    precision and in Core ML's two 8-bit ways; the fastest that is as fast or
+    faster and within the accuracy wins; one too far off doesn't."""
+    from test_engines import _runner
+    r, p, _ = _runner(tmp_path, True)
+    built = []
+
+    def fake(hp, wp, say=None, limit=None, quant=None, calib=None):
+        built.append((quant, calib is not None))
+        off = {None: 0.0, "w8": 0.001, "w8a8": 0.5}[quant]     # 8-bit activations: far off here
+        net = p.cpu_copy
+
+        def run(x):
+            xp, h, w = r._pad_req(x)
+            with torch.no_grad():
+                return (net(xp) + off)[..., :h * 2, :w * 2]
+        return run
+    p._coreml = fake
+    times = iter([10.0, 6.0, 3.0, 1.0])                            # GPU, fp16, w8, w8a8
+    monkeypatch.setattr(engines, "_timed", lambda fn, x, repeats=2: (fn(x), next(times)))
+    x = torch.rand(2, 3, 8, 12)
+    choice, rows = engines.compare_variants(p, x, r._call_torch, 8, 12)
+    assert choice == "ne-w8"                                       # w8a8 is faster but too far off
+    assert [w["way"] for w in rows] == ["gpu", "ne", "ne-w8", "ne-w8a8"]
+    assert rows[3]["within"] is False
+    assert built == [(None, False), ("w8", True), ("w8a8", True)]  # 8-bit ways get frames to calibrate on
+
+
+def test_passes_follow_an_eight_bit_choice(tmp_path, monkeypatch):
+    from test_engines import _runner
+    _no_timing(monkeypatch)
+    r, p, calls = _runner(tmp_path, True)
+    got = []
+    real = p._coreml
+
+    def spy(hp, wp, say=None, limit=None, quant=None, calib=None):
+        got.append(quant)
+        return real(hp, wp)
+    p._coreml = spy
+    engines.save_tool_choice(p.folder, "model|toy-x2|small", "ne-w8a8", r.device, "test")
+    r(torch.rand(2, 3, 8, 12))
+    assert got == ["w8a8"] and any("8-bit" in n and "speed test" in n for n in r.notes)
+
+
+def test_eight_bit_weights_convert():
+    """Core ML's 8-bit weights on a real conversion (where coremltools is
+    installed; activations need a Mac to calibrate)."""
+    import pytest
+    pytest.importorskip("coremltools")
+    import tempfile
+    from pathlib import Path
+
+    from faceloop.models.coreml import convert
+    net = torch.nn.Sequential(torch.nn.Conv2d(3, 64, 3, padding=1), torch.nn.Conv2d(64, 64, 3, padding=1),
+                              torch.nn.Conv2d(64, 3, 3, padding=1))   # one layer over 2048 weights
+    d = Path(tempfile.mkdtemp())
+    p = convert(net, (1, 3, 16, 16), d / "q.mlpackage", "fp16", quant="w8")
+    assert p.exists()
+    import coremltools as ct
+    assert "constexpr" in str(ct.utils.load_spec(str(p)))         # the weights are stored in 8 bits

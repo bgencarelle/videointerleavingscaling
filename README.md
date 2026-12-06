@@ -100,7 +100,12 @@ NEDI and ICBI (picture-dependent), DPID and Super-xBR (Core ML's limits)
 don't, and say why; hqx, EEDI2, NNEDI3, the codecs and ffmpeg's filters
 aren't PyTorch at all. It also times the old-style colour hold, which
 runs after every step. `--only resize,video,hold` picks kinds; it writes
-`state/neural-<mac>-<date>.json`. `--engines`, `--tiles` and `--neural` also
+`state/neural-<mac>-<date>.json`. For the AI models, `--engines` and `--tiles` also try
+Core ML's own 8-bit quantization on the Neural Engine, next to half
+precision: 8-bit weights, and 8-bit weights and maths (its ranges measured
+on other frames than the timed ones); a way counts only if it's as fast as
+the GPU or faster and within the same accuracy as half precision, and the
+fastest such way is chosen. `--engines`, `--tiles` and `--neural` also
 choose: each saves its verdict per tool to `weights/coreml/choices.json` (a
 model up to a megapixel or over it; a tool shrinking, enlarging or keeping
 the size), and passes then follow it at any size of that kind without

@@ -51,7 +51,7 @@ def test_engines_compares_and_reports(monkeypatch):
     monkeypatch.setattr(speedtest, "pick_device", lambda d: torch.device("cpu"))
     monkeypatch.setattr(speedtest, "LOOP", speedtest.Size(24, 32))
 
-    def fake_model(self, hp, wp):
+    def fake_model(self, hp, wp, **kw):
         net = copy.deepcopy(self.cpu_copy)
         r = self.runner
         return lambda x: net(r._pad_req(x)[0].float())[..., :x.shape[-2] * r.scale, :x.shape[-1] * r.scale]
@@ -74,7 +74,8 @@ def test_engines_compares_and_reports(monkeypatch):
     assert all(("Neural Engine" in r["note"] or "PyTorch" in r["note"]) and "24x32" in r["note"] for r in rows), rows
     assert engines.RETEST is False
     if "w2x-photo" in mids:
-        assert ("model|w2x-photo|small", "ne") in saved        # the test's choice, for passes to follow
+        assert [k for k, _ in saved] == ["model|w2x-photo|small"]   # the test's choice, for passes to follow
+        assert any("8-bit" in m for m in lines)                     # Core ML's 8-bit ways timed too
 
 
 def test_neural_lists_every_tool_and_captures_them_as_networks():

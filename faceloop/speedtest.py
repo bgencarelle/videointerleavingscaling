@@ -266,15 +266,20 @@ def engines(models, mids=None, frames: int = 4, say=None, limit: float | None = 
                 else:
                     r = models.get(mid, dev, "fp16")
                     r.notes.clear()
-                    if getattr(r, "picker", None) is not None:
+                    if getattr(r, "picker", None) is None:
+                        r(x)
+                        notes = [n for n in r.notes if "frames" in n]
+                    else:   # half precision and Core ML's 8-bit ways, against PyTorch
+                        r.picker.remember = False
                         r.picker.chosen.clear()
-                    r(x)
-                    notes = [n for n in r.notes if "frames" in n]
-                    if getattr(r, "picker", None) is not None and (LOOP.height, LOOP.width) in r.picker.chosen:
-                        choice = "ne" if r.picker.chosen[(LOOP.height, LOOP.width)] is not None else "gpu"
+                        calib = test_frames(4, LOOP).flip(-1).to(dev)    # other frames than the timed ones
+                        choice, ways = eng.compare_variants(r.picker, x, r._call_torch, LOOP.height, LOOP.width,
+                                                            say=say, calib=calib)
+                        notes = [f"{mid} on {LOOP.width}x{LOOP.height} frames: " + "; ".join(_way_text(w_) for w_ in ways)]
                         eng.save_tool_choice(r.picker.folder, f"model|{mid}|small", choice, dev, "speedtest --engines")
-                        say(f"{mid}: passes will use the {'Neural Engine' if choice == 'ne' else 'GPU'} "
-                            "for it up to a megapixel (saved as the test's choice)")
+                        eng.forget(r.picker.folder, r.picker._key(LOOP.height, LOOP.width))
+                        say(f"{mid}: passes will use {_choice_text(choice)} for it up to a megapixel "
+                            "(saved as the test's choice)")
             except Exception as e:  # noqa: BLE001
                 notes = [f"{mid}: failed ({type(e).__name__}: {str(e)[:120]})"]
             for n in notes or [f"{mid}: no engine choice made (frames too big, or no picker)"]:
@@ -284,6 +289,23 @@ def engines(models, mids=None, frames: int = 4, say=None, limit: float | None = 
         eng.RETEST = False
         cm.PREPARE_LIMIT, cm.PREPARE_SAY = old
     return out
+
+
+def _way_text(w_: dict) -> str:
+    name = {"gpu": "GPU", "ne": "Neural Engine", "ne-w8": "Neural Engine 8-bit weights",
+            "ne-w8a8": "Neural Engine 8-bit", "tiles": "Neural Engine tiles", "tiles-w8": "tiles 8-bit weights",
+            "tiles-w8a8": "tiles 8-bit"}.get(w_["way"], w_["way"])
+    if w_.get("ms") is None:
+        return f"{name} couldn't ({w_.get('error', '')})"
+    off = "" if w_["way"] == "gpu" else f" ({w_['diff']}/255 apart{'' if w_.get('within', True) else ', too far'})"
+    return f"{name} {w_['ms']} ms{off}"
+
+
+def _choice_text(choice: str) -> str:
+    return {"gpu": "the GPU", "ne": "the Neural Engine", "ne-w8": "the Neural Engine with 8-bit weights",
+            "ne-w8a8": "the Neural Engine in 8 bits", "tiles": "the Neural Engine in tiles",
+            "tiles-w8": "the Neural Engine in tiles with 8-bit weights",
+            "tiles-w8a8": "the Neural Engine in tiles, in 8 bits"}.get(choice, choice)
 
 
 TILE_MODELS = ["w2x-photo", "realesr-general-x4v3", "span-pix-x4"]   # fast ones, so the test stays short
@@ -385,6 +407,23 @@ def tiles(models, mids=None, sizes=None, tile: int = 512, overlap: int = 16, fra
                 if d <= eng.ACCURACY * 255:
                     ways[f"Neural Engine, {t_}px tiles"] = row["tiles_ms"]
                 del y
+                if px > eng.MAX_PIXELS:   # Core ML's 8-bit ways, in the same tiles
+                    from .models.coreml import QUANTS
+                    for q in QUANTS:
+                        try:
+                            say(f"{tag}: Neural Engine, {t_}px tiles, {'8-bit weights' if q == 'w8' else '8-bit'} …")
+                            qf = r.picker._coreml(t_, t_, say=say, limit=limit, quant=q,
+                                                  calib=x[:4, :, :t_, :t_].flip(-1))
+                            ms, y = timed(lambda t, qf=qf: eng.tiled(lambda u: qf(u).to(dev, torch.float32), t,
+                                                                    r.scale, t_, overlap), x)
+                            d, _ = apart(y, ref)
+                            row[f"tiles_{q}_ms"], row[f"tiles_{q}_diff"] = round(ms, 1), round(d, 2)
+                            if d <= eng.ACCURACY * 255:
+                                ways[f"Neural Engine, {t_}px tiles, {q}"] = row[f"tiles_{q}_ms"]
+                            del y
+                        except Exception as e:  # noqa: BLE001
+                            row[f"tiles_{q}"] = f"couldn't: {str(e)[:120]}"
+                            say(f"{tag}: no {q} tiles: {str(e)[:160] or type(e).__name__}")
             best = min(ways, key=ways.get)
             row["fastest"] = best
             parts = [f"GPU {row['gpu_ms']} ms"]
@@ -393,6 +432,10 @@ def tiles(models, mids=None, sizes=None, tile: int = 512, overlap: int = 16, fra
             if "tiles_ms" in row:
                 parts.append(f"Neural Engine {t_}px tiles {row['tiles_ms']} ms ({row['tiles_diff']}/255 apart, "
                              f"{row['seam_diff']}/255 along the cuts)")
+            for q in ("w8", "w8a8"):
+                if f"tiles_{q}_ms" in row:
+                    parts.append(f"tiles {'8-bit weights' if q == 'w8' else '8-bit'} {row[f'tiles_{q}_ms']} ms "
+                                 f"({row[f'tiles_{q}_diff']}/255 apart)")
             say(f"{mid} at {row['size']}, a frame: " + "; ".join(parts) + f". Fastest: {best}"
                 + (f", {ways['GPU'] / ways[best]:.1f}x the GPU" if best != "GPU" else ""))
             out.append(row)
@@ -407,25 +450,33 @@ def tiles(models, mids=None, sizes=None, tile: int = 512, overlap: int = 16, fra
 def _save_tiles_choices(mid, rows, folder, dev, say):
     """The test's verdict for a model, from the sizes it timed: up to a
     megapixel, the Neural Engine on whole frames against the GPU; over it,
-    tiles of engines.TILE against the GPU; each by the pass rule, the most
-    sizes deciding (a tie: the GPU)."""
+    tiles of engines.TILE (in half precision, or with Core ML's 8-bit ways)
+    against the GPU. At each size the fastest way that's as fast as the GPU
+    or faster and close enough (the pass rule), else the GPU; then the way
+    most sizes chose (a tie: the GPU)."""
+    from collections import Counter
+
     from .models import engines as eng
 
-    def verdict(rows_, ms_key, diff_key):
-        votes = [r_[ms_key] <= r_["gpu_ms"] * eng.RULE and r_[diff_key] <= eng.ACCURACY * 255
-                 for r_ in rows_ if ms_key in r_]
-        return None if not votes else sum(votes) > len(votes) / 2
-    small = [r_ for r_ in rows if _px(r_["size"]) <= eng.MAX_PIXELS]
-    big = [r_ for r_ in rows if _px(r_["size"]) > eng.MAX_PIXELS and r_.get("tile") == eng.TILE]
-    for cls, rows_, ms_key, diff_key, ne in (("small", small, "whole_ms", "whole_diff", "ne"),
-                                             ("big", big, "tiles_ms", "tiles_diff", "tiles")):
-        v = verdict(rows_, ms_key, diff_key)
-        if v is None:
+    def best(r_, ways):
+        ok = [(r_[ms], name) for name, ms, diff in ways
+              if ms in r_ and r_[ms] <= r_["gpu_ms"] * eng.RULE and r_[diff] <= eng.ACCURACY * 255]
+        return min(ok)[1] if ok else "gpu"
+
+    small = [r_ for r_ in rows if _px(r_["size"]) <= eng.MAX_PIXELS and "whole_ms" in r_]
+    big = [r_ for r_ in rows if _px(r_["size"]) > eng.MAX_PIXELS and r_.get("tile") == eng.TILE and "tiles_ms" in r_]
+    for cls, rows_, ways in (("small", small, [("ne", "whole_ms", "whole_diff")]),
+                             ("big", big, [("tiles", "tiles_ms", "tiles_diff"),
+                                           ("tiles-w8", "tiles_w8_ms", "tiles_w8_diff"),
+                                           ("tiles-w8a8", "tiles_w8a8_ms", "tiles_w8a8_diff")])):
+        if not rows_:
             continue
-        choice = ne if v else "gpu"
+        votes = Counter(best(r_, ways) for r_ in rows_)
+        top = votes.most_common()
+        choice = top[0][0] if len(top) == 1 or top[0][1] > top[1][1] else "gpu"
         eng.save_tool_choice(folder, f"model|{mid}|{cls}", choice, dev, "speedtest --tiles")
-        say(f"{mid}: passes will use the {'GPU' if choice == 'gpu' else 'Neural Engine' + (' in tiles' if ne == 'tiles' else '')} "
-            f"for it {'up to' if cls == 'small' else 'over'} a megapixel (saved as the test's choice)")
+        say(f"{mid}: passes will use {_choice_text(choice)} for it {'up to' if cls == 'small' else 'over'} "
+            "a megapixel (saved as the test's choice)")
 
 
 def _px(size: str) -> int:

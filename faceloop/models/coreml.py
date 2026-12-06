@@ -107,12 +107,21 @@ def _traceable(module: torch.nn.Module) -> torch.nn.Module:
     return module
 
 
+QUANTS = ("w8", "w8a8")   # 8-bit weights; 8-bit weights and activations (calibrated on frames)
+
+
 def convert(module: torch.nn.Module, shape: tuple[int, ...], path: Path, precision: str,
-            keep_fp32: frozenset = frozenset()) -> Path:
+            keep_fp32: frozenset = frozenset(), quant: str | None = None, calib=None) -> Path:
     """Trace `module` at `shape` (on the CPU, float32) and save it as an
     ML program at `path` (.mlpackage) unless it's already there. In half
     precision, ops whose type is in `keep_fp32` stay in float32 (they then
-    run on the GPU or CPU, not the Neural Engine)."""
+    run on the GPU or CPU, not the Neural Engine).
+
+    quant, Core ML's own quantization (coremltools.optimize.coreml), on top
+    of half precision: "w8" stores the weights in 8 bits (per channel,
+    symmetric; layers under 2048 weights stay as they are); "w8a8" also runs
+    the activations in 8 bits, their ranges measured on `calib` (frames,
+    (N, C, H, W), at `shape`), which needs Core ML itself (a Mac)."""
     path = Path(path)
     if path.exists():
         return path
@@ -144,6 +153,21 @@ def convert(module: torch.nn.Module, shape: tuple[int, ...], path: Path, precisi
                                    if keep_fp32 else ct.precision.FLOAT16),
                 minimum_deployment_target=ct.target.macOS14,
             )
+            if quant:
+                import coremltools.optimize.coreml as oc
+                if quant not in QUANTS:
+                    raise ValueError(f"unknown quantization {quant!r}")
+                if quant == "w8a8":
+                    if calib is None or len(calib) == 0:
+                        raise ValueError("8-bit activations need frames to calibrate on")
+                    acfg = oc.OptimizationConfig(
+                        global_config=oc.experimental.OpActivationLinearQuantizerConfig(mode="linear_symmetric"))
+                    feed = np.float32 if isinstance(module, torch.export.ExportedProgram) else io
+                    ml = oc.experimental.linear_quantize_activations(
+                        ml, acfg, [{"x": np.ascontiguousarray(np.asarray(c, dtype=feed)[None])} for c in calib])
+                wcfg = oc.OptimizationConfig(global_config=oc.OpLinearQuantizerConfig(
+                    mode="linear_symmetric", dtype="int8", granularity="per_channel"))
+                ml = oc.linear_quantize_weights(ml, wcfg)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = Path(tempfile.mkdtemp(prefix=".tmp-", dir=path.parent)) / path.name
         ml.save(str(tmp))
@@ -217,17 +241,20 @@ PREPARE_SAY = None      # where the progress lines go when the caller gives none
 _DONE = ".prepared"     # marker next to the package: the watched load finished
 
 
-def _prepare_child(module_file: str, shape, path: str, precision: str, units: str, keep_fp32) -> None:
+def _prepare_child(module_file: str, shape, path: str, precision: str, units: str, keep_fp32,
+                   quant: str | None = None, calib_file: str | None = None) -> None:
     exported = module_file.endswith(".pt2")
     module = torch.export.load(module_file) if exported else torch.load(module_file, weights_only=False)
-    pkg = convert(module, tuple(shape), Path(path), precision, frozenset(keep_fp32))
+    calib = np.load(calib_file) if calib_file else None
+    pkg = convert(module, tuple(shape), Path(path), precision, frozenset(keep_fp32), quant, calib)
     run = CoreMLRunner(pkg, units, "fp32" if exported else precision)
     run(torch.zeros(tuple(shape)))   # the first prediction finishes the compiling
     Path(str(pkg) + _DONE).write_text("ok")
 
 
 def build(module: torch.nn.Module, shape: tuple[int, ...], path: Path, precision: str, units: str,
-          keep_fp32: frozenset = frozenset(), limit: float | None = None, say=None) -> "CoreMLRunner":
+          keep_fp32: frozenset = frozenset(), limit: float | None = None, say=None,
+          quant: str | None = None, calib=None) -> "CoreMLRunner":
     """convert + CoreMLRunner, the first time in a watched process (see
     above). say(text) gets a line every 15 s while it runs. Raises
     TimeoutError past `limit` seconds (PREPARE_LIMIT), RuntimeError if the
@@ -242,6 +269,11 @@ def build(module: torch.nn.Module, shape: tuple[int, ...], path: Path, precision
         exported = isinstance(module, torch.export.ExportedProgram)
         fd, mf = tempfile.mkstemp(suffix=".pt2" if exported else ".pt", dir=path.parent)
         os.close(fd)
+        cf = None
+        if calib is not None:
+            fd, cf = tempfile.mkstemp(suffix=".npy", dir=path.parent)
+            os.close(fd)
+            np.save(cf, np.asarray(calib, dtype=np.float32))
         try:
             try:
                 if exported:
@@ -249,10 +281,10 @@ def build(module: torch.nn.Module, shape: tuple[int, ...], path: Path, precision
                 else:
                     torch.save(module.eval().float().cpu(), mf)
             except Exception:  # noqa: BLE001  (a network that can't be handed to another process: here, unwatched, as before)
-                return CoreMLRunner(convert(module, shape, path, precision, keep_fp32), units,
+                return CoreMLRunner(convert(module, shape, path, precision, keep_fp32, quant, calib), units,
                         "fp32" if isinstance(module, torch.export.ExportedProgram) else precision)
             p = mp.get_context("spawn").Process(target=_prepare_child, daemon=True,
-                                                args=(mf, list(shape), str(path), precision, units, sorted(keep_fp32)))
+                                                args=(mf, list(shape), str(path), precision, units, sorted(keep_fp32), quant, cf))
             t0 = _time.time()
             p.start()
             while True:
@@ -270,5 +302,7 @@ def build(module: torch.nn.Module, shape: tuple[int, ...], path: Path, precision
                 raise RuntimeError(f"preparing {path.name} for the Neural Engine failed (exit {p.exitcode})")
         finally:
             Path(mf).unlink(missing_ok=True)
-    return CoreMLRunner(convert(module, shape, path, precision, keep_fp32), units,
+            if cf:
+                Path(cf).unlink(missing_ok=True)
+    return CoreMLRunner(convert(module, shape, path, precision, keep_fp32, quant, calib), units,
                         "fp32" if isinstance(module, torch.export.ExportedProgram) else precision)
