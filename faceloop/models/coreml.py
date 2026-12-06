@@ -213,6 +213,7 @@ class CoreMLRunner:
 # process has loaded and run the network, Core ML has it compiled, and
 # loading it here is quick.
 PREPARE_LIMIT = 600.0   # seconds
+PREPARE_SAY = None      # where the progress lines go when the caller gives none (speedtest --engines)
 _DONE = ".prepared"     # marker next to the package: the watched load finished
 
 
@@ -234,6 +235,7 @@ def build(module: torch.nn.Module, shape: tuple[int, ...], path: Path, precision
     import multiprocessing as mp
     import time as _time
     path = Path(path)
+    say = say or PREPARE_SAY
     if not Path(str(path) + _DONE).exists():
         limit = PREPARE_LIMIT if limit is None else limit
         path.parent.mkdir(parents=True, exist_ok=True)

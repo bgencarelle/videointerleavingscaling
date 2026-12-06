@@ -185,6 +185,20 @@ class StepEngines:
             if worst <= MAX_LEVELS:
                 self.notes.append(f"{what} runs on the Neural Engine (chosen on an earlier run)")
                 return fn
+        if before is None:   # a speed test's verdict for this tool, at any size of its kind
+            from .models.engines import step_class, tool_choice
+            one = run_op(sample[:1].clone(), step, ctx)
+            got = tool_choice(self.folder, step_class(step, w, h, one.shape[-1], one.shape[-2]), self.device)
+            if got == "gpu":
+                self.notes.append(f"{what} stays on the GPU (the speed test's choice for this tool)")
+                return None
+            if got == "ne":
+                fn = self._network(sample, step, ctx, key)
+                share, worst = self._apart(fn(sample[:1]), one, ctx)
+                if worst <= MAX_LEVELS and share <= MAX_SHARE:
+                    self.notes.append(f"{what} runs on the Neural Engine (the speed test's choice for this tool; "
+                                      f"{share:.0%} of values a level apart on a check frame)")
+                    return fn
         torch_ms, ref = _median_ms(lambda t: run_op(t.clone(), step, ctx), sample)
         fn = self._network(sample, step, ctx, key)
         ne_ms, y = _median_ms(fn, sample)

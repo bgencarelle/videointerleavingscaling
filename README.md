@@ -73,12 +73,16 @@ at an 810×1080 source and a 162×216 loop size, and writes
 `state/speedtest-<mac>-<date>.json`. `--only edi,xbr` limits it to some kinds
 (`resize`, `xbr`, `edi`, `chroma`, `video`, `model`, `irn`, `vsr`).
 `--compile` times the methods that can be fused with `torch.compile` both
-plain and fused. `--tiles` compares the GPU with the Neural Engine for a
+plain and fused. `--engines` times the GPU against the Neural Engine for a
+model of each kind at the loop size, the way a pass chooses; `--engines
+--all` does it for every model you've downloaded, so you see which reach
+the Neural Engine and, for those that don't, why. `--tiles` compares the GPU with the Neural Engine for a
 few fast models (`--models` for others) at 162×216, 405×540, 810×1080,
 1080×1440 and 1616×2160 (`--sizes` for yours): the GPU on whole frames, the
-Neural Engine on whole frames converted for each size (up to a megapixel,
-as passes can now; `--no-whole` skips it), and the Neural Engine tile by
-tile, converted once at 512×512 (`--tile`), which works at any size. Small
+Neural Engine on whole frames converted for each size (up to a megapixel;
+`--no-whole` skips it), and the Neural Engine tile by tile, converted once
+at 512×512 (`--tile`), which passes use for frames over a megapixel when
+it's as fast or faster. Small
 frames are timed in batches, as a pass runs them. It says how far each is
 from the GPU's pixels and which is fastest, writes
 `state/tiles-<mac>-<date>.json`, and changes nothing a pass does. Preparing a
@@ -94,8 +98,21 @@ values that come out different. Resizes, xBR, DCCI, interlace, squash and
 some colour resolutions convert; the pixel-art rules (bit operations),
 NEDI and ICBI (picture-dependent), DPID and Super-xBR (Core ML's limits)
 don't, and say why; hqx, EEDI2, NNEDI3, the codecs and ffmpeg's filters
-aren't PyTorch at all. `--only resize,video` picks kinds; it writes
-`state/neural-<mac>-<date>.json`. On the Mac GPU, ICBI, NEDI, xBR, Super-xBR, the 2xSaI
+aren't PyTorch at all. It also times the old-style colour hold, which
+runs after every step. `--only resize,video,hold` picks kinds; it writes
+`state/neural-<mac>-<date>.json`. `--engines`, `--tiles` and `--neural` also
+choose: each saves its verdict per tool to `weights/coreml/choices.json` (a
+model up to a megapixel or over it; a tool shrinking, enlarging or keeping
+the size), and passes then follow it at any size of that kind without
+timing, checking one frame's accuracy. A size an earlier pass already chose
+keeps its choice; a tool no test covered is timed by the pass as before.
+The verdicts count only for the torch and Core ML versions they were made
+with. `speedtest --configure` runs all three for everything, one after the
+other: every model you've downloaded at the loop size, every image model
+over a megapixel in tiles (at 1080×1440 and 1616×2160, or `--sizes`), and
+every tool that isn't AI; the first time it can take an hour or more,
+Ctrl-C stops it and what's done is kept. Run it again after updating torch
+or Core ML. On the Mac GPU, ICBI, NEDI, xBR, Super-xBR, the 2xSaI
 family and DPID are fused automatically (2x to 25x faster); the first
 frames at each new size wait a little for compiling. `FACELOOP_COMPILE=0`
 in front of the command turns that off, `=1` fuses everything fusable.

@@ -104,11 +104,33 @@ def test_failure_at_run_time_falls_back(tmp_path, fast):
     assert torch.equal(r(x), r._call_torch(x)) and p.chosen[(8, 8)] is None
 
 
-def test_big_frames_stay_on_pytorch(tmp_path, monkeypatch):
+def test_big_frames_go_in_tiles_when_as_fast(tmp_path, monkeypatch, fast):
+    """Frames over MAX_PIXELS: the network converted once at one tile size,
+    run tile by tile; the same picture as PyTorch on the whole frame, chosen
+    by the same rule and remembered as "coreml-tiles"."""
     monkeypatch.setattr(engines, "MAX_PIXELS", 50)
+    monkeypatch.setattr(engines, "TILE", 8)
+    monkeypatch.setattr(engines, "TILE_OVERLAP", 2)
     r, p, calls = _runner(tmp_path, True)
-    r(torch.rand(1, 3, 8, 8))
-    assert calls["build"] == 0 and p.chosen[(8, 8)] is None
+    x = torch.rand(2, 3, 20, 28)   # a multiple of the network's 4: whole frames need no padding to compare with
+    y = r(x)
+    assert calls["build"] == 1 and torch.allclose(y, r._call_torch(x), atol=1e-6)
+    assert any("in 8px tiles: 2.0 ms" in n for n in r.notes)
+    saved = json.loads((tmp_path / "coreml" / "engines.json").read_text())
+    assert list(saved.values()) == ["coreml-tiles"]
+    r2, p2, calls2 = _runner(tmp_path, True)                 # a later run: checks one frame
+    r2(x)
+    assert calls2["build"] == 1 and any("tiles (chosen on an earlier run" in n for n in r2.notes)
+
+
+def test_big_frames_stay_when_tiles_are_slower(tmp_path, monkeypatch):
+    monkeypatch.setattr(engines, "MAX_PIXELS", 50)
+    monkeypatch.setattr(engines, "TILE", 8)
+    times = iter([2.0, 10.0])
+    monkeypatch.setattr(engines, "_timed", lambda fn, x, repeats=2: (fn(x), next(times)))
+    r, p, _ = _runner(tmp_path, False)
+    r(torch.rand(1, 3, 20, 26))
+    assert p.chosen[(20, 26)] is None and any("stays on PyTorch" in n for n in r.notes)
 
 
 def test_only_on_a_mac_with_core_ml():

@@ -25,6 +25,8 @@ from pathlib import Path
 import torch
 
 ACCURACY = 6 / 255        # mean difference from PyTorch an engine may have
+TILE = 512                # frames over MAX_PIXELS: the Neural Engine in tiles this size …
+TILE_OVERLAP = 16         # … each one's middle kept, at least this far from a cut (tiled())
 RULE = 1.05               # the Neural Engine is used when it's as fast as PyTorch or faster: equal counts
                           # (within 5%, the timing's noise), as it frees the GPU for the rest (nesteps.py too)
 MAX_PIXELS = 1024 * 1024  # bigger frames stay on PyTorch (fixed-size Neural Engine models get unwieldy)
@@ -117,12 +119,11 @@ class EnginePicker:
         if (h, w) in self.chosen:
             return self.chosen[(h, w)]
         fn = None
-        if h * w <= MAX_PIXELS:
-            t0 = time.time()
-            try:
-                fn = self._choose(x, torch_fn)
-            finally:
-                SETUP["seconds"] += time.time() - t0
+        t0 = time.time()
+        try:
+            fn = self._choose(x, torch_fn) if h * w <= MAX_PIXELS else self._choose_tiles(x, torch_fn)
+        finally:
+            SETUP["seconds"] += time.time() - t0
         self.chosen[(h, w)] = fn
         return fn
 
@@ -146,6 +147,10 @@ class EnginePicker:
                     return fn
             except Exception:  # noqa: BLE001
                 pass
+        if before is None and not RETEST:
+            followed, fn = self._follow_test(x, torch_fn, f"model|{self.mid}|small", "ne", lambda: self._coreml(hp, wp))
+            if followed:
+                return fn
         sample = x[: min(4, x.shape[0])].float()
         try:
             ref, torch_ms = _timed(torch_fn, sample)
@@ -170,6 +175,94 @@ class EnginePicker:
             return fn
         r.notes.append(f"{what} stays on PyTorch: {torch_ms:.1f} ms per frame (Neural Engine {ms:.1f} ms, "
                        f"off by {diff * 255:.2f}/255{'' if good else ', too far off'})")
+        self._save(key, "torch")
+        return None
+
+    def _follow_test(self, x, torch_fn, key: str, ne_name: str, build):
+        """A speed test's verdict for this model (tool_choice): (True, fn)
+        when it settled it (fn None: PyTorch), (False, None) when no test
+        did, or its Neural Engine came out too far off on a check frame."""
+        h, w = x.shape[-2:]
+        what = f"{self.mid} on {w}x{h} frames"
+        got = tool_choice(self.folder, key, self.runner.device)
+        if got is None:
+            return False, None
+        if got == "gpu":
+            self.runner.notes.append(f"{what} stays on PyTorch (the speed test's choice for this model)")
+            return True, None
+        if got != ne_name:
+            return False, None
+        try:
+            fn = build()
+            one = x[:1].float()
+            diff = float((fn(one).float() - torch_fn(one).float()).abs().mean())
+        except Exception:  # noqa: BLE001
+            return False, None
+        if diff <= ACCURACY:
+            where = "on the Neural Engine" + (f" in {TILE}px tiles" if ne_name == "tiles" else "")
+            self.runner.notes.append(f"{what} runs {where} (the speed test's choice for this model; off by "
+                                     f"{diff * 255:.2f}/255 from PyTorch on a check frame)")
+            return True, fn
+        return False, None
+
+    def _choose_tiles(self, x, torch_fn):
+        """Frames over MAX_PIXELS: the same network converted once at TILE x TILE
+        and run on the Neural Engine tile by tile (tiled()), timed against
+        PyTorch on whole frames and chosen by the same rule (as fast or faster,
+        within ACCURACY). Measured on an M-series Mac mini: waifu2x 2.6-7x faster
+        at 1080x1440 and 1616x2160, the compact Real-ESRGAN 3x slower; so it's
+        timed per model and size, as the rest."""
+        h, w = x.shape[-2:]
+        r = self.runner
+        t = TILE - TILE % max(1, r.multiple_of)
+        key = self._key(h, w)
+        what = f"{self.mid} on {w}x{h} frames"
+        before = None if RETEST else self._load().get(key)
+        if before == "torch":
+            return None
+
+        def tiles_fn(fn):
+            return lambda u: tiled(fn, u, r.scale, t, TILE_OVERLAP)
+        if before == "coreml-tiles":
+            try:
+                fn = tiles_fn(self._coreml(t, t))
+                one = x[:1].float()
+                diff = float((fn(one).float() - torch_fn(one).float()).abs().mean())
+                if diff <= ACCURACY + 1 / 255:
+                    r.notes.append(f"{what} runs on the Neural Engine in {t}px tiles (chosen on an earlier run; "
+                                   f"off by {diff * 255:.2f}/255 from PyTorch on a check frame)")
+                    return fn
+            except Exception:  # noqa: BLE001
+                pass
+        if before is None and not RETEST:
+            followed, fn = self._follow_test(x, torch_fn, f"model|{self.mid}|big", "tiles",
+                                             lambda: tiles_fn(self._coreml(t, t)))
+            if followed:
+                return fn
+        sample = x[: min(2, x.shape[0])].float()     # big frames: two are enough, and memory is short
+        try:
+            ref, torch_ms = _timed(torch_fn, sample)
+        except Exception:  # noqa: BLE001
+            return None
+        try:
+            t0 = time.time()
+            fn = tiles_fn(self._coreml(t, t))
+            setup = time.time() - t0
+            out, ms = _timed(fn, sample)
+            diff = float((out.float() - ref.float()).abs().mean()) if out.shape == ref.shape else float("inf")
+        except Exception as e:  # noqa: BLE001
+            r.notes.append(f"{what} stays on PyTorch ({torch_ms:.1f} ms per frame); the Neural Engine couldn't run "
+                           f"it in tiles ({type(e).__name__}: {str(e).splitlines()[0][:100] if str(e) else ''})")
+            self._save(key, "torch")
+            return None
+        good = bool(torch.isfinite(out).all()) and diff <= ACCURACY
+        if good and ms <= torch_ms * RULE:
+            r.notes.append(f"{what} runs on the Neural Engine in {t}px tiles: {ms:.1f} ms per frame (PyTorch "
+                           f"{torch_ms:.1f} ms; off by {diff * 255:.2f}/255 on average; converted in {setup:.0f} s)")
+            self._save(key, "coreml-tiles")
+            return fn
+        r.notes.append(f"{what} stays on PyTorch: {torch_ms:.1f} ms per frame (Neural Engine in {t}px tiles "
+                       f"{ms:.1f} ms, off by {diff * 255:.2f}/255{'' if good else ', too far off'})")
         self._save(key, "torch")
         return None
 
@@ -372,7 +465,7 @@ def planned(models, device: torch.device, precision: str, step: dict, w: int, h:
     from .coreml import unavailable_reason
     if unavailable_reason() is not None:
         return {"where": where, "label": gpu, "why": f"no Neural Engine here: {unavailable_reason()}"}
-    if w * h > MAX_PIXELS:
+    if w * h > MAX_PIXELS and op != "model":
         return {"where": where, "label": gpu, "why": f"frames over {MAX_PIXELS // (1024 * 1024)} megapixel "
                                                      f"({w}×{h}) stay on the GPU"}
     tail = _versions(device)
@@ -403,12 +496,24 @@ def planned(models, device: torch.device, precision: str, step: dict, w: int, h:
         else:
             got = _remembered(models.weights_dir / "coreml" / "engines.json",
                               f"{tag_id}:{tag}|{w}x{h}|fp16|", tail)
+    if got == "coreml-tiles":
+        return {"where": "ne", "label": "Neural Engine, tiles",
+                "why": f"an earlier run timed it at {w}×{h}: the Neural Engine in {TILE}px tiles was as fast or "
+                       "faster, so it frees the GPU"}
     if got == "coreml-ne":
         return {"where": "ne", "label": "Neural Engine",
                 "why": f"an earlier run timed it at {w}×{h}: the Neural Engine was as fast or faster, so it frees the GPU"}
     if got == "torch":
         return {"where": where, "label": gpu,
                 "why": f"an earlier run timed it at {w}×{h}: the GPU was faster (or the Neural Engine couldn't run it)"}
+    if got is None and op == "model":
+        test = tool_choice(models.weights_dir / "coreml", f"model|{mid}|{model_class(h, w)}", device)
+        if test == "gpu":
+            return {"where": where, "label": gpu, "why": "the speed test chose the GPU for this model at this size"}
+        if test in ("ne", "tiles"):
+            return {"where": "ne", "label": "Neural Engine" + (", tiles" if test == "tiles" else ""),
+                    "why": "the speed test chose the Neural Engine for this model at this size"
+                           + (f" (in {TILE}px tiles)" if test == "tiles" else "")}
     return {"where": "first", "label": "timed on first run",
             "why": f"not run at {w}×{h} yet: the first run times the GPU and the Neural Engine and uses the Neural Engine if it's as fast or faster; the log says which"}
 
@@ -450,3 +555,54 @@ def tiled(fn, x: torch.Tensor, scale: int, tile: int, overlap: int = 16, batch: 
                 outs[k, :, (y0 - wy) * s:(y1 - wy) * s, (x0 - wx) * s:(x1 - wx) * s]
         del outs
     return out
+
+
+# ------------------------------------------- the speed tests' choices
+# speedtest --engines / --tiles / --neural write a verdict per tool here
+# (weights/coreml/choices.json): a model up to a megapixel ("small") or over
+# it ("big"), a tool shrinking, enlarging or keeping the size. A pass then
+# follows it for that tool at any size of its kind, without timing (one
+# frame's accuracy checked); a size an earlier pass already chose keeps its
+# choice, and a tool no test has covered is timed by the pass as before.
+# A verdict holds only for the versions it was made with.
+def _choices_path(folder: Path) -> Path:
+    return Path(folder) / "choices.json"
+
+
+def tool_choice(folder: Path, key: str, device: torch.device):
+    """"ne" | "tiles" | "gpu", or None (no test has covered it here)."""
+    try:
+        got = json.loads(_choices_path(folder).read_text()).get(key)
+    except Exception:  # noqa: BLE001
+        return None
+    if not got or got.get("versions") != _versions(device):
+        return None
+    return got.get("choice")
+
+
+def save_tool_choice(folder: Path, key: str, choice: str, device: torch.device, source: str) -> None:
+    p = _choices_path(folder)
+    try:
+        data = json.loads(p.read_text())
+    except Exception:  # noqa: BLE001
+        data = {}
+    data[key] = {"choice": choice, "versions": _versions(device), "from": source,
+                 "when": time.strftime("%Y-%m-%d %H:%M")}
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def model_class(h: int, w: int) -> str:
+    return "small" if h * w <= MAX_PIXELS else "big"
+
+
+def step_class(step: dict, w: int, h: int, ow: int, oh: int) -> str:
+    """The tool and which way it goes: 'step|resize|lanczos|shrink'."""
+    name = step.get("method") or step.get("mode") or step.get("format") or ""
+    way = "same" if (ow, oh) == (w, h) else "shrink" if ow * oh < w * h else "grow"
+    return f"step|{step['op']}|{name}|{way}"

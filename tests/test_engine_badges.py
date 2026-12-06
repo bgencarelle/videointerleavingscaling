@@ -34,7 +34,7 @@ def test_badges_say_neural_engine_gpu_or_not_yet(tmp_path, monkeypatch):
     assert engines.planned(mm, mps, "fp16", st, 32, 24)["where"] == "first"
     full = engines.planned(mm, mps, "fp32", st, 64, 48)
     assert full["where"] == "full" and "no Neural Engine" in full["why"]
-    assert engines.planned(mm, mps, "fp16", st, 2048, 2048)["where"] == "gpu"          # too big for it
+    assert engines.planned(mm, mps, "fp16", st, 2048, 2048)["where"] == "first"        # big: tiles, timed first
     assert engines.planned(mm, torch.device("cpu"), "fp16", st, 64, 48)["where"] == "cpu"
     assert engines.planned(mm, mps, "fp16", {"op": "resize", "method": "area", "width": 8}, 64, 48) is None
 
@@ -49,7 +49,7 @@ def test_plan_sizes_carries_the_badge(tmp_path, monkeypatch):
                                            {"op": "resize", "method": "area", "width": "loop"}]},
                           "pattern": ["A"], "iterations": 2, "save_every": 2, "finish": []})
     from faceloop.engine import placement
-    p = plan_sizes(r, Size(128, 96), mm, lambda st, w, h: placement(mm, mps, r.precision, st, w, h))
+    p = plan_sizes(r, Size(128, 96), mm, lambda st, w, h, ow=None, oh=None: placement(mm, mps, r.precision, st, w, h, ow, oh))
     rows = p["cycles"]["A"]
     assert rows[0]["engine"]["where"] == "ne" and rows[1]["engine"]["label"].startswith("GPU")
 
@@ -167,3 +167,27 @@ def test_classic_step_badge_after_it_moved(tmp_path, monkeypatch):
     p.write_text(json.dumps(data))
     assert placement(mm, mps, "fp16", st, 48, 64)["label"] == "Neural Engine"
     assert placement(mm, mps, "fp16", {**st, "method": "lanczos"}, 48, 64)["where"] == "first"
+
+
+def test_tiles_badge(tmp_path, monkeypatch):
+    mm, mps = _setup(tmp_path, monkeypatch)
+    p = tmp_path / "coreml" / "engines.json"
+    data = json.loads(p.read_text())
+    tag = engines._weights_tag(tmp_path / mm.catalog["w2x-photo"].files[0]["path"])
+    data[f"w2x-photo:{tag}|1616x2160|fp16|torch.float16" + engines._versions(mps)] = "coreml-tiles"
+    p.write_text(json.dumps(data))
+    b = engines.planned(mm, mps, "fp16", {"op": "model", "model": "w2x-photo"}, 1616, 2160)
+    assert b["label"] == "Neural Engine, tiles" and b["where"] == "ne"
+
+
+def test_badges_show_the_tests_choice(tmp_path, monkeypatch):
+    from faceloop.engine import placement
+    mm, mps = _setup(tmp_path, monkeypatch)
+    folder = tmp_path / "coreml"
+    engines.save_tool_choice(folder, "model|w2x-photo|big", "tiles", mps, "test")
+    engines.save_tool_choice(folder, "step|resize|lanczos|grow", "ne", mps, "test")
+    b = engines.planned(mm, mps, "fp16", {"op": "model", "model": "w2x-photo"}, 1616, 2160)
+    assert b["label"] == "Neural Engine, tiles" and "speed test" in b["why"]
+    st = {"op": "resize", "method": "lanczos", "width": 64}
+    assert placement(mm, mps, "fp16", st, 32, 24, 64, 48)["label"] == "Neural Engine"
+    assert placement(mm, mps, "fp16", st, 64, 48, 32, 24)["where"] == "first"      # shrinking: not tested

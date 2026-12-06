@@ -533,6 +533,48 @@ def cmd_update(args):
     return 1
 
 
+def _configure(args) -> int:
+    """speedtest --configure: every test that chooses an engine, one after the
+    other, so every tool's choice is made (weights/coreml/choices.json):
+    every model downloaded at the loop size, the image models over a
+    megapixel in tiles, and every tool that isn't AI."""
+    import json
+    import signal
+    import time
+
+    from . import speedtest
+    from .models import ModelManager
+    from .sizes import Size
+    signal.signal(signal.SIGINT, signal.SIG_DFL)   # Ctrl-C stops it, even inside Core ML
+    mm = ModelManager()
+    have = sorted(m for m in mm.catalog if mm.is_downloaded(m))
+    image = [m for m in have if mm.catalog[m].family not in ("irn", "vsr")]
+    sizes = ([Size(*map(int, z.lower().split("x"))) for z in args.sizes.split(",")] if args.sizes
+             else [Size(1080, 1440), Size(1616, 2160)])
+    t0 = time.time()
+    print(f"configuring: 1/3 {len(have)} models, GPU against the Neural Engine up to a megapixel; "
+          f"2/3 {len(image)} image models over a megapixel, in {args.tile}px tiles; 3/3 every tool that isn't AI. "
+          f"Each model or tool met for the first time is prepared for the Neural Engine (up to {args.limit:.0f} s "
+          "each), so the first time this can take an hour or more; Ctrl-C stops it, and what's done is kept.",
+          flush=True)
+    print("\n== 1/3 models up to a megapixel", flush=True)
+    rep = {"engines": speedtest.engines(mm, have, limit=args.limit)}
+    print("\n== 2/3 image models over a megapixel, in tiles", flush=True)
+    rep["tiles"] = speedtest.tiles(mm, image, sizes, tile=args.tile, frames=2, limit=args.limit, whole=False)
+    print("\n== 3/3 every tool that isn't AI", flush=True)
+    rep["neural"] = speedtest.neural(None, limit=args.limit)
+    out = Path(args.out) if args.out else speedtest.default_path().with_name(
+        speedtest.default_path().name.replace("speedtest-", "configure-"))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(rep, indent=1))
+    choices = mm.weights_dir / "coreml" / "choices.json"
+    made = len(json.loads(choices.read_text())) if choices.exists() else 0
+    print(f"\ndone in {(time.time() - t0) / 60:.0f} min; " + (f"{made} choices in {choices}, passes follow them"
+                                                               if made else "no choices made")
+          + f"; report: {out}")
+    return 0
+
+
 def cmd_speedtest(args):
     import json
     from . import speedtest
@@ -541,6 +583,8 @@ def cmd_speedtest(args):
     from .throttle import cap_gpu_memory
     if pick_device(None).type == "mps":
         cap_gpu_memory(4.0)
+    if args.configure:
+        return _configure(args)
     if args.neural:
         import signal
         signal.signal(signal.SIGINT, signal.SIG_DFL)
@@ -568,7 +612,13 @@ def cmd_speedtest(args):
         print(f"\nreport: {out}")
         return 0
     if args.engines:
-        rows = speedtest.engines(ModelManager(), args.models.split(",") if args.models else None)
+        import signal
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        mm = ModelManager()
+        mids = args.models.split(",") if args.models else None
+        if args.all:   # every model downloaded: which ones reach the Neural Engine, and why not
+            mids = sorted(m for m, i in mm.catalog.items() if mm.is_downloaded(m))
+        rows = speedtest.engines(mm, mids, limit=args.limit)
         out = Path(args.out) if args.out else speedtest.default_path().with_name(
             speedtest.default_path().name.replace("speedtest-", "engines-"))
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -636,15 +686,19 @@ def main(argv=None):
     t.add_argument("--engines", action="store_true",
                    help="only GPU against Neural Engine, in half precision, for a model of each kind")
     t.add_argument("--models", default=None, help="with --engines or --tiles: comma list of model ids instead")
+    t.add_argument("--all", action="store_true", help="with --engines: every model you've downloaded")
     t.add_argument("--tiles", action="store_true",
                    help="only: GPU against the Neural Engine (whole frames and tiles) for a few models at small and big sizes")
     t.add_argument("--sizes", default=None, help="with --tiles: comma list of frame sizes (default 162x216,405x540,810x1080,1080x1440,1616x2160)")
     t.add_argument("--tile", type=int, default=512, help="with --tiles: tile size in pixels (default 512)")
+    t.add_argument("--configure", action="store_true",
+                   help="every test that chooses an engine, one after the other (--engines --all, --tiles for "
+                        "every image model over a megapixel, --neural), so passes follow their choices")
     t.add_argument("--neural", action="store_true",
                    help="only: every tool that isn't AI converted for the Neural Engine, timed against how it runs now (--only to pick kinds)")
     t.add_argument("--no-whole", action="store_true",
                    help="with --tiles: skip the Neural Engine on whole frames (one conversion per size)")
-    t.add_argument("--limit", type=float, default=300, help="with --tiles / --neural: seconds Core ML may take preparing a network (default 300)")
+    t.add_argument("--limit", type=float, default=300, help="with --engines / --tiles / --neural: seconds Core ML may take preparing a network (default 300)")
     args = p.parse_args(argv)
     return {"models": cmd_models, "selftest": cmd_selftest, "bench": cmd_bench, "run": cmd_run, "gui": cmd_gui,
             "update": cmd_update, "speedtest": cmd_speedtest, "stop": cmd_stop, "status": cmd_status}[args.cmd](args)
