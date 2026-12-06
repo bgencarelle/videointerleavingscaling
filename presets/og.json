@@ -1,0 +1,29 @@
+{
+  "name": "",
+  "lead_in": [],
+  "cycles": {
+    "A": [
+      {
+        "op": "resize",
+        "method": "bicubic",
+        "width": 162
+      },
+      {
+        "op": "model",
+        "model": "w2x-cunet-n0"
+      }
+    ]
+  },
+  "pattern": [
+    "A"
+  ],
+  "iterations": 10,
+  "save_every": 1,
+  "finish": [],
+  "rounding": "srgb",
+  "light": "encoded",
+  "precision": "fp16",
+  "output": {
+    "format": "png"
+  }
+}

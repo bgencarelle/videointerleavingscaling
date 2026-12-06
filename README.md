@@ -132,9 +132,10 @@ only when it's clearly faster (by more than the timing's noise).
 Anything over 300 ms a frame on its fastest way, timed twice so it isn't
 a one-off, is pulled at that size and bigger: the test says so and
 doesn't try bigger sizes (nor sizes estimated far over, time growing with
-the pixels), and a recipe that would run it there is refused, on the
-Build page and when a pass starts, with the time it took (or the estimate
-from the nearest timed size), from `weights/coreml/frametimes.json`. A
+the pixels), and the Build page puts a red "slow" on a step that would
+run it there, with the time it took (or the estimate from the nearest timed
+size) on hover, from `weights/coreml/frametimes.json`. It's only a
+warning: the step still runs. A
 model the GPU can't fit at a size (out of memory) isn't tried bigger, and
 the run goes on.
 `speedtest --summary` makes one for the newest report

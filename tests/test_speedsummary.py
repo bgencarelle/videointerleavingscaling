@@ -3,6 +3,7 @@ after each run."""
 import json
 
 import pytest
+import torch
 
 from faceloop import speedsummary
 
@@ -129,16 +130,18 @@ def test_frame_times_estimate_and_pull(tmp_path):
     speedsummary.save_frame_times(f, speedsummary.frame_times(rep))
     assert speedsummary.too_slow(f, "model|plk", 162, 216) is None                      # 140 ms, timed
     why = speedsummary.too_slow(f, "model|plk", 540, 720)                             # ~1.6 s, estimated
-    assert why and "estimated from 162x216" in why and "pulled" in why
+    assert why and "estimated from 162x216" in why and "over 300 ms" in why
     assert "timed" in speedsummary.too_slow(f, "model|big", 1080, 1440)
     assert speedsummary.too_slow(f, "model|nothing", 1080, 1440) is None
     items = speedsummary.outliers(rep)
     assert any(o["what"] == "big at 1080x1440" and o["why"].startswith("pulled: 4.3 s") for o in items)
 
 
-def test_a_recipe_with_a_pulled_step_is_refused(tmp_path):
-    from faceloop.engine import check_pattern
-    from faceloop.recipe import Recipe, RecipeError
+def test_a_step_over_300_ms_is_only_a_warning(tmp_path):
+    """The Build page's red "slow", with the time; the recipe still checks
+    out, so nothing stops it running."""
+    from faceloop.engine import check_pattern, placement
+    from faceloop.recipe import Recipe
     from faceloop.sizes import Size
 
     class MM:
@@ -146,10 +149,10 @@ def test_a_recipe_with_a_pulled_step_is_refused(tmp_path):
         catalog = {}
     speedsummary.save_frame_times(tmp_path / "coreml" / "frametimes.json",
                                   {"step|edi|icbi|grow": [[81 * 108, 400.0, "81x108"]]})
+    step = {"op": "edi", "method": "icbi", "scale": 2}
     r = Recipe.from_dict({"lead_in": [{"op": "resize", "method": "area", "width": 162}],
-                          "cycles": {"A": [{"op": "resize", "method": "area", "width": 81},
-                                           {"op": "edi", "method": "icbi", "scale": 2}]}, "pattern": ["A"],
+                          "cycles": {"A": [{"op": "resize", "method": "area", "width": 81}, step]}, "pattern": ["A"],
                           "iterations": 1, "save_every": 1, "finish": []})
-    with pytest.raises(RecipeError, match=r"cycle A step 2 \(edi icbi\): 400 ms a frame at 81x108 \(timed\)"):
-        check_pattern(r, Size(810, 1080), MM())
-    check_pattern(r, Size(810, 1080), None)    # no timings: nothing pulled
+    check_pattern(r, Size(810, 1080), MM())                    # no error
+    got = placement(MM(), torch.device("cpu"), "fp32", step, 81, 108, 162, 216)
+    assert got["slow"] == "400 ms a frame at 81x108 (timed), over 300 ms"
