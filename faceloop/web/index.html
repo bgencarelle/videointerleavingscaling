@@ -73,6 +73,7 @@
   .ptable td.acts { text-align: right; white-space: nowrap; }
   .badge.eng-ne { color: var(--ok); border-color: var(--ok); }
   .badge.eng-full { color: var(--bad); border-color: var(--bad); }
+  .badge.slow { color: #fff; background: var(--bad); border-color: var(--bad); }
   .badge.eng-cpu { color: var(--accent); border-color: var(--accent); }
   .badge.eng-gpu { color: #78aef0; border-color: #78aef0; }   /* as visible as the others: every step says where it runs */
   .badge.eng-first { color: var(--fg); border-style: dashed; }
@@ -1404,7 +1405,8 @@ function putAuto(el, rows) {
 // where an AI step will run (models/engines.py: planned), from what earlier runs timed
 function engineBadge(r) {
   const g = r && r.engine;
-  return g ? ` <span class="badge eng-${g.where}" title="${esc(g.why)}">${esc(g.label)}</span>` : "";
+  return (g ? ` <span class="badge eng-${g.where}" title="${esc(g.why)}">${esc(g.label)}</span>` : "")
+    + (g && g.slow ? ` <span class="badge slow" title="${esc("the speed tests flagged it: " + g.slow)}">slow</span>` : "");
 }
 
 function putSizes(el, rows, list, landLabel) {

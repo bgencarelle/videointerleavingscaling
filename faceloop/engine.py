@@ -1050,7 +1050,39 @@ def check_pattern(recipe: Recipe, src: Size, models=None) -> tuple[dict, set]:
         side = int((sim["lead_biggest"] / (src.width * src.height)) ** 0.5 * 10) / 10
         raise RecipeError(f"the lead-in makes frames {side}x the source's size on each side, which would need "
                           f"about {need / 1024 ** 3:.0f} GB for one frame; use a smaller scale there, or shrink first")
+    pulled = pulled_steps(recipe, src, models)
+    if pulled:
+        raise RecipeError("; ".join(pulled))
     return cycles, auto
+
+
+def pulled_steps(recipe: Recipe, src: Size, models=None) -> list[str]:
+    """The steps the speed tests pulled at the size they'd run at: over
+    speedsummary.PULL_MS a frame on their fastest way, timed or estimated
+    from the nearest timed size (weights/coreml/frametimes.json)."""
+    wd = getattr(models, "weights_dir", None)
+    path = Path(wd) / "coreml" / "frametimes.json" if wd is not None else None
+    if path is None or not path.exists():
+        return []
+    from . import speedsummary
+    from .models import engines as eng
+    p = plan_sizes(recipe, src, models)
+    parts = [("lead-in", recipe.lead_in, p["lead_in"])]
+    parts += [(f"cycle {k}", recipe.cycles[k], rows) for k, rows in p["cycles"].items()]
+    parts += [("finish", recipe.finish, p["finish"])]
+    out = []
+    for where, steps, rows in parts:
+        for i, (st, r) in enumerate(zip(steps, rows), 1):
+            (w, h), ow, oh = r["from"], r["width"], r["height"]
+            try:
+                key = f"model|{st['model']}" if st.get("op") == "model" else eng.step_class(st, w, h, ow, oh)
+            except Exception:  # noqa: BLE001
+                continue
+            why = speedsummary.too_slow(path, key, w, h) if key else None
+            if why:
+                name = st.get("model") or " ".join(str(st[k]) for k in ("op", "method") if st.get(k))
+                out.append(f"{where} step {i} ({name}): {why}; pick a faster one or a smaller size")
+    return out
 
 
 def describe_plan(recipe: Recipe, src: Size, models=None, cycles: dict | None = None,
@@ -1857,6 +1889,22 @@ def _describe_step(s: dict) -> str:
 
 def placement(models, device: torch.device, precision: str, step: dict, w: int, h: int,
               ow: int | None = None, oh: int | None = None) -> dict | None:
+    """Where a step runs (_placement), and "slow": why, when the speed tests'
+    summary flagged it as stupidly slow (speedsummary.outliers)."""
+    got = _placement(models, device, precision, step, w, h, ow, oh)
+    if got is None or getattr(models, "weights_dir", None) is None:
+        return got
+    from . import speedsummary
+    from .models import engines as eng
+    op = step.get("op")
+    key = (f"model|{step.get('model')}|{eng.model_class(h, w)}" if op == "model"
+           else eng.step_class(step, w, h, ow, oh) if ow is not None else None)
+    why = speedsummary.flag(Path(models.weights_dir) / "coreml" / "outliers.json", key) if key else None
+    return {**got, "slow": why} if why else got
+
+
+def _placement(models, device: torch.device, precision: str, step: dict, w: int, h: int,
+               ow: int | None = None, oh: int | None = None) -> dict | None:
     """Where a step runs, for the GUI: {"where": "ne" | "gpu" | "cpu" | "full" |
     "first", "label", "why"}. AI steps: models.engines.planned (from what
     earlier runs timed). The rest are fixed by the tool: PyTorch steps run on

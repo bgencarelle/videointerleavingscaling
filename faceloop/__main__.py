@@ -533,6 +533,18 @@ def cmd_update(args):
     return 1
 
 
+def _summary(report: Path) -> None:
+    """Print the readable summary of a report, and keep it next to it (.md)."""
+    from . import speedsummary
+    from .models import default_weights_dir
+    try:
+        md, text = speedsummary.write(report, Path(default_weights_dir()) / "coreml" / "choices.json")
+    except Exception as e:  # noqa: BLE001  (a summary is a convenience; the report is what counts)
+        print(f"(no summary: {type(e).__name__}: {e})")
+        return
+    print("\n" + text + f"\nsummary: {md}")
+
+
 def _configure(args) -> int:
     """speedtest --configure: every test that chooses an engine, one after the
     other, so every tool's choice is made (weights/coreml/choices.json):
@@ -557,21 +569,29 @@ def _configure(args) -> int:
           f"Each model or tool met for the first time is prepared for the Neural Engine (up to {args.limit:.0f} s "
           "each), so the first time this can take an hour or more; Ctrl-C stops it, and what's done is kept.",
           flush=True)
-    print("\n== 1/3 models up to a megapixel", flush=True)
-    rep = {"engines": speedtest.engines(mm, have, limit=args.limit)}
-    print("\n== 2/3 image models over a megapixel, in tiles", flush=True)
-    rep["tiles"] = speedtest.tiles(mm, image, sizes, tile=args.tile, frames=2, limit=args.limit, whole=False)
-    print("\n== 3/3 every tool that isn't AI", flush=True)
-    rep["neural"] = speedtest.neural(None, limit=args.limit)
     out = Path(args.out) if args.out else speedtest.default_path().with_name(
         speedtest.default_path().name.replace("speedtest-", "configure-"))
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(rep, indent=1))
+    parts = {int(p) for p in str(args.parts).split(",") if p.strip()}
+    rep = {}
+    if 1 in parts:
+        print("\n== 1/3 models up to a megapixel", flush=True)
+        rep["engines"] = speedtest.engines(mm, have, limit=args.limit)
+        out.write_text(json.dumps(rep, indent=1))   # kept after each part, in case a later one stops
+    if 2 in parts:
+        print("\n== 2/3 image models over a megapixel, in tiles", flush=True)
+        rep["tiles"] = speedtest.tiles(mm, image, sizes, tile=args.tile, frames=2, limit=args.limit, whole=False)
+        out.write_text(json.dumps(rep, indent=1))
+    if 3 in parts:
+        print("\n== 3/3 every tool that isn't AI", flush=True)
+        rep["neural"] = speedtest.neural(None, limit=args.limit)
+        out.write_text(json.dumps(rep, indent=1))
     choices = mm.weights_dir / "coreml" / "choices.json"
     made = len(json.loads(choices.read_text())) if choices.exists() else 0
     print(f"\ndone in {(time.time() - t0) / 60:.0f} min; " + (f"{made} choices in {choices}, passes follow them"
                                                                if made else "no choices made")
           + f"; report: {out}")
+    _summary(out)
     return 0
 
 
@@ -583,6 +603,15 @@ def cmd_speedtest(args):
     from .throttle import cap_gpu_memory
     if pick_device(None).type == "mps":
         cap_gpu_memory(4.0)
+    if args.summary:
+        from . import speedsummary
+        path = speedtest.default_path().parent if args.summary == "latest" else Path(args.summary)
+        path = speedsummary.latest(path) if path.is_dir() else path
+        if path is None or not path.exists():
+            print("no report to summarise (state/configure-*, engines-*, tiles-* or neural-*.json)")
+            return 1
+        _summary(path)
+        return 0
     if args.configure:
         return _configure(args)
     if args.neural:
@@ -594,6 +623,7 @@ def cmd_speedtest(args):
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(rows, indent=1))
         print(f"\nreport: {out}")
+        _summary(out)
         return 0
     if args.tiles:
         import signal
@@ -610,6 +640,7 @@ def cmd_speedtest(args):
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(rows, indent=1))
         print(f"\nreport: {out}")
+        _summary(out)
         return 0
     if args.engines:
         import signal
@@ -624,6 +655,7 @@ def cmd_speedtest(args):
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(rows, indent=1))
         print(f"\nreport: {out}")
+        _summary(out)
         return 0
     only = set(args.only.split(",")) if args.only else None
     devices = args.devices.split(",") if args.devices else ([args.device] if args.device else None)
@@ -691,9 +723,14 @@ def main(argv=None):
                    help="only: GPU against the Neural Engine (whole frames and tiles) for a few models at small and big sizes")
     t.add_argument("--sizes", default=None, help="with --tiles: comma list of frame sizes (default 162x216,405x540,810x1080,1080x1440,1616x2160)")
     t.add_argument("--tile", type=int, default=512, help="with --tiles: tile size in pixels (default 512)")
+    t.add_argument("--summary", nargs="?", const="latest", default=None,
+                   help="only: a readable summary of a report (the newest in state/ if none is given), "
+                        "with what passes now use")
     t.add_argument("--configure", action="store_true",
                    help="every test that chooses an engine, one after the other (--engines --all, --tiles for "
                         "every image model over a megapixel, --neural), so passes follow their choices")
+    t.add_argument("--parts", default="1,2,3",
+                   help="with --configure: which of its three parts to run (1 models, 2 tiles, 3 tools; default 1,2,3)")
     t.add_argument("--neural", action="store_true",
                    help="only: every tool that isn't AI converted for the Neural Engine, timed against how it runs now (--only to pick kinds)")
     t.add_argument("--no-whole", action="store_true",

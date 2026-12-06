@@ -248,6 +248,7 @@ def engines(models, mids=None, frames: int = 4, say=None, limit: float | None = 
                 continue
             say(f"[{k}/{len(todo)}] {mid}: GPU against the Neural Engine at {LOOP.width}x{LOOP.height} …")
             t0 = time.time()
+            extra = {}
             try:
                 if models.catalog[mid].family == "irn":
                     m = models.get_irn(mid, dev, "fp16")
@@ -276,15 +277,22 @@ def engines(models, mids=None, frames: int = 4, say=None, limit: float | None = 
                         choice, ways = eng.compare_variants(r.picker, x, r._call_torch, LOOP.height, LOOP.width,
                                                             say=say, calib=calib)
                         notes = [f"{mid} on {LOOP.width}x{LOOP.height} frames: " + "; ".join(_way_text(w_) for w_ in ways)]
+                        extra = {"size": f"{LOOP.width}x{LOOP.height}", "choice": choice, "ways": ways,
+                                 "scale": r.scale}
                         eng.save_tool_choice(r.picker.folder, f"model|{mid}|small", choice, dev, "speedtest --engines")
                         eng.forget(r.picker.folder, r.picker._key(LOOP.height, LOOP.width))
                         say(f"{mid}: passes will use {_choice_text(choice)} for it up to a megapixel "
                             "(saved as the test's choice)")
             except Exception as e:  # noqa: BLE001
                 notes = [f"{mid}: failed ({type(e).__name__}: {str(e)[:120]})"]
-            for n in notes or [f"{mid}: no engine choice made (frames too big, or no picker)"]:
+            first = len(out)
+            for k, n in enumerate(notes or [f"{mid}: no engine choice made (frames too big, or no picker)"]):
                 say(f"{n}   [{time.time() - t0:.0f} s]")
-                out.append({"model": mid, "note": n})
+                out.append({"model": mid, "note": n, **(extra if k == 0 else {})})
+            if extra:   # for the 300 ms rule (speedsummary.too_slow)
+                from . import speedsummary as ss
+                ss.save_frame_times(Path(models.weights_dir) / "coreml" / "frametimes.json",
+                                    ss.frame_times({"engines": [out[first]]}))
     finally:
         eng.RETEST = False
         cm.PREPARE_LIMIT, cm.PREPARE_SAY = old
@@ -337,8 +345,8 @@ def tiles(models, mids=None, sizes=None, tile: int = 512, overlap: int = 16, fra
         if dev.type == "mps":
             torch.mps.synchronize()
 
-    def timed(fn, x):   # one frame to warm up, then all of them; (ms a frame, output on the CPU)
-        fn(x[:1]); sync()
+    def timed(fn, x):   # all of them once to warm up (Core ML sets up each new batch shape the first
+        fn(x); sync()   # time it sees it, seconds on a new model), then timed; (ms a frame, output on the CPU)
         t1 = time.perf_counter(); y = fn(x); sync()
         return (time.perf_counter() - t1) / x.shape[0] * 1000, y.float().cpu()
 
@@ -349,119 +357,177 @@ def tiles(models, mids=None, sizes=None, tile: int = 512, overlap: int = 16, fra
             tot += float(d.mean())
             cut += float(d[seam].mean()) if seam is not None and seam.any() else 0.0
         return tot / ref.shape[0] * 255, cut / ref.shape[0] * 255
+    from . import speedsummary as ss
+    wd = getattr(models, "weights_dir", None)
+    times_file = Path(wd) / "coreml" / "frametimes.json" if wd is not None else None
+    try:
+        known = json.loads(times_file.read_text()) if times_file else {}
+    except Exception:  # noqa: BLE001
+        known = {}
     out = []
     for mid in mids or [m for m in TILE_MODELS if models.is_downloaded(m)]:
-        info = models.catalog.get(mid)
-        if info is None or info.family in ("irn", "vsr") or not models.is_downloaded(mid):
-            say(f"{mid}: not an image model here, or not downloaded; skipped")
-            continue
-        r = models.get(mid, dev, "fp16")
-        if r.picker is None:
-            say(f"{mid}: no Neural Engine for it; skipped")
-            continue
-        t_ = tile - tile % max(1, r.multiple_of)
         try:
-            t0 = time.time()
-            say(f"{mid}: preparing it for the Neural Engine in {t_}x{t_} tiles (the first time can take minutes) …")
-            tile_fn = r.picker._coreml(t_, t_, say=say, limit=limit)
-            say(f"{mid}: ready in {time.time() - t0:.0f} s")
-        except Exception as e:  # noqa: BLE001
-            say(f"{mid}: no Neural Engine in {t_}x{t_} tiles: {str(e)[:160] or type(e).__name__}")
-            tile_fn = None
-        for size in sizes or TILE_SIZES:
-            px = size.width * size.height
-            n = 16 if px <= 400_000 else 8 if px <= eng.MAX_PIXELS else frames
-            x = test_frames(n, size).to(dev)
-            tag = f"  {size.width}x{size.height}"
-            row = {"model": mid, "size": f"{size.width}x{size.height}", "frames": n, "tile": t_}
-            say(f"{tag}: GPU, whole frames, {n} at a time …")
-            r.micro = n                            # as a pass batches them, no padding to a bigger chunk
-            row["gpu_ms"], ref = timed(r._call_torch, x)
-            row["gpu_ms"] = round(row["gpu_ms"], 1)
-            ways = {"GPU": row["gpu_ms"]}
-            if whole and px <= eng.MAX_PIXELS:
-                try:
-                    hp, wp = r._pad_req(x[:1])[0].shape[-2:]
-                    say(f"{tag}: Neural Engine, whole frames (prepared for this size; the first time can take minutes) …")
-                    fn = r.picker._coreml(hp, wp, say=say, limit=limit)
-                    ms, y = timed(lambda t: fn(t).to(dev, torch.float32), x)
-                    d, _ = apart(y, ref)
-                    row.update(whole_ms=round(ms, 1), whole_diff=round(d, 2))
-                    if d <= eng.ACCURACY * 255:
-                        ways["Neural Engine, whole frames"] = row["whole_ms"]
-                    del y
-                except Exception as e:  # noqa: BLE001
-                    row["whole"] = f"couldn't: {str(e)[:120]}"
-                    say(f"{tag}: no Neural Engine on whole frames: {str(e)[:160] or type(e).__name__}")
-            if tile_fn is not None:
-                say(f"{tag}: Neural Engine, {t_}px tiles …")
-                ms, y = timed(lambda t: eng.tiled(lambda u: tile_fn(u).to(dev, torch.float32), t, r.scale, t_, overlap), x)
-                s, core = r.scale, t_ - 2 * overlap
-                seam = torch.zeros(ref.shape[-2:], dtype=torch.bool)
-                for k in range(core, size.height, core):
-                    seam[max(0, k * s - 2):k * s + 2, :] = True
-                for k in range(core, size.width, core):
-                    seam[:, max(0, k * s - 2):k * s + 2] = True
-                d, sd = apart(y, ref, seam)
-                row.update(tiles_ms=round(ms, 1), tiles_diff=round(d, 2), seam_diff=round(sd, 2))
-                if d <= eng.ACCURACY * 255:
-                    ways[f"Neural Engine, {t_}px tiles"] = row["tiles_ms"]
-                del y
-                if px > eng.MAX_PIXELS:   # Core ML's 8-bit ways, in the same tiles
-                    from .models.coreml import QUANTS
-                    for q in QUANTS:
-                        try:
-                            say(f"{tag}: Neural Engine, {t_}px tiles, {'8-bit weights' if q == 'w8' else '8-bit'} …")
-                            qf = r.picker._coreml(t_, t_, say=say, limit=limit, quant=q,
-                                                  calib=x[:4, :, :t_, :t_].flip(-1))
-                            ms, y = timed(lambda t, qf=qf: eng.tiled(lambda u: qf(u).to(dev, torch.float32), t,
-                                                                    r.scale, t_, overlap), x)
-                            d, _ = apart(y, ref)
-                            row[f"tiles_{q}_ms"], row[f"tiles_{q}_diff"] = round(ms, 1), round(d, 2)
-                            if d <= eng.ACCURACY * 255:
-                                ways[f"Neural Engine, {t_}px tiles, {q}"] = row[f"tiles_{q}_ms"]
-                            del y
-                        except Exception as e:  # noqa: BLE001
-                            row[f"tiles_{q}"] = f"couldn't: {str(e)[:120]}"
-                            say(f"{tag}: no {q} tiles: {str(e)[:160] or type(e).__name__}")
-            best = min(ways, key=ways.get)
-            row["fastest"] = best
-            parts = [f"GPU {row['gpu_ms']} ms"]
-            if "whole_ms" in row:
-                parts.append(f"Neural Engine whole {row['whole_ms']} ms ({row['whole_diff']}/255 apart)")
-            if "tiles_ms" in row:
-                parts.append(f"Neural Engine {t_}px tiles {row['tiles_ms']} ms ({row['tiles_diff']}/255 apart, "
-                             f"{row['seam_diff']}/255 along the cuts)")
-            for q in ("w8", "w8a8"):
-                if f"tiles_{q}_ms" in row:
-                    parts.append(f"tiles {'8-bit weights' if q == 'w8' else '8-bit'} {row[f'tiles_{q}_ms']} ms "
-                                 f"({row[f'tiles_{q}_diff']}/255 apart)")
-            say(f"{mid} at {row['size']}, a frame: " + "; ".join(parts) + f". Fastest: {best}"
-                + (f", {ways['GPU'] / ways[best]:.1f}x the GPU" if best != "GPU" else ""))
-            out.append(row)
-            del x, ref
-            if dev.type == "mps":
-                torch.mps.empty_cache()
-        if getattr(r.picker, "folder", None) is not None:
-            _save_tiles_choices(mid, [r_ for r_ in out if r_.get("model") == mid], r.picker.folder, dev, say)
+            _tiles_model(models, mid, sorted(sizes or TILE_SIZES, key=lambda z: z.width * z.height), tile, overlap,
+                         frames, say, limit, whole, dev, eng, ss, known, out, timed, apart)
+        except Exception as e:  # noqa: BLE001  (one model failing doesn't stop the others)
+            say(f"{mid}: failed ({type(e).__name__}: {str(e)[:160]}); going on")
+            out.append({"model": mid, "error": f"{type(e).__name__}: {str(e)[:160]}"})
+        if dev.type == "mps":
+            torch.mps.empty_cache()
+        if times_file:
+            ss.save_frame_times(times_file, ss.frame_times({"tiles": [r_ for r_ in out if r_.get("model") == mid]}))
     return out
+
+
+def _tiles_model(models, mid, sizes, tile, overlap, frames, say, limit, whole, dev, eng, ss, known, out, timed, apart):
+    """tiles() for one model, smallest size first."""
+    info = models.catalog.get(mid)
+    if info is None or info.family in ("irn", "vsr") or not models.is_downloaded(mid):
+        say(f"{mid}: not an image model here, or not downloaded; skipped")
+        return
+    r = models.get(mid, dev, "fp16")
+    if r.picker is None:
+        say(f"{mid}: no Neural Engine for it; skipped")
+        return
+    t_ = tile - tile % max(1, r.multiple_of)
+    try:
+        t0 = time.time()
+        say(f"{mid}: preparing it for the Neural Engine in {t_}x{t_} tiles (the first time can take minutes) …")
+        tile_fn = r.picker._coreml(t_, t_, say=say, limit=limit)
+        say(f"{mid}: ready in {time.time() - t0:.0f} s")
+    except Exception as e:  # noqa: BLE001
+        say(f"{mid}: no Neural Engine in {t_}x{t_} tiles: {str(e)[:160] or type(e).__name__}")
+        tile_fn = None
+    mine = list(known.get(f"model|{mid}", []))   # [input pixels, ms, size]: earlier runs and this one
+    for size in sizes:
+        px = size.width * size.height
+        est = ss.estimate_ms(mine, px)
+        if est and not est[2] and est[0] > 2 * ss.PULL_MS:   # far over, even allowing for a rough estimate
+            say(f"{mid} at {size.width}x{size.height}: not tried, about {est[0] / 1000:.1f} s a frame estimated "
+                f"from {est[1]} (over {ss.PULL_MS:.0f} ms: pulled here and bigger)")
+            out.append({"model": mid, "size": f"{size.width}x{size.height}", "pulled": True,
+                        "pulled_ms": round(est[0]), "why": f"estimated from {est[1]}"})
+            _tiles_verdict(r, mid, out, dev, say)
+            return
+        n = 16 if px <= 400_000 else 8 if px <= eng.MAX_PIXELS else frames
+        x = test_frames(n, size).to(dev)
+        tag = f"  {size.width}x{size.height}"
+        row = {"model": mid, "size": f"{size.width}x{size.height}", "frames": n, "tile": t_}
+        say(f"{tag}: GPU, whole frames, {n} at a time …")
+        r.micro = n                            # as a pass batches them, no padding to a bigger chunk
+        try:
+            row["gpu_ms"], ref = timed(r._call_torch, x)
+        except Exception as e:  # noqa: BLE001  (out of GPU memory, most often: bigger sizes won't fit either)
+            del x
+            row["gpu"] = f"couldn't: {type(e).__name__}: {str(e)[:120]}"
+            say(f"{tag}: the GPU couldn't ({str(e)[:120]}); bigger sizes not tried")
+            out.append(row)
+            break
+        row["gpu_ms"] = round(row["gpu_ms"], 1)
+        ways = {"GPU": row["gpu_ms"]}
+        fns = {"GPU": r._call_torch}   # to time the fastest again
+        if whole and px <= eng.MAX_PIXELS:
+            try:
+                hp, wp = r._pad_req(x[:1])[0].shape[-2:]
+                say(f"{tag}: Neural Engine, whole frames (prepared for this size; the first time can take minutes) …")
+                fn = r.picker._coreml(hp, wp, say=say, limit=limit)
+                ms, y = timed(lambda t: fn(t).to(dev, torch.float32), x)
+                d, _ = apart(y, ref)
+                row.update(whole_ms=round(ms, 1), whole_diff=round(d, 2))
+                if d <= eng.ACCURACY * 255:
+                    ways["Neural Engine, whole frames"] = row["whole_ms"]
+                    fns["Neural Engine, whole frames"] = lambda t: fn(t).to(dev, torch.float32)
+                del y
+            except Exception as e:  # noqa: BLE001
+                row["whole"] = f"couldn't: {str(e)[:120]}"
+                say(f"{tag}: no Neural Engine on whole frames: {str(e)[:160] or type(e).__name__}")
+        if tile_fn is not None:
+            say(f"{tag}: Neural Engine, {t_}px tiles …")
+            ms, y = timed(lambda t: eng.tiled(lambda u: tile_fn(u).to(dev, torch.float32), t, r.scale, t_, overlap), x)
+            s, core = r.scale, t_ - 2 * overlap
+            seam = torch.zeros(ref.shape[-2:], dtype=torch.bool)
+            for k in range(core, size.height, core):
+                seam[max(0, k * s - 2):k * s + 2, :] = True
+            for k in range(core, size.width, core):
+                seam[:, max(0, k * s - 2):k * s + 2] = True
+            d, sd = apart(y, ref, seam)
+            row.update(tiles_ms=round(ms, 1), tiles_diff=round(d, 2), seam_diff=round(sd, 2))
+            if d <= eng.ACCURACY * 255:
+                ways[f"Neural Engine, {t_}px tiles"] = row["tiles_ms"]
+                fns[f"Neural Engine, {t_}px tiles"] = lambda t: eng.tiled(
+                    lambda u: tile_fn(u).to(dev, torch.float32), t, r.scale, t_, overlap)
+            del y
+            if px > eng.MAX_PIXELS:   # Core ML's 8-bit ways, in the same tiles
+                from .models.coreml import QUANTS
+                for q in QUANTS:
+                    try:
+                        say(f"{tag}: Neural Engine, {t_}px tiles, {'8-bit weights' if q == 'w8' else '8-bit'} …")
+                        qf = r.picker._coreml(t_, t_, say=say, limit=limit, quant=q,
+                                              calib=x[:4, :, :t_, :t_].flip(-1))
+                        ms, y = timed(lambda t, qf=qf: eng.tiled(lambda u: qf(u).to(dev, torch.float32), t,
+                                                                r.scale, t_, overlap), x)
+                        d, _ = apart(y, ref)
+                        row[f"tiles_{q}_ms"], row[f"tiles_{q}_diff"] = round(ms, 1), round(d, 2)
+                        if d <= eng.ACCURACY * 255:
+                            ways[f"Neural Engine, {t_}px tiles, {q}"] = row[f"tiles_{q}_ms"]
+                            fns[f"Neural Engine, {t_}px tiles, {q}"] = lambda t, qf=qf: eng.tiled(
+                                lambda u: qf(u).to(dev, torch.float32), t, r.scale, t_, overlap)
+                        del y
+                    except Exception as e:  # noqa: BLE001
+                        row[f"tiles_{q}"] = f"couldn't: {str(e)[:120]}"
+                        say(f"{tag}: no {q} tiles: {str(e)[:160] or type(e).__name__}")
+        best = min(ways, key=ways.get)
+        if ways[best] > ss.PULL_MS:   # timed again, so a one-off doesn't pull it
+            say(f"{tag}: {best} took {ways[best]:.0f} ms a frame, over {ss.PULL_MS:.0f} ms; timing it again …")
+            again, _ = timed(fns[best], x)
+            ways[best] = round(min(ways[best], again), 1)
+        row["fastest"], row["best_ms"] = best, ways[best]
+        parts = [f"GPU {row['gpu_ms']} ms"]
+        if "whole_ms" in row:
+            parts.append(f"Neural Engine whole {row['whole_ms']} ms ({row['whole_diff']}/255 apart)")
+        if "tiles_ms" in row:
+            parts.append(f"Neural Engine {t_}px tiles {row['tiles_ms']} ms ({row['tiles_diff']}/255 apart, "
+                         f"{row['seam_diff']}/255 along the cuts)")
+        for q in ("w8", "w8a8"):
+            if f"tiles_{q}_ms" in row:
+                parts.append(f"tiles {'8-bit weights' if q == 'w8' else '8-bit'} {row[f'tiles_{q}_ms']} ms "
+                             f"({row[f'tiles_{q}_diff']}/255 apart)")
+        say(f"{mid} at {row['size']}, a frame: " + "; ".join(parts) + f". Fastest: {best}"
+            + (f", {ways['GPU'] / ways[best]:.1f}x the GPU" if best != "GPU" else ""))
+        out.append(row)
+        mine.append([px, row["best_ms"], row["size"]])
+        del x, ref
+        if dev.type == "mps":
+            torch.mps.empty_cache()
+        if row["best_ms"] > ss.PULL_MS:
+            row["pulled"], row["pulled_ms"] = True, row["best_ms"]
+            say(f"ALERT {mid} at {row['size']}: {row['best_ms'] / 1000:.1f} s a frame even on its fastest way, "
+                f"timed twice: over {ss.PULL_MS:.0f} ms, so it's pulled here and bigger; bigger sizes not tried")
+            break
+    _tiles_verdict(r, mid, out, dev, say)
+
+
+def _tiles_verdict(r, mid, out, dev, say):
+    if getattr(r.picker, "folder", None) is not None:
+        _save_tiles_choices(mid, [r_ for r_ in out if r_.get("model") == mid and "gpu_ms" in r_],
+                            r.picker.folder, dev, say)
 
 
 def _save_tiles_choices(mid, rows, folder, dev, say):
     """The test's verdict for a model, from the sizes it timed: up to a
     megapixel, the Neural Engine on whole frames against the GPU; over it,
     tiles of engines.TILE (in half precision, or with Core ML's 8-bit ways)
-    against the GPU. At each size the fastest way that's as fast as the GPU
-    or faster and close enough (the pass rule), else the GPU; then the way
-    most sizes chose (a tie: the GPU)."""
+    against the GPU. A way counts at a size when it's as fast as the GPU or
+    faster and close enough (the pass rule). Of the ways that count at every
+    size, the one with the least time against the GPU's, summed over the
+    sizes; if none counts everywhere, the way most sizes chose (a tie: the
+    GPU)."""
     from collections import Counter
 
     from .models import engines as eng
 
-    def best(r_, ways):
-        ok = [(r_[ms], name) for name, ms, diff in ways
-              if ms in r_ and r_[ms] <= r_["gpu_ms"] * eng.RULE and r_[diff] <= eng.ACCURACY * 255]
-        return min(ok)[1] if ok else "gpu"
+    def counts(r_, ms, diff):
+        return ms in r_ and r_[ms] <= r_["gpu_ms"] * eng.RULE and r_[diff] <= eng.ACCURACY * 255
 
     small = [r_ for r_ in rows if _px(r_["size"]) <= eng.MAX_PIXELS and "whole_ms" in r_]
     big = [r_ for r_ in rows if _px(r_["size"]) > eng.MAX_PIXELS and r_.get("tile") == eng.TILE and "tiles_ms" in r_]
@@ -471,9 +537,14 @@ def _save_tiles_choices(mid, rows, folder, dev, say):
                                            ("tiles-w8a8", "tiles_w8a8_ms", "tiles_w8a8_diff")])):
         if not rows_:
             continue
-        votes = Counter(best(r_, ways) for r_ in rows_)
-        top = votes.most_common()
-        choice = top[0][0] if len(top) == 1 or top[0][1] > top[1][1] else "gpu"
+        score = {name: sum(r_[ms] / r_["gpu_ms"] for r_ in rows_) for name, ms, diff in ways
+                 if all(counts(r_, ms, diff) for r_ in rows_)}
+        if score:
+            choice = min(score, key=score.get)
+        else:
+            votes = Counter(min([(r_[ms], name) for name, ms, diff in ways if counts(r_, ms, diff)],
+                                default=(0, "gpu"))[1] for r_ in rows_).most_common()
+            choice = votes[0][0] if len(votes) == 1 or votes[0][1] > votes[1][1] else "gpu"
         eng.save_tool_choice(folder, f"model|{mid}|{cls}", choice, dev, "speedtest --tiles")
         say(f"{mid}: passes will use {_choice_text(choice)} for it {'up to' if cls == 'small' else 'over'} "
             "a megapixel (saved as the test's choice)")
@@ -555,10 +626,12 @@ def _save_step_choice(st, size, row, dev, say):
     from .models import default_weights_dir
     from .models import engines as eng
     from .nesteps import movable
+    if "out" in row:   # which tool this is, for the summary's outliers and the GUI's flag
+        row["key"] = eng.step_class(st, size.width, size.height, *row["out"])
     if not movable(st) or "out" not in row or row.get("now") != "GPU":
         return
     choice = "ne" if row["result"].startswith("Neural Engine as fast") else "gpu"
-    key = eng.step_class(st, size.width, size.height, *row["out"])
+    key = row["key"]
     eng.save_tool_choice(Path(default_weights_dir()) / "coreml", key, choice, dev, "speedtest --neural")
     say(f"    saved as the test's choice: passes will run {key.split('|', 1)[1].replace('|', ' ')} on the "
         f"{'Neural Engine' if choice == 'ne' else 'GPU'}")
@@ -678,4 +751,7 @@ def neural(only: set | None = None, frames: int = 16, limit: float = 120.0, say=
         fuse.set_enabled(was)
         import shutil
         shutil.rmtree(folder, ignore_errors=True)
+    from . import speedsummary as ss   # for the 300 ms rule (speedsummary.too_slow)
+    from .models import default_weights_dir
+    ss.save_frame_times(Path(default_weights_dir()) / "coreml" / "frametimes.json", ss.frame_times({"neural": out}))
     return out

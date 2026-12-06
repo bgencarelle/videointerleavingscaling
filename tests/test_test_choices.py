@@ -88,6 +88,19 @@ def test_tiles_test_saves_a_verdict_per_size_class(tmp_path):
     assert engines.tool_choice(tmp_path, "model|m|big", torch.device("cpu")) == "gpu"
 
 
+def test_tiles_verdict_takes_a_way_that_wins_at_every_size(tmp_path):
+    """rcugan-nose-x2: half-precision tiles fastest at one size, 8-bit tiles at
+    the other, both beat the GPU at both: a Neural Engine way, not the GPU."""
+    from faceloop.speedtest import _save_tiles_choices
+    t = engines.TILE
+    rows = [{"model": "m", "size": "1080x1440", "tile": t, "gpu_ms": 446.1, "tiles_ms": 247.5, "tiles_diff": 0.15,
+             "tiles_w8a8_ms": 300.0, "tiles_w8a8_diff": 3.3},
+            {"model": "m", "size": "1616x2160", "tile": t, "gpu_ms": 1338.7, "tiles_ms": 415.3, "tiles_diff": 0.15,
+             "tiles_w8a8_ms": 204.9, "tiles_w8a8_diff": 3.6}]
+    _save_tiles_choices("m", rows, tmp_path, torch.device("cpu"), lambda m: None)
+    assert engines.tool_choice(tmp_path, "model|m|big", torch.device("cpu")) == "tiles-w8a8"
+
+
 def test_eight_bit_ways_are_compared_and_the_fastest_close_one_chosen(tmp_path, monkeypatch):
     """speedtest --engines: PyTorch against the Neural Engine in half
     precision and in Core ML's two 8-bit ways; the fastest that is as fast or
@@ -149,3 +162,16 @@ def test_eight_bit_weights_convert():
     assert p.exists()
     import coremltools as ct
     assert "constexpr" in str(ct.utils.load_spec(str(p)))         # the weights are stored in 8 bits
+
+
+def test_eight_bit_only_when_clearly_faster(tmp_path, monkeypatch):
+    """A few percent faster (the timing's noise) isn't worth pixels further
+    off: half precision stays unless an 8-bit way beats it by more than RULE."""
+    from test_engines import _runner
+    r, p, _ = _runner(tmp_path, True)
+    p._coreml = lambda hp, wp, **kw: (lambda x: r._call_torch(x))
+    x = torch.rand(2, 3, 8, 12)
+    for ms, want in (([91.2, 5.23, 5.09, 267.0], "ne"), ([51.0, 2.78, 3.01, 1.99], "ne-w8a8")):
+        times = iter(ms)
+        monkeypatch.setattr(engines, "_timed", lambda fn, x, repeats=2: (fn(x), next(times)))
+        assert engines.compare_variants(p, x, r._call_torch, 8, 12)[0] == want

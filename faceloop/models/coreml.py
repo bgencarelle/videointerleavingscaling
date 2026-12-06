@@ -99,7 +99,7 @@ class _StaticDySample(torch.nn.Module):
 
 def _traceable(module: torch.nn.Module) -> torch.nn.Module:
     if getattr(module, "shuffle_factor", None) and isinstance(getattr(module, "model", None), torch.nn.Module):
-        return _Unshuffled(module)
+        return _Unshuffled(module).eval()   # a new module starts in training mode
     for name, sub in list(module.named_modules()):
         if type(sub).__name__ == "DySample" and name:
             parent = module.get_submodule(name.rsplit(".", 1)[0]) if "." in name else module
@@ -239,17 +239,24 @@ class CoreMLRunner:
 PREPARE_LIMIT = 600.0   # seconds
 PREPARE_SAY = None      # where the progress lines go when the caller gives none (speedtest --engines)
 _DONE = ".prepared"     # marker next to the package: the watched load finished
+_FAILED = ".failed"     # why the watched process failed, for build's error
 
 
 def _prepare_child(module_file: str, shape, path: str, precision: str, units: str, keep_fp32,
                    quant: str | None = None, calib_file: str | None = None) -> None:
-    exported = module_file.endswith(".pt2")
-    module = torch.export.load(module_file) if exported else torch.load(module_file, weights_only=False)
-    calib = np.load(calib_file) if calib_file else None
-    pkg = convert(module, tuple(shape), Path(path), precision, frozenset(keep_fp32), quant, calib)
-    run = CoreMLRunner(pkg, units, "fp32" if exported else precision)
-    run(torch.zeros(tuple(shape)))   # the first prediction finishes the compiling
-    Path(str(pkg) + _DONE).write_text("ok")
+    import logging
+    logging.getLogger("coremltools").setLevel(logging.ERROR)   # its version warning, once per helper, is noise
+    try:
+        exported = module_file.endswith(".pt2")
+        module = torch.export.load(module_file) if exported else torch.load(module_file, weights_only=False)
+        calib = np.load(calib_file) if calib_file else None
+        pkg = convert(module, tuple(shape), Path(path), precision, frozenset(keep_fp32), quant, calib)
+        run = CoreMLRunner(pkg, units, "fp32" if exported else precision)
+        run(torch.zeros(tuple(shape)))   # the first prediction finishes the compiling
+        Path(str(pkg) + _DONE).write_text("ok")
+    except Exception as e:  # noqa: BLE001  (the reason, for build's error, in place of a traceback)
+        Path(str(path) + _FAILED).write_text(f"{type(e).__name__}: {e}"[:300])
+        raise SystemExit(1)
 
 
 def build(module: torch.nn.Module, shape: tuple[int, ...], path: Path, precision: str, units: str,
@@ -299,7 +306,11 @@ def build(module: torch.nn.Module, shape: tuple[int, ...], path: Path, precision
                 if say:
                     say(f"    still preparing {path.name} for the Neural Engine ({took:.0f} s; stops at {limit:.0f} s)")
             if p.exitcode != 0:
-                raise RuntimeError(f"preparing {path.name} for the Neural Engine failed (exit {p.exitcode})")
+                why = Path(str(path) + _FAILED)
+                reason = (why.read_text() if why.exists() else
+                          "macOS stopped it, most likely for lack of memory" if p.exitcode == -9 else f"exit {p.exitcode}")
+                why.unlink(missing_ok=True)
+                raise RuntimeError(f"preparing {path.name} for the Neural Engine failed: {reason}")
         finally:
             Path(mf).unlink(missing_ok=True)
             if cf:
