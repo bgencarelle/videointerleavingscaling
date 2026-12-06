@@ -74,3 +74,27 @@ def library(name: str, main: str, deps: list[str], arm_extra: list[str] | None =
             raise RuntimeError(f"couldn't compile {name}: " + "\n".join(errors + [msg]))
         tmp.replace(out)
         return out
+
+
+def program(name: str, main: str) -> Path:
+    """Build the Swift program `main` into _build/<name>-<tag> with swiftc
+    (Xcode's command line tools), once per source version."""
+    with _lock:
+        src = HERE / main
+        swiftc = os.environ.get("SWIFTC", "swiftc")
+        flags = ["-O", "-swift-version", "5"]
+        tag = hashlib.sha256(src.read_bytes() + platform.machine().encode()
+                             + " ".join(flags + [swiftc]).encode()).hexdigest()[:10]
+        out = HERE / "_build" / f"{name}-{tag}"
+        if out.exists():
+            return out
+        out.parent.mkdir(exist_ok=True)
+        tmp = out.with_suffix(".tmp")
+        try:
+            r = subprocess.run([swiftc, *flags, "-o", str(tmp), str(src)], capture_output=True, timeout=600)
+        except FileNotFoundError:
+            raise RuntimeError("Apple's upscalers need the Swift compiler: run 'xcode-select --install' once") from None
+        if r.returncode != 0:
+            raise RuntimeError(f"couldn't compile {name}: " + (r.stderr or r.stdout).decode(errors="replace")[-1500:])
+        tmp.replace(out)
+        return out

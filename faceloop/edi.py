@@ -31,6 +31,10 @@ nnedi3 the VapourSynth nnedi3 filter itself (dubhater's port of Kevin
        code on Apple Silicon, on 8-bit codes, on the CPU; its weights file is
        downloaded to weights/nnedi3/ the first time.
 
+vt-fast, vt-best, metalfx  Apple's own upscalers (faceloop/apple.py), on a
+       Mac only: VideoToolbox's two super-resolution models and MetalFX's
+       spatial upscaler, through a small Swift helper, on 8-bit codes.
+
 The lattice methods (dcci, nedi, icbi, eedi2, nnedi3) keep the
 original pixels at even positions, which moves the picture by half a new
 pixel up and left. Repeated in a loop that walks the image off-frame, so
@@ -47,8 +51,9 @@ import torch.nn.functional as F
 
 LATTICE = ("dcci", "nedi", "icbi", "eedi2", "nnedi3")
 from .retro import METHODS as RETRO, OFFSET as _RETRO_OFFSET, SCALES as _RETRO_SCALES  # noqa: E402
-METHODS = ("mmpx",) + LATTICE + RETRO
-SCALES = {**{m: (2, 4, 8) for m in ("mmpx",) + LATTICE}, **_RETRO_SCALES}
+from .apple import METHODS as APPLE, SCALES as _APPLE_SCALES  # noqa: E402
+METHODS = ("mmpx",) + LATTICE + RETRO + APPLE
+SCALES = {**{m: (2, 4, 8) for m in ("mmpx",) + LATTICE}, **_RETRO_SCALES, **_APPLE_SCALES}
 CENTRABLE = LATTICE + tuple(_RETRO_OFFSET)       # methods with a "keep centred" switch
 
 
@@ -102,6 +107,9 @@ def upscale2(x: torch.Tensor, method: str, center: bool = True, **kw) -> torch.T
 
 
 def upscale(x: torch.Tensor, method: str, scale: int, center: bool = True, check=None, **kw) -> torch.Tensor:
+    if method in APPLE:
+        from .apple import upscale as apple_upscale
+        return apple_upscale(x, method, scale)
     if method in RETRO:
         from .retro import upscale as retro_upscale
         return retro_upscale(x, method, scale, center, check)

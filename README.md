@@ -345,6 +345,9 @@ A recipe is a JSON file with three parts:
   upscalers: `dcci`, `nedi`, `icbi`, `eedi2`, `nnedi3`, `mmpx`,
   `scale2x`, `scale3x` (×3/×9), `2xsai`, `super2xsai`, `supereagle`, `hqx`
   (×2/×3/×4), `superxbr`, `scalefx` (×3/×9); ×2/×4/×8 unless noted.
+  Apple's own, on a Mac: `vt-fast` (VideoToolbox low-latency super
+  resolution, ×2), `vt-best` (VideoToolbox super resolution, ×2/×4) and
+  `metalfx` (MetalFX spatial upscaling, ×2/×3/×4).
 - `{"op": "vsr", "model": "basicvsr-reds4", "memory": 1}`:
   BasicVSR ×4. `memory` 1 (default) treats every frame alone; more lets it
   learn from that many neighbouring frames, in frame-number order, inside the
@@ -532,6 +535,18 @@ at ×2/×4/×8. EEDI2 and NNEDI3 are the original GPL-2 C++ filters in `faceloop
 compiled the first time you use them (needs Xcode's command line tools, which Homebrew
 already installed). See SPEC.md for what each does and how it was checked. Kopf, EEDI3 and SwinIR were
 removed as far slower than the alternatives (SPEC.md, "Removed for speed").
+
+Apple's own upscalers, on a Mac: in the AI menu, "Apple super resolution ·
+real-time" (VideoToolbox's low-latency super resolution, the machine-learning
+upscaler macOS 26 has for live video) and "· best" (its still-image super
+resolution, which macOS downloads the first time; frames up to 1920 high);
+in the edge & pixel-art menu, "MetalFX spatial" (Apple's upscaler for games,
+macOS 13+, on the GPU; edge-adaptive, not AI). They run in a small Swift
+program, `faceloop/native/apple_upscale.swift`, compiled with `swiftc` the
+first time (Xcode's command line tools again), one per method and frame size
+for the pass, on 8-bit codes like EEDI2's. macOS decides where VideoToolbox
+runs (normally the Neural Engine). `FACELOOP_APPLE_TEST=1 .venv/bin/python -m
+pytest tests/test_apple.py` tries all three on the Mac.
 
 IRN is a heavy network on the GPU. With half precision on, the first time a
 pass uses it at a frame size it also tries the Neural Engine (via Core ML,

@@ -32,7 +32,7 @@ MAX_SHARE = 0.25          # … and at most this share of values at all
 OPS = ("resize", "xbr", "edi", "chroma", "video")
 PREPARE_LIMIT = 60.0      # seconds Core ML may take preparing a step: a step that takes longer (the EWA
                           # filters enlarging took over 300 s) isn't one to wait for in a pass
-NOT_PYTORCH = ("hqx", "eedi2", "nnedi3")
+NOT_PYTORCH = ("hqx", "eedi2", "nnedi3", "vt-fast", "vt-best", "metalfx")
 
 
 def movable(step: dict) -> bool:

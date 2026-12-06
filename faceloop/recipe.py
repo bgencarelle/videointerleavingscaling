@@ -685,7 +685,8 @@ def _step_slug(s: dict) -> str:
     if s.get("op") == "edi":
         from .edi import CENTRABLE
         short = {"2xsai": "sai", "super2xsai": "ssai", "supereagle": "seagle", "superxbr": "sxbr",
-                 "scale2x": "sc2x", "scale3x": "sc3x", "hqx": "hq", "scalefx": "sfx"}.get(s["method"], s["method"])
+                 "scale2x": "sc2x", "scale3x": "sc3x", "hqx": "hq", "scalefx": "sfx",
+                 "vt-fast": "vtf", "vt-best": "vtb", "metalfx": "mfx"}.get(s["method"], s["method"])
         tag = (f"{short}{s['scale']}" + ("q" if s.get("quality") == "best" else "")
                + ("raw" if s.get("center") is False and s["method"] in CENTRABLE else ""))
         return f"{tag}@{ws}" if ws else tag
