@@ -218,7 +218,7 @@
     <div class="hint">After every step the frame is rounded to 8 bits, so the loss builds up the way it would saving and reopening a file each time.</div>
     <div class="row">
       <label class="f">Where</label><span class="muted">each step says where it runs, beside its size</span></div>
-    <div class="hint">AI models run at their native precision, the fastest that holds up: half precision (bf16 or full precision by itself where a model needs it), on the Neural Engine wherever it's as fast as the GPU or faster (frames over a megapixel in 512px tiles), so the GPU is free for the rest and for other apps. The resizes, edge upscalers, colour resolution, interlace and squash move there by the same rule (their values can come out a level apart, as the AI's do). It's timed the first time a step meets a frame size, remembered, and the log says which. The codecs, ffmpeg's sharpen / soften, hqx, EEDI2 and NNEDI3 run on the CPU. Hover a badge for why.</div>
+    <div class="hint">AI models run at their native precision, the fastest that holds up: half precision (bf16 or full precision by itself where a model needs it), on the Neural Engine wherever it's as fast as the GPU or faster (frames over a megapixel in 512px tiles), so the GPU is free for the rest and for other apps. The resizes, edge upscalers, colour resolution, interlace and squash move there by the same rule (their values can come out a level apart, as the AI's do). It's timed the first time a step meets a frame size, remembered, and the log says which. The codecs, ffmpeg's sharpen / soften, hqx, EEDI2 and NNEDI3 run on the CPU; Apple's upscalers where macOS puts them (MetalFX on the GPU). Hover a badge for why.</div>
     <div class="row">
       <label class="f">Plain resizes</label>
       <select id="light" data-def="encoded"><option value="encoded">on the stored values (colours stay steady)</option><option value="linear">in linear light (slowly brightens over many cycles)</option></select></div>
@@ -424,7 +424,10 @@ const EDI_GROUPS = [
   ["clean lines, no halos", [["superxbr", "Super-xBR"], ["hqx", "hqx (hq2x/3x/4x)"], ["supereagle", "Super Eagle"], ["xbr", "xBR"], ["scalefx", "ScaleFX"]]],
   ["crisp, light halos", [["2xsai", "2xSaI"], ["eedi2", "EEDI2"], ["super2xsai", "Super 2xSaI"], ["dcci", "DCCI"], ["nedi", "NEDI"]]],
   ["sharpening, strong halos", [["icbi", "ICBI"]]],
+  ["Apple's, Mac only", [["metalfx", "MetalFX spatial (GPU, fast)"]]],
 ];
+// the upscaler-step methods listed under AI (recipes: {"op": "edi", "method": …})
+const AI_EDI = ["nnedi3", "vt-fast", "vt-best"];
 // the four step types, and which one a step belongs to
 const KINDS = [["resize", "resize"], ["edge", "edge & pixel-art upscaler"], ["ai", "AI"], ["fx", "colour & video effect"], ["enhance", "sharpen / soften (ffmpeg)"], ["orient", "turn / mirror"]];
 const ENHANCE = [["unsharp", "unsharp mask (ffmpeg unsharp)"], ["gblur", "soften: Gaussian blur (ffmpeg gblur)"], ["cas", "contrast-adaptive sharpen (ffmpeg cas, AMD's)"]];
@@ -439,7 +442,7 @@ function kindOf(s) {
   if (s.op === "resize") return "resize";
   if (s.op === "rotate" || s.op === "mirror") return "orient";
   if (s.op === "enhance") return "enhance";
-  if (s.op === "xbr" || (s.op === "edi" && s.method !== "nnedi3")) return "edge";
+  if (s.op === "xbr" || (s.op === "edi" && !AI_EDI.includes(s.method))) return "edge";
   if (["model", "irn", "vsr"].includes(s.op) || s.op === "edi") return "ai";
   return "fx";
 }
@@ -458,12 +461,13 @@ function defaultForKind(kind) {
   if (kind === "enhance") return {op: "enhance", mode: "unsharp"};
   return defaultStep("resize");
 }
-const EDI_SCALES = {scale3x: [3, 9], hqx: [2, 3, 4], scalefx: [3, 9]};
+const EDI_SCALES = {scale3x: [3, 9], hqx: [2, 3, 4], scalefx: [3, 9], "vt-fast": [2], "vt-best": [2, 4], metalfx: [2, 3, 4]};
 // AI image upscalers: one entry per network; its trained versions (scale, denoise strength) are settings
 // grouped by what they do to a face (from how each was trained, see the hints), mildest first in each group
 const NET_GROUPS = [
   ["faithful: no invented detail (trained for accuracy on photos and video)", [["realesrnet", "RealESRNet (smooth)"], ["w2x-photo", "waifu2x photo"],
     ["span-pix", "SPAN accurate (fast)"], ["nnedi3", "NNEDI3 · small net from deinterlacing"], ["vsr", "BasicVSR · video ×4"]]],
+  ["Apple's own, built into macOS 26 (Mac only)", [["vt-fast", "Apple super resolution · real-time"], ["vt-best", "Apple super resolution · best"]]],
   ["learned shrink & enlarge pairs", [["irn", "IRN / IRN+ / SAIN"]]],
   ["sharpening, invents photographic detail (trained on photos)", [["span-repair", "SPAN repair (resize & JPEG damage, fast)"],
     ["general", "Real-ESRGAN general (compact)"], ["realesrgan", "Real-ESRGAN"], ["realplksr", "RealPLKSR photo (slow)"]]],
@@ -553,6 +557,7 @@ const HINT = {
     hqx: "hq2x/hq3x/hq4x: smooth, anti-aliased pixel-art edges. CPU.",
     superxbr: "Super-xBR: smooth, sharp edges with fine detail kept.",
     scalefx: "ScaleFX: clean pixel-art edges using only the frame's own colours.",
+    metalfx: "MetalFX spatial upscaling: Apple's upscaler for games (macOS 13+), edge-adaptive like AMD's FSR 1, not AI: clean and very fast, invents nothing. Any of ×2–×4. Mac GPU; 8-bit codes. The first use compiles a small helper (needs Xcode's command line tools).",
   },
   chroma: {"420": "4:2:0: half the colour resolution both ways (DVD, most video).", "422": "4:2:2: half the colour across (broadcast video).",
     "411": "4:1:1: a quarter across (DV): colour smears sideways.", "410": "4:1:0: a quarter across and half down (YUV9): very smeary colour."},
@@ -561,6 +566,8 @@ const HINT = {
     irn: "A learned shrink and its matching enlarge: the shrink hides detail the enlarge brings back. Mixed with other steps it invents texture. SAIN (2023) is IRN's successor, trained so its small image survives JPEG or WebP: pair it with the compression step.",
     vsr: "BasicVSR, a video upscaler ×4: can borrow detail from neighbouring frames (memory). Three trainings: REDS and Vimeo bicubic, Vimeo blurred.",
     nnedi3: "A small neural net from video deinterlacing, used for doubling: clean, smooth diagonals.",
+    "vt-fast": "Apple's real-time machine-learning upscaler in VideoToolbox (macOS 26+), made for live video: light, fast, mild. ×2. macOS decides where it runs (normally the Neural Engine); 8-bit codes. The first use compiles a small helper (needs Xcode's command line tools).",
+    "vt-best": "Apple's still-image super-resolution model in VideoToolbox (macOS 26+): restores more detail, slower. ×2 or ×4; frames up to 1920 high. macOS downloads the model the first time, which can take a while.",
     realesrgan: "Real-ESRGAN, the full network for real photos (×4, or ×2): repairs blur, noise and JPEG damage and invents crisp detail and skin-like texture.",
     general: "Real-ESRGAN's small general network (×4): like Real-ESRGAN, lighter and faster. Denoise strength 0 keeps the noise, 1 cleans it; in between blends the two trained versions.",
     "w2x-cunet": "waifu2x's best network, trained on anime art: clean lines and flat areas. ×1 is denoise only.",
@@ -615,14 +622,14 @@ function stepHint(s) {
   let sub = "";
   if (s.op === "resize") sub = HINT.resize[s.method] && HINT.resize[s.method] + measuredText(s.method);
   if (s.op === "resize" && s.gradual && sub) sub += ` <span style="opacity:.7">· In many small resizes with this same filter, so its look builds up like copies of copies${s.gradual.round === false ? "" : ", with 8-bit rounding each time"}.</span>`;
-  else if (s.op === "edi") sub = HINT.edi[s.method] && HINT.edi[s.method] + measuredText(s.method);
+  else if (s.op === "edi") { const t = HINT.edi[s.method] || HINT.net[s.method]; sub = t && t + measuredText(s.method); }
   else if (s.op === "xbr") sub = HINT.edi.xbr + measuredText("xbr");
   else if (s.op === "chroma") sub = HINT.chroma[s.mode || "420"];
   else if (s.op === "enhance") sub = HINT.enh[s.mode || "unsharp"];
   else if (s.op === "compress") sub = HINT.compress[s.format];
   else if (s.op === "video") sub = HINT.video[s.mode || "fields"];
   else if (s.op === "model") { const m = MODELS.find(x => x.id === s.model); sub = (HINT.net[netOf(s.model).net] || "") + (m ? ` <span style="opacity:.7">· ${esc(m.id)}: ${esc(m.description || "")}</span>` : ""); }
-  if (sub && (["resize", "chroma", "video", "xbr", "compress", "enhance"].includes(s.op) || s.method === "nnedi3")) return sub;   // the method says it all
+  if (sub && (["resize", "chroma", "video", "xbr", "compress", "enhance"].includes(s.op) || AI_EDI.includes(s.method) || s.method === "metalfx")) return sub;   // the method says it all
   return sub ? `${sub} <span style="opacity:.7">· ${h}</span>` : h;
 }
 // ---- which steps work differently on turned or mirrored frames
@@ -680,6 +687,7 @@ function turnEffect(s, f, row) {
   }
   if (s.op === "edi") {
     if (["mmpx", "scale2x", "scale3x", "2xsai", "hqx"].includes(s.method)) return same;
+    if (["vt-fast", "vt-best", "metalfx"].includes(s.method)) return [true, "Apple's upscaler isn't known to give the same picture turned"];
     if (s.method === "super2xsai") return f.swap ? [true, "its rules lean one way across and another down"] : same;
     if (["dcci", "nedi", "icbi", "eedi2", "nnedi3"].includes(s.method)) return [true, "it fills rows and columns in a fixed order, so its edges creep the other way"];
     return [true, "its rules favour one direction, so its shapes lean the other way"];
@@ -891,8 +899,8 @@ function stepHTML(s, i, n) {
     opSel += `<select data-k="edge">${EDI_GROUPS.map(([g, ms]) => `<optgroup label="${g}">` +
       ms.map(([v, t]) => opt(v, t, cur === v, `title="${esc(HINT.edi[v] || "")}"`)).join("") + "</optgroup>").join("")}</select>`;
   } else if (kind === "ai") {
-    const cur = s.op === "model" ? netOf(s.model).net : (s.op === "edi" ? "nnedi3" : s.op);
-    const have = net => ["irn", "vsr", "nnedi3"].includes(net) || netModels(net).some(m => m.downloaded);
+    const cur = s.op === "model" ? netOf(s.model).net : (s.op === "edi" ? s.method : s.op);
+    const have = net => ["irn", "vsr", ...AI_EDI].includes(net) || netModels(net).some(m => m.downloaded);
     const h = NET_GROUPS.map(([g, nets]) => `<optgroup label="${g}">` + nets.map(([v, t]) =>
       opt(v, t + (have(v) ? "" : " (not downloaded)"), cur === v, `title="${esc(HINT.net[v] || "")}" ${have(v) || cur === v ? "" : "disabled"}`)).join("") + "</optgroup>").join("");
     opSel += `<select class="model" data-k="ai">${h}</select>`;
@@ -1107,7 +1115,7 @@ function renderSteps(el, list, empty = "no steps") {
           const pick = MODELS.find(m => m.id === NET_DEFAULT[v] && m.downloaded) || netModels(v).find(m => m.downloaded) || {id: NET_DEFAULT[v]};
           list[i] = {op: "model", model: pick.id, ...(s.op === "model" && s.width !== undefined ? {width: s.width} : {})};
         }
-        else if (v === "nnedi3") list[i] = {op: "edi", method: "nnedi3", scale: 2};
+        else if (AI_EDI.includes(v)) list[i] = {op: "edi", method: v, scale: (EDI_SCALES[v] || [2])[0]};
         else list[i] = defaultStep(v);
         render(); return;
       }

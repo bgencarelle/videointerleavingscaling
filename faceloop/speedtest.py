@@ -557,7 +557,9 @@ def _px(size: str) -> int:
 
 # ------------------------------------------- every tool on the Neural Engine
 NOT_PYTORCH = {("edi", "hqx"): "the hqx C library", ("edi", "eedi2"): "the EEDI2 filter (compiled C)",
-               ("edi", "nnedi3"): "the NNEDI3 filter (compiled C)", ("enhance", None): "ffmpeg's filter",
+               ("edi", "nnedi3"): "the NNEDI3 filter (compiled C)", ("edi", "vt-fast"): "Apple's VideoToolbox",
+               ("edi", "vt-best"): "Apple's VideoToolbox", ("edi", "metalfx"): "Apple's MetalFX",
+               ("enhance", None): "ffmpeg's filter",
                ("compress", None): "the format's own encoder and decoder"}
 
 

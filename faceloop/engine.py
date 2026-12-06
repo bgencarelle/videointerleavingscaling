@@ -15,6 +15,7 @@ import json
 import os
 import random
 import re
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -195,7 +196,8 @@ WORK_RAM_SHARE = 0.20     # stages between cycles stay in RAM when two fit in th
 WORK_COPIES = {"xbr": 14, "dpid": 32, "chroma": 8, "enhance": 14, "resize": 6, "perceptual": 10,
                "edi_mmpx": 40, "edi_dcci": 40, "edi_nedi": 90, "edi_icbi": 60, "edi_eedi2": 8, "edi_nnedi3": 8,
                "edi_scale2x": 12, "edi_scale3x": 12, "edi_2xsai": 30, "edi_super2xsai": 30, "edi_supereagle": 30,
-               "edi_hqx": 6, "edi_superxbr": 60, "edi_scalefx": 120}
+               "edi_hqx": 6, "edi_superxbr": 60, "edi_scalefx": 120,
+               "edi_vt-fast": 6, "edi_vt-best": 6, "edi_metalfx": 6}   # Apple's: 8-bit copies, a frame at a time
 
 
 def _in_pieces(fn, x: torch.Tensor, work_px: int, kind: str) -> torch.Tensor:
@@ -223,7 +225,8 @@ def _in_pieces(fn, x: torch.Tensor, work_px: int, kind: str) -> torch.Tensor:
 
 
 EDI_MARGIN = 48   # rows of real picture above and below a strip: more than any edge / pixel-art method reaches
-NO_STRIPS = {"edi_eedi2"}   # it also runs a pass down whole columns: always whole frames
+NO_STRIPS = {"edi_eedi2",   # it also runs a pass down whole columns: always whole frames
+             "edi_vt-fast", "edi_vt-best", "edi_metalfx"}   # Apple's look at the whole frame, one size per helper
 
 
 def _edi_pieces(fn, x: torch.Tensor, sc: int, kind: str) -> torch.Tensor:
@@ -1793,6 +1796,8 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
         work.close()
         if not write:
             work.remove()
+        if "faceloop.apple" in sys.modules:   # Apple's upscalers: their helper processes end with the pass
+            sys.modules["faceloop.apple"].close_all()
 
     secs = time.time() - t0
     if write and not stopped:
@@ -1945,6 +1950,12 @@ def _placement(models, device: torch.device, precision: str, step: dict, w: int,
         return cpu(f"the {step['method'].upper()} filter itself (compiled C), on the CPU, on 8-bit codes")
     if op == "edi" and step.get("method") == "hqx":
         return cpu("the hqx C library, on the CPU")
+    if op == "edi" and step.get("method") in ("vt-fast", "vt-best"):
+        return {"where": "ne", "label": "Apple VideoToolbox",
+                "why": "Apple's own machine-learning upscaler, in macOS: macOS decides where it runs (normally the "
+                       "Neural Engine); frames go to it as 8-bit codes"}
+    if op == "edi" and step.get("method") == "metalfx":
+        return {"where": "gpu", "label": "GPU (MetalFX)", "why": "Apple's MetalFX spatial upscaler, on the GPU, on 8-bit codes"}
     if op == "compress":
         at = " (the resizes to and from its size on the " + here + ")" if step.get("at") else ""
         return cpu("the format's own encoder and decoder (Pillow or ffmpeg), on the CPU" + at)
