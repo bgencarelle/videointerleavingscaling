@@ -29,7 +29,7 @@ def _runner(tmp_path, fake_speed, fail=False, off=0.0):
     p = engines.EnginePicker(r, "toy-x2", weights, tmp_path / "coreml")
     calls = {"build": 0}
 
-    def fake_coreml(hp, wp):
+    def fake_coreml(hp, wp, **kw):
         calls["build"] += 1
         if fail:
             raise RuntimeError("conversion failed (pretend)")

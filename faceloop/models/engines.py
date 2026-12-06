@@ -63,6 +63,7 @@ class EnginePicker:
         self.folder = Path(folder)                     # weights/coreml/
         self.cpu_copy = copy.deepcopy(runner.module).float().cpu().eval()
         self.chosen: dict = {}                         # (h, w) -> callable or None (= PyTorch)
+        self.remember = True                           # False: speedtest, whose choices go to choices.json
 
     # ------------------------------------------------------------ keys
     def _tag(self) -> str:
@@ -90,6 +91,8 @@ class EnginePicker:
             return {}
 
     def _save(self, key, name) -> None:
+        if not getattr(self, "remember", True):   # VSRPicker shares this, without the flag
+            return
         p = self.folder / "engines.json"
         try:
             data = self._load()
@@ -102,10 +105,17 @@ class EnginePicker:
             pass
 
     # ------------------------------------------------------------ engines
-    def _coreml(self, hp, wp, say=None, limit=None):
+    def _coreml(self, hp, wp, say=None, limit=None, quant=None, calib=None):
+        """The network on the Neural Engine at (hp, wp); quant: Core ML's
+        8-bit quantization ("w8", "w8a8": coreml.convert; calib, frames to
+        measure the activations on, padded to (hp, wp) here)."""
         from .coreml import FORMAT_VERSION, build
-        name = f"{self.mid}-{self._tag()}-{wp}x{hp}-fp16-v{FORMAT_VERSION}.mlpackage"
-        ml = build(copy.deepcopy(self.cpu_copy), (1, 3, hp, wp), self.folder / name, "fp16", "ne", say=say, limit=limit)
+        q = f"-{quant}" if quant else ""
+        name = f"{self.mid}-{self._tag()}-{wp}x{hp}-fp16{q}-v{FORMAT_VERSION}.mlpackage"
+        if calib is not None:
+            calib = self.runner._pad_req(calib.float().cpu())[0].numpy()
+        ml = build(copy.deepcopy(self.cpu_copy), (1, 3, hp, wp), self.folder / name, "fp16", "ne", say=say, limit=limit,
+                   quant=quant, calib=calib)
         r = self.runner
 
         def run(x):
@@ -148,7 +158,8 @@ class EnginePicker:
             except Exception:  # noqa: BLE001
                 pass
         if before is None and not RETEST:
-            followed, fn = self._follow_test(x, torch_fn, f"model|{self.mid}|small", "ne", lambda: self._coreml(hp, wp))
+            followed, fn = self._follow_test(x, torch_fn, f"model|{self.mid}|small", "ne",
+                                             lambda q: self._coreml(hp, wp, quant=q, calib=x[:4] if q else None))
             if followed:
                 return fn
         sample = x[: min(4, x.shape[0])].float()
@@ -190,16 +201,18 @@ class EnginePicker:
         if got == "gpu":
             self.runner.notes.append(f"{what} stays on PyTorch (the speed test's choice for this model)")
             return True, None
-        if got != ne_name:
+        base, _, quant = got.partition("-")
+        if base != ne_name:
             return False, None
         try:
-            fn = build()
+            fn = build(quant or None)
             one = x[:1].float()
             diff = float((fn(one).float() - torch_fn(one).float()).abs().mean())
         except Exception:  # noqa: BLE001
             return False, None
         if diff <= ACCURACY:
-            where = "on the Neural Engine" + (f" in {TILE}px tiles" if ne_name == "tiles" else "")
+            where = ("on the Neural Engine" + (f" in {TILE}px tiles" if ne_name == "tiles" else "")
+                     + {"w8": ", 8-bit weights", "w8a8": ", 8-bit"}.get(quant, ""))
             self.runner.notes.append(f"{what} runs {where} (the speed test's choice for this model; off by "
                                      f"{diff * 255:.2f}/255 from PyTorch on a check frame)")
             return True, fn
@@ -236,7 +249,8 @@ class EnginePicker:
                 pass
         if before is None and not RETEST:
             followed, fn = self._follow_test(x, torch_fn, f"model|{self.mid}|big", "tiles",
-                                             lambda: tiles_fn(self._coreml(t, t)))
+                                             lambda q: tiles_fn(self._coreml(t, t, quant=q,
+                                                                             calib=x[:4, :, :t, :t] if q else None)))
             if followed:
                 return fn
         sample = x[: min(2, x.shape[0])].float()     # big frames: two are enough, and memory is short
@@ -510,10 +524,13 @@ def planned(models, device: torch.device, precision: str, step: dict, w: int, h:
         test = tool_choice(models.weights_dir / "coreml", f"model|{mid}|{model_class(h, w)}", device)
         if test == "gpu":
             return {"where": where, "label": gpu, "why": "the speed test chose the GPU for this model at this size"}
-        if test in ("ne", "tiles"):
-            return {"where": "ne", "label": "Neural Engine" + (", tiles" if test == "tiles" else ""),
+        if test and test.partition("-")[0] in ("ne", "tiles"):
+            base, _, q = test.partition("-")
+            bits = {"w8": ", 8-bit weights", "w8a8": ", 8-bit"}.get(q, "")
+            return {"where": "ne", "label": "Neural Engine" + (", tiles" if base == "tiles" else "") + bits,
                     "why": "the speed test chose the Neural Engine for this model at this size"
-                           + (f" (in {TILE}px tiles)" if test == "tiles" else "")}
+                           + (f" (in {TILE}px tiles)" if base == "tiles" else "")
+                           + {"w8": ", its weights in 8 bits", "w8a8": ", in 8-bit maths"}.get(q, "")}
     return {"where": "first", "label": "timed on first run",
             "why": f"not run at {w}×{h} yet: the first run times the GPU and the Neural Engine and uses the Neural Engine if it's as fast or faster; the log says which"}
 
@@ -570,7 +587,8 @@ def _choices_path(folder: Path) -> Path:
 
 
 def tool_choice(folder: Path, key: str, device: torch.device):
-    """"ne" | "tiles" | "gpu", or None (no test has covered it here)."""
+    """"ne" | "tiles" | "gpu", models also "ne-w8", "ne-w8a8", "tiles-w8",
+    "tiles-w8a8" (8-bit, coreml.QUANTS); None: no test has covered it here."""
     try:
         got = json.loads(_choices_path(folder).read_text()).get(key)
     except Exception:  # noqa: BLE001
@@ -606,3 +624,54 @@ def step_class(step: dict, w: int, h: int, ow: int, oh: int) -> str:
     name = step.get("method") or step.get("mode") or step.get("format") or ""
     way = "same" if (ow, oh) == (w, h) else "shrink" if ow * oh < w * h else "grow"
     return f"step|{step['op']}|{name}|{way}"
+
+
+def forget(folder: Path, key: str) -> None:
+    """Drop a size's remembered choice (engines.json), so the test's choice
+    (choices.json) is what passes follow there."""
+    p = Path(folder) / "engines.json"
+    try:
+        data = json.loads(p.read_text())
+        if data.pop(key, None) is None:
+            return
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
+        os.replace(tmp, p)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def compare_variants(picker, x, torch_fn, h: int, w: int, tiles: bool = False, say=None, calib=None):
+    """For a speed test: PyTorch against the Neural Engine in half precision
+    and with Core ML's 8-bit quantization (coreml.QUANTS), on frames x (whole
+    frames, or in TILE tiles). Returns (choice, rows): choice "gpu", or the
+    fastest Neural Engine way that is as fast as PyTorch or faster (RULE) and
+    within ACCURACY ("ne", "ne-w8", "ne-w8a8", or "tiles…"); rows [{way, ms,
+    diff}] (diff in levels of 255; ms None when it couldn't run)."""
+    from .coreml import QUANTS
+    r = picker.runner
+    say = say or (lambda m: None)
+    base = "tiles" if tiles else "ne"
+    t = TILE - TILE % max(1, r.multiple_of)
+    hp, wp = (t, t) if tiles else r._pad_req(x[:1])[0].shape[-2:]
+    calib = x[:4] if calib is None else calib
+    ref, torch_ms = _timed(torch_fn, x)
+    rows = [{"way": "gpu", "ms": round(torch_ms, 2), "diff": 0.0}]
+    best, best_ms = "gpu", None
+    for q in (None,) + QUANTS:
+        way = base + (f"-{q}" if q else "")
+        try:
+            c = calib[:, :, :t, :t] if tiles else calib
+            fn = picker._coreml(hp, wp, quant=q, calib=c if q else None, say=say)
+            if tiles:
+                one = fn
+                fn = lambda u, one=one: tiled(one, u, r.scale, t, TILE_OVERLAP)   # noqa: E731
+            out, ms = _timed(fn, x)
+            diff = float((out.float() - ref.float()).abs().mean()) if out.shape == ref.shape else float("inf")
+            ok = bool(torch.isfinite(out).all()) and diff <= ACCURACY
+            rows.append({"way": way, "ms": round(ms, 2), "diff": round(diff * 255, 2), "within": ok})
+            if ok and ms <= torch_ms * RULE and (best_ms is None or ms < best_ms):
+                best, best_ms = way, ms
+        except Exception as e:  # noqa: BLE001
+            rows.append({"way": way, "ms": None, "error": (str(e).splitlines() or [type(e).__name__])[0][:120]})
+    return best, rows
