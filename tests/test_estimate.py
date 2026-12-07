@@ -94,3 +94,21 @@ def test_prescreen_override_is_scoped():
         PRESCREEN.reset(tok)
     c = nnedi3_2x(x, "fast")
     assert torch.equal(a, c) and a.shape == b.shape
+
+
+def test_step_times_follow_the_sizes_a_pass_runs(tmp_path, monkeypatch):
+    # cycle A ends twice the loop's size; B must be timed on those frames, not the lead-in's
+    import faceloop.engine as E
+    src = _source(tmp_path)
+    r = Recipe.from_dict({"lead_in": [{"op": "resize", "method": "area", "width": 40}],
+                          "cycles": {"A": [{"op": "resize", "method": "area", "width": 40},
+                                           {"op": "xbr", "scale": 2}],
+                                     "B": [{"op": "resize", "method": "bicubic", "width": 60}]},
+                          "pattern": ["A", "B"], "iterations": 4, "save_every": 4, "finish": []})
+    seen = []
+    real = E.apply_step
+    monkeypatch.setattr(E, "apply_step", lambda x, st, ctx: (seen.append((st["method"] if "method" in st else st["op"],
+                                                                         x.shape[-1])), real(x, st, ctx))[1])
+    res = bench(r, src, device=torch.device("cpu"), budget=3.0, profile=True)
+    widths = {w for m, w in seen[-3:] if m == "bicubic"}
+    assert widths == {80} and [s["step"] for s in res["steps"]][-1].startswith("bicubic")

@@ -310,8 +310,11 @@ def bench(recipe, source: Path, frames: int | None = None, cycles: int | None = 
             return y
         say("timing each step")
         k_prof = min(n, 8)
+        # each cycle on what the one before hands it, as in the warm-up (which
+        # set up the engines for those sizes): a cycle that ends at another
+        # size than the loop's ("x4->native") feeds the next one that size
+        xx = x0[:k_prof]
         for k in dict.fromkeys(recipe.pattern):
-            xx = x0[:k_prof]
             ctx.turn = 0
             for st in cycles_eff[k]:
                 check()
