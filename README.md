@@ -466,15 +466,20 @@ A recipe is a JSON file with three parts:
   squash) move there by the same rule, each step at each frame size timed
   the first time and remembered in `weights/coreml/engines.json`: its own
   PyTorch captured as a network, so nothing is rewritten, but in half
-  precision some of its 8-bit values come out a level apart (up to about
-  10%), as the AI's do; a step further off than 2 levels stays. `"fp32"` (full precision,
+  precision some of its 8-bit values come out a level or two apart, as the
+  AI's do; a step further off than 2 levels, or with more than a quarter
+  of its values off at all, stays. `"fp32"` (full precision,
   never the Neural Engine) is still read from recipe files and the command
   line, but the GUI always runs `"fp16"`.
   `bench ... --precision fp16` lets you compare without editing anything.
-- `light`: `"linear"` or `"encoded"`. A recipe file without it means
-  `"linear"`; new recipes in the GUI start at `"encoded"`, which keeps the
-  colours steady over many cycles (linear light slowly brightens textured
-  areas in a loop: about 10 of 255 over 25 cycles of area ÷4 → Lanczos).
+- `light`: `"linear"` or `"encoded"`, how plain resizes blend. A recipe
+  file without it means `"linear"`; new recipes in the GUI start at
+  `"encoded"`. Stored values blend the file's numbers, like most apps (fine
+  bright detail darkens a little when shrunk); linear light blends like real
+  light (bright edges stay bright), but in a loop it slowly brightens
+  textured areas (about 10 of 255 over 25 cycles of area ÷4 → Lanczos with
+  no hold). The `"source"` hold pulls that back after every step; the
+  others only partly or not at all.
 - `rotate`: `0` (default), `90`, `180` or `270`. The frames are turned that
   many degrees (counter-clockwise) for the whole pass and turned back when
   saved, so the same recipe decays in another direction (interlace lines,
@@ -493,9 +498,9 @@ A recipe is a JSON file with three parts:
     own source, area-scaled to the step's size (and turned or mirrored as
     the frame is), as whole levels on a share of the pixels; detail, edges
     and noise stay the step's. The reference is read once at the start of
-    a pass (each source frame at 192 px wide, stored and linear) and kept in
-    `.work/` for resuming. Against a fixed reference nothing piles up, not
-    what each step leaves behind nor what steps do to each other: 60 cycles
+    a pass (each source frame at 192 px wide, stored values) and kept in
+    `.work/` for resuming. Against a fixed reference no shift in the coarse colour piles up,
+    not what each step leaves behind nor what steps do to each other: 60 cycles
     of shrink, WebP q80 and enlarge on a portrait kept the colours within
     half a level (old style: 7 levels brighter and paler). Adds `src` to the
     name.
@@ -568,8 +573,8 @@ for the pass, on 8-bit codes like EEDI2's. macOS decides where VideoToolbox
 runs (normally the Neural Engine). `FACELOOP_APPLE_TEST=1 .venv/bin/python -m
 pytest tests/test_apple.py` tries all three on the Mac.
 
-IRN is a heavy network on the GPU. With half precision on, the first time a
-pass uses it at a frame size it also tries the Neural Engine (via Core ML,
+IRN is a heavy network on the GPU. The first time a pass uses it at a frame
+size it also tries the Neural Engine (via Core ML,
 `coremltools` from `requirements.txt`), checks the result matches, and uses
 whichever is faster. The log says which and how fast. After pulling this
 change, run `.venv/bin/python -m pip install -r requirements.txt` once.

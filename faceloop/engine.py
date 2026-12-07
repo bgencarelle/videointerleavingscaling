@@ -94,7 +94,7 @@ def hold_colour(y: torch.Tensor, x: torch.Tensor, ctx, stored: bool = False) -> 
     lin = ctx.light == "linear" and not stored and not source
     hy, wy = y.shape[-2:]
     if source:
-        ref = np.array(ctx.src_ref[ctx.frame0:ctx.frame0 + y.shape[0], 1 if lin else 0], dtype=np.float32)
+        ref = np.array(ctx.src_ref[ctx.frame0:ctx.frame0 + y.shape[0]], dtype=np.float32)
         ref = torch.from_numpy(ref).to(y.device)
         for st in ctx.undo:   # the frames' turns and mirrors so far
             ref = _orient(ref, st)
@@ -136,7 +136,7 @@ class StepContext:
     check: Callable[[], None] | None = None  # called before every step; may raise to stop
     cycle: int = 1            # which cycle is running (1-based; 0 in the lead-in)
     frame0: int = 0           # sequence position of the batch's first frame
-    src_ref: object | None = None   # hold_method "source": (n, 2, 3, h, w) stored / linear source, area-scaled
+    src_ref: object | None = None   # hold_method "source": (n, 3, h, w) source frames, stored values, area-scaled
     batch_names: list | None = None   # the batch's file names, set only while a cycle runs on it
     turn: int = 0             # degrees the frames are turned by rotate steps in the running part
     undo: list = field(default_factory=list)   # rotate / mirror steps run in this part, to undo at its end
@@ -1563,8 +1563,8 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
             marks_missing = n if resume_stage > 0 else resume_done   # frames the lead-in won't run again
 
     # the source hold's reference: every source frame area-scaled to a small
-    # size, in the stored values and in linear light (hold_colour scales it
-    # on to each step's blocks); kept in .work/ for resuming
+    # size, in the stored values (where the hold measures; hold_colour scales
+    # it on to each step's blocks); kept in .work/ for resuming
     if recipe.hold_method == "source" and recipe.holds_colour():
         rw = min(SOURCE_REF_W, w0)
         rh = max(1, round(rw * h0 / w0))
@@ -1572,20 +1572,19 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
         ctx.src_ref = None
         try:
             r = np.load(ref_file, mmap_mode="r")
-            if r.shape == (n, 2, 3, rh, rw):
+            if r.shape == (n, 3, rh, rw):
                 ctx.src_ref = r
         except (OSError, ValueError):
             pass
         if ctx.src_ref is None:
             t1 = time.time()
             work.path.mkdir(parents=True, exist_ok=True)
-            r = np.lib.format.open_memmap(ref_file, mode="w+", dtype=np.float16, shape=(n, 2, 3, rh, rw))
+            r = np.lib.format.open_memmap(ref_file, mode="w+", dtype=np.float16, shape=(n, 3, rh, rw))
             rd = ThreadPoolExecutor(max_workers=4)
             for i in range(0, n, chunk):
                 arrs = [a for a, _icc in rd.map(load_frame, frames[i:i + chunk])]
                 xs = torch.from_numpy(np.stack(arrs)).to(device).permute(0, 3, 1, 2).float() / 255.0
-                r[i:i + xs.shape[0], 0] = ctx.resizer.resize(xs, rw, rh, "area").cpu().numpy()
-                r[i:i + xs.shape[0], 1] = ctx.resizer.resize(transfer.decode(xs), rw, rh, "area").cpu().numpy()
+                r[i:i + xs.shape[0]] = ctx.resizer.resize(xs, rw, rh, "area").cpu().numpy()
             rd.shutdown()
             r.flush()
             del r

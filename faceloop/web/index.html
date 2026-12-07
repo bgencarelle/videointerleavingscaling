@@ -218,12 +218,12 @@
     <div class="hint">After every step the frame is rounded to 8 bits, so the loss builds up the way it would saving and reopening a file each time.</div>
     <div class="row">
       <label class="f">Where</label><span class="muted">each step says where it runs, beside its size</span></div>
-    <div class="hint">AI models run at their native precision, the fastest that holds up: half precision (bf16 or full precision by itself where a model needs it), on the Neural Engine wherever it's as fast as the GPU or faster (frames over a megapixel in 512px tiles), so the GPU is free for the rest and for other apps. The resizes, edge upscalers, colour resolution, interlace and squash move there by the same rule (their values can come out a level apart, as the AI's do). It's timed the first time a step meets a frame size, remembered, and the log says which. The codecs, ffmpeg's sharpen / soften, hqx, EEDI2 and NNEDI3 run on the CPU; Apple's upscalers where macOS puts them (MetalFX on the GPU). Hover a badge for why.</div>
+    <div class="hint">AI models run at their native precision, the fastest that holds up: half precision (bf16 or full precision by itself where a model needs it), or Core ML's 8-bit where the speed tests found it clearly faster and close enough, on the Neural Engine wherever it's as fast as the GPU or faster (frames over a megapixel in 512px tiles), so the GPU is free for the rest and for other apps. The resizes, edge upscalers, colour resolution, interlace and squash move there by the same rule where Core ML can take them (their values can come out up to two levels apart, as the AI's do). Where the speed tests chose, passes follow that; otherwise a step is timed the first time it meets a frame size and remembered. The log says which. The codecs, ffmpeg's sharpen / soften, hqx, EEDI2 and NNEDI3 run on the CPU; Apple's upscalers where macOS puts them (MetalFX on the GPU). Hover a badge for why.</div>
     <div class="row">
       <label class="f">Plain resizes</label>
-      <select id="light" data-def="encoded"><option value="encoded">on the stored values (colours stay steady)</option><option value="linear">in linear light (slowly brightens over many cycles)</option></select></div>
-    <div class="hint"><b>Stored values</b> blend the file's numbers directly, like most apps, and keep the colours steady however many cycles run.
-      <b>Linear light</b> blends like real light (bright edges stay bright), but in a loop textured areas slowly get brighter.</div>
+      <select id="light" data-def="encoded"><option value="encoded">on the stored values (like most apps)</option><option value="linear">in linear light (like real light)</option></select></div>
+    <div class="hint"><b>Stored values</b> blend the file's numbers directly, like most apps: fine bright detail darkens a little when it's shrunk.
+      <b>Linear light</b> blends like real light: bright edges and highlights stay bright. In a loop it slowly brightens textured areas; the source-colours hold pulls that back after every step, the other holds only partly or not at all.</div>
     <div class="row">
       <label class="f">Colour</label>
       <label>hold <select id="holdMethod" data-def="source">
@@ -235,7 +235,7 @@
         <option value="off">off (let the colours drift)</option></select></label>
       <label id="holdWin">within <input type="number" id="hold" min="1" max="32" step="1" style="width:56px" value="3"> levels <span class="muted">(default 3)</span></label></div>
     <div class="hint">Every kind of step shifts colour a little on each pass, and a loop piles that up (AI models: waifu2x darkens, IRN turns pink; old video codecs: Cinepak turns green, MPEG-1 darkens; classic filters in combination: nearest shrink then bicubic grow lifts the darks, Super Eagle and hq2x darken). The hold pulls it back. The steps whose point is the colour are left alone: GIF, 16-bit colour, fixed palettes and fax.
-      <ul><li><b>source colours</b> (default): after every step, in the lead-in and finish too, the frame's coarse colour (averages over blocks about 1/8 of its width) is put back to the frame's own source, scaled to that size, as whole levels on a share of the pixels; detail, edges and noise stay the step's. Against a fixed reference nothing can pile up, not even what steps do to each other. On the GPU.</li>
+      <ul><li><b>source colours</b> (default): after every step, in the lead-in and finish too, the frame's coarse colour (averages over blocks about 1/8 of the smaller of the step's input and output widths, in the stored values) is put back to the frame's own source, scaled to that size, as whole levels on a share of the pixels; detail, edges and noise stay the step's. Against a fixed reference no shift in that coarse colour can pile up, not even one from what steps do to each other. On the GPU.</li>
         <li><b>old style</b>: after every step in the cycles, the frame's coarse colour is put back to the step's input the same way. What each step leaves behind, and what steps do to each other, still piles up slowly; the lead-in and finish are left alone. On the GPU.</li>
         <li><b>curves</b>: at the end of each cycle, ffmpeg's curves pull each colour's shadows, darks, mids and highlights back toward the frame as the lead-in left it, by at most the levels set beside it. Drift stays pinned; what a tool really does, usually far more, gets through. On the CPU (ffmpeg).</li>
         <li><b>grey balance</b>: at the end of each cycle, one gain per colour (ffmpeg's colorchannelmixer) brings each colour's average back to the frame's as the lead-in left it, like a white balance off a grey card. On the CPU (ffmpeg).</li>
@@ -308,7 +308,7 @@
    <table><thead><tr><th>Model</th><th>Scale</th><th>Kind</th><th>Size</th><th></th></tr></thead><tbody id="mBody"></tbody></table>
   </section>
   <section>
-   <h2>Neural Engine <small class="muted">which way each model runs at each frame size, chosen by timing (half precision, on a Mac)</small></h2>
+   <h2>Neural Engine <small class="muted">which way each model runs at each frame size, chosen by timing (on a Mac)</small></h2>
    <div class="row"><span id="eNote" class="muted"></span><button class="small" id="eResetAll" style="margin-left:auto">Clear all and test again</button></div>
    <table><thead><tr><th>Model</th><th>Frames</th><th>Runs on</th><th></th></tr></thead><tbody id="eBody"></tbody></table>
   </section>
@@ -2251,7 +2251,7 @@ async function loadModels() {
 async function loadEngines() {
   let e; try { e = await api("/api/models/engines"); } catch (err) { return; }
   $("#eNote").textContent = e.choices.length ? `converted networks: ${fmtBytes(e.converted_bytes) || "none"}` :
-    "nothing chosen yet: with half precision on, a model is timed on the Neural Engine the first time it meets a frame size";
+    "nothing chosen yet: a model is timed on the Neural Engine the first time it meets a frame size, or run the speed tests (speedtest --configure)";
   $("#eBody").innerHTML = e.choices.map(c => `<tr><td style="font-family:var(--mono);font-size:12px">${esc(c.model)}${c.direction ? " · " + esc(c.direction) : ""}</td>
     <td class="muted">${esc(c.size)}</td><td>${c.engine === "Neural Engine" ? `<span class="badge ok">Neural Engine</span>` : esc(c.engine)}</td>
     <td><button class="small" data-ereset="${esc(c.model)}">Test again</button></td></tr>`).join("");
