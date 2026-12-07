@@ -1886,6 +1886,12 @@ function when(iso) {   // "5 Dec, 10:39" (the year only when it isn't this one)
   if (d.getFullYear() !== new Date().getFullYear()) o.year = "numeric";
   return d.toLocaleDateString([], o) + ", " + d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
 }
+// what a pass is doing besides frames through steps (preparing for the Neural Engine, …), and for how long
+function doingLine(x) {
+  if (!x || !x.doing) return "";
+  const s = x.doing_for, t = s >= 60 ? `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s` : `${s} s`;
+  return `<div class="muted doing"><span class="spin"></span> ${esc(x.doing)} · ${t}</div>`;
+}
 function clockIn(sec) {
   const d = new Date(Date.now() + sec * 1000), now = new Date();
   const t = d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
@@ -1931,6 +1937,7 @@ async function loadQueue() {
     const p = j.progress;
     const bar = p ? `<div class="bar"><i style="width:${(p.fraction * 100).toFixed(1)}%"></i></div>
         <div class="muted">${(p.fraction * 100).toFixed(1)}% · ${esc(p.elapsed)} elapsed${p.eta ? " · " + esc(p.eta) + " left" : ""}${p.eta_seconds ? " · done around " + clockIn(p.eta_seconds) : ""}</div>
+        ${doingLine(p)}
         ${p.split ? `<div class="muted" title="where the last cycle's time went">${esc(p.split)}</div>` : ""}
         <div class="muted">${p.cycle ? `cycle ${p.cycle} of ${j.iterations}` : "lead-in"}: ${p.stage_frames.toLocaleString()} of ${p.frames.toLocaleString()} frames</div>
         <div class="muted">${p.frame_cycles.toLocaleString()} frame-cycles this run · ${p.images.toLocaleString()} images saved</div>`
@@ -2170,7 +2177,11 @@ function bindTry() {
     TRY = r.id; $("#tryStrip").innerHTML = ""; $("#tryStop").style.display = ""; saveSession();
     clearInterval(tryTimer); tryTimer = setInterval(pollTry, 800); pollTry();
   };
-  $("#tryStop").onclick = () => TRY && api("/api/try/cancel", {id: TRY});
+  $("#tryStop").onclick = () => {
+    if (!TRY) return;
+    $("#tryNote").innerHTML = `<span class="spin"></span> stopping… (at the end of the step it's in)`;
+    api("/api/try/cancel", {id: TRY}).catch(e => say(e.message));
+  };
   $("#tryFrames").onchange = $("#tryCycles").onchange = saveSession;
 }
 let tryShown = "";
@@ -2178,8 +2189,9 @@ async function pollTry() {
   let t; try { t = await api("/api/try/status?id=" + TRY); } catch (e) { clearInterval(tryTimer); $("#tryStop").style.display = "none"; return; }
   const running = ["waiting", "running"].includes(t.status);
   $("#tryNote").innerHTML = running
-    ? `<span class="spin"></span> ${t.status === "waiting" ? "waiting for the GPU" : (t.cycle ? `cycle ${t.cycle} of ${t.cycles}` : "lead-in")} · ${(t.fraction * 100).toFixed(0)}% · ${t.seconds}s`
+    ? `<span class="spin"></span> ${t.stopping ? "stopping… (at the end of the step it's in)" : t.status === "waiting" ? "waiting for the GPU" : (t.cycle ? `cycle ${t.cycle} of ${t.cycles}` : "lead-in")} · ${(t.fraction * 100).toFixed(0)}% · ${t.seconds}s`
     : (t.status === "failed" ? `<span class="err">${esc(t.error || "failed")}</span>` : `${t.status} in ${t.seconds}s · click a frame for the viewer (↑ ↓ cycles)`);
+  if (running && !t.stopping) $("#tryNote").innerHTML += doingLine(t);
   const sets = savesToSets(t.saves);
   const last = t.saves.filter(x => x.count).pop();
   const key = last ? last.dir + ":" + last.count : "";

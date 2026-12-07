@@ -10,6 +10,8 @@ import sys
 import threading
 from pathlib import Path
 
+from .. import activity
+
 HERE = Path(__file__).parent
 _lock = threading.Lock()
 # -O3 and Apple Silicon tuning (no fast-math, so results don't change);
@@ -31,7 +33,7 @@ def library(name: str, main: str, deps: list[str], arm_extra: list[str] | None =
     also try the filter's NEON code (`arm_extra`: C files, with
     -D<NAME>_ARM), falling back to plain C if that doesn't build.
     `c_files` are plain C sources compiled and linked in on every machine."""
-    with _lock:
+    with _lock, activity.doing(f"compiling the {name} filter (once)"):
         files = ([HERE / main] + [HERE / d for d in deps] + [HERE / a for a in (arm_extra or [])]
                  + [HERE / c for c in (c_files or [])])
         cc, cxx = os.environ.get("CC", "cc"), os.environ.get("CXX", "c++")   # the usual overrides
@@ -79,7 +81,7 @@ def library(name: str, main: str, deps: list[str], arm_extra: list[str] | None =
 def program(name: str, main: str) -> Path:
     """Build the Swift program `main` into _build/<name>-<tag> with swiftc
     (Xcode's command line tools), once per source version."""
-    with _lock:
+    with _lock, activity.doing(f"compiling the {name} helper (once)"):
         src = HERE / main
         swiftc = os.environ.get("SWIFTC", "swiftc")
         flags = ["-O", "-swift-version", "5"]

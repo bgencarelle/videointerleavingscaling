@@ -27,7 +27,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from . import __version__
+from . import __version__, activity, stop
 from .colour import Transfer, curves_from_icc, quantize
 from .imageio import list_frames, load_frame, probe, save_frame, webp_backend
 from .kernels import KernelResizer
@@ -657,6 +657,8 @@ class Progress:
     base: float = 0.0       # fraction already done when this run started (resume)
     folder: str = ""        # the pass folder, once known
     split: str = ""         # where the last stage's time went (as in the log)
+    activity: str = ""      # something slow going on besides frames through steps (activity.py)
+    activity_since: float = 0.0
     _mark: tuple | None = field(default=None, repr=False)   # (time, fraction) when frames were first seen done
 
     def fraction(self) -> float:
@@ -950,8 +952,7 @@ def _fmt_eta(s: float) -> str:
     return f"{h}h {m:02d}m" if h else (f"{m}m {sec:02d}s" if m else f"{sec}s")
 
 
-class StopRequested(Exception):
-    pass
+from .stop import StopRequested  # noqa: E402  (a BaseException: no fallback swallows it)
 
 
 # ------------------------------------------------------------- the pass
@@ -1491,6 +1492,8 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
         if controls.stop_requested:
             raise StopRequested()
     ctx.check = _stop_check
+    stop.watch(controls)   # and inside a long wait in a step (a Core ML preparation)
+    activity.watch(progress)
     if models is not None and recipe.precision == "fp16":
         for mid in sorted(recipe.model_ids()):
             _log(f"{mid} runs in {models.precision_of(mid, device, 'fp16')}")
@@ -1819,6 +1822,8 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
         _log(f"stopped in {'the lead-in' if progress.cycle == 0 else f'cycle {progress.cycle}'}; "
              "it continues from the last frames written")
     finally:
+        stop.watch(None)
+        activity.watch(None)
         pool.shutdown(wait=True)
         loader.shutdown(wait=False, cancel_futures=True)
         work.close()

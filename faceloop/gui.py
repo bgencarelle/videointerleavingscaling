@@ -96,6 +96,12 @@ def _now() -> str:
     return _dt.datetime.now().isoformat(timespec="seconds")
 
 
+def _doing(p) -> dict:
+    """What a pass is doing besides frames through steps (activity.py), and
+    for how long, while it lasts."""
+    return {"doing": p.activity, "doing_for": round(time.time() - p.activity_since)} if p.activity else {}
+
+
 def _fmt_secs(s):
     if s is None:
         return ""
@@ -356,7 +362,7 @@ class Queue:
                                      "stage_frames": p.stage_frames,
                                      "total_frame_cycles": p.frames_total * p.cycles,
                                      "elapsed": _fmt_secs(time.time() - p.started),
-                                     "eta_seconds": p.eta_seconds(), "split": p.split}
+                                     "eta_seconds": p.eta_seconds(), "split": p.split, **_doing(p)}
                     if p.folder:
                         d["saves"] = saved_loops(Path(p.folder))
                 elif j.get("started") and j.get("finished"):
@@ -1111,6 +1117,8 @@ class App:
         folder = t["folder"] or p.folder or None
         return {"id": t["id"], "status": t["status"], "error": t["error"], "fraction": p.fraction(),
                 "cycle": p.cycle, "cycles": t["cycles"], "frames": t["frames"],
+                "stopping": t["status"] in ("waiting", "running") and t["controls"].stop_requested,
+                **_doing(p),
                 "seconds": t.get("seconds", round(time.time() - t["started"], 1)),
                 "saves": saved_loops(Path(folder)) if folder else []}
 

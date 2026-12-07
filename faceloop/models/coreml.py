@@ -13,6 +13,7 @@ output against PyTorch's on real frames and times it before choosing it
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -22,6 +23,8 @@ from pathlib import Path
 
 import numpy as np
 import torch
+
+from .. import activity, stop
 
 # No conversion progress bars in the log. tqdm reads this when it's imported,
 # so it has to be set before coremltools loads.
@@ -292,19 +295,30 @@ def build(module: torch.nn.Module, shape: tuple[int, ...], path: Path, precision
                         "fp32" if isinstance(module, torch.export.ExportedProgram) else precision)
             p = mp.get_context("spawn").Process(target=_prepare_child, daemon=True,
                                                 args=(mf, list(shape), str(path), precision, units, sorted(keep_fp32), quant, cf))
-            t0 = _time.time()
-            p.start()
-            while True:
-                p.join(max(0.5, min(15.0, limit - (_time.time() - t0) + 0.1)))
-                if p.exitcode is not None:
-                    break
-                took = _time.time() - t0
-                if took > limit:
-                    p.kill()
-                    p.join(5)
-                    raise TimeoutError(f"Core ML took over {limit:.0f} s preparing {path.name} for the Neural Engine; stopped")
-                if say:
-                    say(f"    still preparing {path.name} for the Neural Engine ({took:.0f} s; stops at {limit:.0f} s)")
+            t0 = told = _time.time()
+            m = re.match(r"(.+?)-[0-9a-f]{8}-", path.name)
+            what = (f"preparing {m.group(1) if m else path.stem} for the Neural Engine at "
+                    f"{shape[-1]}x{shape[-2]} (once per size; can take minutes)")
+            with activity.doing(what):
+                p.start()
+                while True:
+                    p.join(1.0)   # a second at a time, so a Stop ends it at once
+                    if p.exitcode is not None:
+                        break
+                    try:
+                        stop.check()
+                    except stop.StopRequested:   # not remembered as a failure: it runs again next time
+                        p.kill()
+                        p.join(5)
+                        raise
+                    took = _time.time() - t0
+                    if took > limit:
+                        p.kill()
+                        p.join(5)
+                        raise TimeoutError(f"Core ML took over {limit:.0f} s preparing {path.name} for the Neural Engine; stopped")
+                    if say and _time.time() - told >= 15:
+                        told = _time.time()
+                        say(f"    still preparing {path.name} for the Neural Engine ({took:.0f} s; stops at {limit:.0f} s)")
             if p.exitcode != 0:
                 why = Path(str(path) + _FAILED)
                 reason = (why.read_text() if why.exists() else
