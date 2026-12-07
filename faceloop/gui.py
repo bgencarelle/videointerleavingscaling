@@ -905,11 +905,20 @@ class App:
             self.estimates[eid] = est
 
         from .models.irn import SETUP
-        setup0 = SETUP["seconds"]
+        from .models import engines as _eng
+
+        def setup_s():   # choosing and converting engines (IRN and the steps count in SETUP, models in theirs)
+            return SETUP["seconds"] + _eng.SETUP["seconds"]
+        clock = {"from": None, "setup0": 0.0}
 
         def stop():
-            # one-off setup (IRN converting for the Neural Engine) doesn't count
-            if time.time() - est["started"] - (SETUP["seconds"] - setup0) > self.ESTIMATE_LIMIT:
+            # the limit counts from getting the GPU (not the wait for a running
+            # pass's cycle), and one-off setup doesn't count
+            if est["cancel"]:
+                return True
+            if clock["from"] is None:
+                return False
+            if time.time() - clock["from"] - (setup_s() - clock["setup0"]) > self.ESTIMATE_LIMIT:
                 est["error"] = (f"the estimate took longer than {int(self.ESTIMATE_LIMIT)} s and was stopped; "
                                 "this pass is very slow per cycle. You can still queue it without an estimate.")
                 return True
@@ -922,6 +931,7 @@ class App:
         def work():
             try:
                 with self.gpu_lock:
+                    clock["from"], clock["setup0"] = time.time(), setup_s()
                     if stop():
                         raise EstimateCancelled()
                     est["status"] = "running"

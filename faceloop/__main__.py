@@ -150,13 +150,33 @@ def cycle_curve(times: list[float], base: float, iterations: int, ceiling: float
 
 def bench(recipe, source: Path, frames: int | None = None, cycles: int | None = None, device=None,
           models=None, profile: bool = True, should_stop=None, budget: float = 30.0, on_progress=None):
-    """Time a sample of frames through a few cycles; return estimates plus a
-    per-step breakdown (each step timed on its own, with the GPU synced).
+    """See _bench. Every model the recipe uses stays loaded while it times."""
+    kw = dict(frames=frames, cycles=cycles, device=device, models=models, profile=profile,
+              should_stop=should_stop, budget=budget, on_progress=on_progress)
+    if models is None or not hasattr(models, "holding"):
+        return _bench(recipe, source, **kw)
+    with models.holding(recipe.models_loaded()):
+        return _bench(recipe, source, **kw)
 
-    Stays short on purpose: a warm-up on 4 frames measures the speed, the
-    sample size is chosen so the timed part fits in `budget` seconds, and
-    timing stops early when the budget runs out. `should_stop()` is checked
-    between steps; when it returns True, EstimateCancelled is raised."""
+
+def _bench(recipe, source: Path, frames: int | None = None, cycles: int | None = None, device=None,
+           models=None, profile: bool = True, should_stop=None, budget: float = 30.0, on_progress=None):
+    """Time each part of a pass per frame, then work the pass out from those.
+
+    Every part (the lead-in, each cycle as it follows the one before it in the
+    pattern, the finish, writing a file) runs twice on the same sample of
+    frames: the first run sets things up (models loading, engines chosen and
+    converted for the sizes it meets, kernels compiled) and isn't counted;
+    the second is timed. Each cycle's steps are timed one by one in that run
+    (with the GPU synced), which is also the breakdown shown. Then:
+
+      time = frames x (lead-in + sum over the pass's cycles of that cycle's
+             time + saves x (finish + writing))
+
+    `cycles` is unused (kept for callers); `budget` bounds the later-cycles
+    walk for recipes that slow down as the loop adds detail.
+    `should_stop()` is checked between steps; when it returns True,
+    EstimateCancelled is raised."""
     t_start = time.time()
 
     def say(msg):
@@ -167,11 +187,10 @@ def bench(recipe, source: Path, frames: int | None = None, cycles: int | None = 
         if should_stop and should_stop():
             raise EstimateCancelled()
     import io
-    import numpy as np
+    from collections import Counter
     from .colour import Transfer, curves_from_icc
-    from .engine import (StepContext, apply_step, batch_sizes, check_pattern, finish_chunked,
-                         lead_in_chunked, pick_device, run_cycle, _kernel)
-    from .colour import quantize
+    from .engine import (StepContext, batch_sizes, check_pattern, finish_chunked,
+                         lead_in_chunked, pick_device, run_cycle, run_steps, cycle_held, _held)
     from .imageio import list_frames, load_frame, probe, webp_backend
     from .kernels import KernelResizer
     from .contact import step_label
@@ -184,12 +203,11 @@ def bench(recipe, source: Path, frames: int | None = None, cycles: int | None = 
     src = Size(w, h)
     cycles_eff, _ = check_pattern(recipe, src, models)
     bs, chunk = batch_sizes(src, recipe, models=models)
-    n_max = max(1, min(frames or 64, bs, len(allf)))
-    n_warm = min(4, n_max)
-    pick_all = [allf[int(i * (len(allf) - 1) / max(1, n_max - 1))] for i in range(n_max)] if n_max > 1 else allf[:1]
-    say(f"reading {n_warm} frames")
-    import numpy as np
-    arrs = [load_frame(p)[0] for p in pick_all[:n_warm]]
+    # the sample: frames spread over the source, as many as a batch holds up to 16
+    n = max(1, min(frames or 16, bs, len(allf)))
+    pick = [allf[int(i * (len(allf) - 1) / max(1, n - 1))] for i in range(n)] if n > 1 else allf[:1]
+    say(f"reading {n} frames")
+    arrs = [load_frame(p)[0] for p in pick]
     ctx = StepContext(src=src, transfer=Transfer(curves_from_icc(icc)[0]), light=recipe.light,
                       rounding=recipe.rounding, resizer=KernelResizer(), models=models,
                       precision=recipe.precision, colour_hold=recipe.colour_hold,
@@ -197,7 +215,6 @@ def bench(recipe, source: Path, frames: int | None = None, cycles: int | None = 
     from .nesteps import for_device
     ctx.ne = for_device(device, getattr(models, "weights_dir", None))
     plen = len(recipe.pattern)
-    cycles = cycles or max(plen, min(recipe.iterations, 2 * plen))
 
     def sync():
         if device.type == "mps":
@@ -205,65 +222,93 @@ def bench(recipe, source: Path, frames: int | None = None, cycles: int | None = 
         elif device.type == "cuda":
             torch.cuda.synchronize()
 
-    # warm-up on a few frames: loads models, builds matrices, measures speed
-    say("loading models and warming up" + (" (the first time at a frame size, IRN tries the GPU and the "
-                                            "Neural Engine to pick the faster; converting can take a minute)"
-                                            if any(m.startswith("irn") for m in recipe.model_ids()) else ""))
-    x = lead_in_chunked(arrs, recipe, ctx, chunk, device)
-    for k in dict.fromkeys(recipe.pattern):
+    def twice(what, fn):
+        """fn() once to set up (not counted), then once timed: (result, seconds per frame)."""
         check()
-        x = run_cycle(x, cycles_eff[k], ctx)
-    sync()
-    t = time.time()
-    for k in dict.fromkeys(recipe.pattern):
-        check()
-        x = run_cycle(x, cycles_eff[k], ctx)
-    sync()
-    rough = (time.time() - t) / (plen * n_warm)  # seconds per frame-cycle
-    # sample size: the timed cycles should take about half the budget
-    n = int(max(n_warm, min(n_max, (budget * 0.5) / max(rough * cycles, 1e-6))))
-    if n > n_warm:
-        say(f"reading {n} frames")
-        arrs += [load_frame(p)[0] for p in pick_all[n_warm:n]]
-    check()
-    t = time.time()
-    x0 = lead_in_chunked(arrs[:n], recipe, ctx, chunk, device)
-    sync()
-    per_lead = (time.time() - t) / n
-    x = x0
-    t = time.time()
-    done = 0
-    for i in range(1, cycles + 1):
-        check()
-        say(f"timing cycle {i} of {cycles} on {n} frames")
-        x = run_cycle(x, cycles_eff[recipe.cycle_at(i)], ctx)
-        done = i
+        say(f"setting up {what} (not counted)")
+        fn()
         sync()
-        if time.time() - t_start > budget and i >= plen:
-            break
-    per = (time.time() - t) / (done * n)
-    per_first = per
-    cycles = done
-    check()
+        check()
+        say(f"timing {what}")
+        t = time.time()
+        y = fn()
+        sync()
+        return y, (time.time() - t) / n
+
+    # lead-in
+    x0, per_lead = twice("the lead-in", lambda: lead_in_chunked(arrs, recipe, ctx, chunk, device))
+
+    # the cycles: each as it follows the one before it in the pattern (a cycle
+    # ending at another size hands the next one that size)
+    seq = [recipe.cycle_at(i) for i in range(1, recipe.iterations + 1)]
+    pairs = Counter(zip([None] + seq[:-1], seq))
+    first_at = {}
+    for i, pr in enumerate(zip([None] + seq[:-1], seq), 1):
+        first_at.setdefault(pr, i)
+    out_of = {}
+
+    def after(prev):
+        """What `prev` hands on, from the lead-in's frames (set up here too)."""
+        if prev is None:
+            return x0
+        if prev not in out_of:
+            check()
+            say(f"setting up cycle {prev} (not counted)")
+            ctx.cycle = first_at.get((None, prev), 1)
+            out_of[prev] = run_cycle(x0, cycles_eff[prev], ctx)
+        return out_of[prev]
+
+    cost, steps = {}, []
+    for (prev, k), _count in pairs.items():
+        xin = after(prev)
+        ctx.cycle = first_at[(prev, k)]
+        stamps = []
+
+        def one(xin=xin, k=k, keep=None):
+            stamps.clear()
+            sync()
+            stamps.append(time.time())
+
+            def cap(i, t):
+                sync()
+                stamps.append(time.time())
+            y = run_steps(xin, cycles_eff[k], ctx, None, cap)
+            if ctx.hold_method in ("curves", "grey", "grayworld") and ctx.cycle >= 1 and cycle_held(cycles_eff[k]):
+                y = _held(y, xin, ctx)
+            return y
+        what = f"cycle {k}" + (f" after {prev}" if prev is not None and len({p for p, q in pairs if q == k}) > 1 else "")
+        y, per = twice(what, one)
+        cost[(prev, k)] = per
+        out_of.setdefault(k, y)
+        if profile and not any(s["where"] == f"cycle {k}" for s in steps):
+            for st, t0, t1 in zip(cycles_eff[k], stamps, stamps[1:]):
+                steps.append({"where": f"cycle {k}", "step": step_label(st), "ms": (t1 - t0) / n * 1000})
+    total_cycles = sum(cost[pr] * c for pr, c in pairs.items())
+    per = per_first = total_cycles / max(1, recipe.iterations)
+    if steps:
+        tot = sum(st["ms"] for st in steps) or 1.0
+        for st in steps:
+            st["share"] = st["ms"] / tot
 
     # picture-dependent steps: run a few frames on through the loop, timing
     # each cycle, so the estimate follows them as they slow down
     later = None
-    if recipe.iterations > cycles and any(picture_dependent(st) for k in dict.fromkeys(recipe.pattern)
-                                          for st in cycles_eff[k]):
+    if recipe.iterations > plen and any(picture_dependent(st) for k in dict.fromkeys(recipe.pattern)
+                                        for st in cycles_eff[k]):
         from .eedi import PRESCREEN
         horizon = min(recipe.iterations, 60)
-        xw = lead_in_chunked(arrs[:n_warm], recipe, ctx, chunk, device)
+        n_w = min(4, n)
+        xw = x0[:n_w]
         times, t_age = [], time.time()
         for i in range(1, horizon + 1):
             check()
-            say(f"timing later cycles ({i} of up to {horizon}, on {n_warm} frames): this recipe slows down as the loop adds detail")
+            say(f"timing later cycles ({i} of up to {horizon}, on {n_w} frames): this recipe slows down as the loop adds detail")
             ctx.cycle = i
             sync()
             t1 = time.time()
             xw = run_cycle(xw, cycles_eff[recipe.cycle_at(i)], ctx)
             sync()
-            times.append((time.time() - t1) / n_warm)
+            times.append((time.time() - t1) / n_w)
             if time.time() - t_age > max(10.0, budget) and i >= max(2 * plen, 6):
                 break
         ceiling = None
@@ -279,71 +324,51 @@ def bench(recipe, source: Path, frames: int | None = None, cycles: int | None = 
                     t1 = time.time()
                     run_cycle(xw, cycles_eff[k], ctx)
                     sync()
-                    worst += (time.time() - t1) / n_warm
+                    worst += (time.time() - t1) / n_w
                 ceiling = max(worst / plen, max(times))   # timing noise: never below what was seen
             finally:
                 PRESCREEN.reset(tok)
-        ctx.cycle = 1
-        base = sum(times[:cycles]) / len(times[:cycles])
+        base_n = min(len(times), max(plen, 2))
+        base = sum(times[:base_n]) / base_n
         curve = cycle_curve(times, base, recipe.iterations, ceiling)
         per = per_first * sum(curve) / len(curve)
         later = {"first_ms": per_first * 1000, "measured_to": len(times),
                  "last_ms": per_first * curve[len(times) - 1] * 1000,
                  "ceiling_ms": per_first * ceiling / base * 1000 if ceiling else None,
                  "end_ms": per_first * curve[-1] * 1000, "average_ms": per * 1000}
-    check()
-    say("timing the finish")
-    k_fin = min(n, chunk, 8)
-    t = time.time()
-    fin = finish_chunked(x[:k_fin], recipe, ctx, chunk)
-    sync()
-    per_finish = (time.time() - t) / k_fin
+    ctx.cycle = 1
 
-    steps = []
-    if profile:
-        def timed(label, fn, xin):
-            sync()
-            t1 = time.time()
-            y = fn(xin)
-            sync()
-            steps.append({"where": label[0], "step": label[1], "ms": (time.time() - t1) / xin.shape[0] * 1000})
-            return y
-        say("timing each step")
-        k_prof = min(n, 8)
-        # each cycle on what the one before hands it, as in the warm-up (which
-        # set up the engines for those sizes): a cycle that ends at another
-        # size than the loop's ("x4->native") feeds the next one that size
-        xx = x0[:k_prof]
-        for k in dict.fromkeys(recipe.pattern):
-            ctx.turn = 0
-            for st in cycles_eff[k]:
-                check()
-                xx = timed((f"cycle {k}", step_label(st)), lambda a, st=st: apply_step(a, st, ctx), xx)
-        cyc_total = sum(st["ms"] for st in steps) or 1.0
-        for st in steps:
-            st["share"] = st["ms"] / cyc_total
+    # the finish, on what the pattern's last cycle hands on
+    x_end = out_of.get(seq[-1], x0) if seq else x0
+    fin, per_finish = twice("the finish", lambda: finish_chunked(x_end, recipe, ctx, chunk))
 
+    # writing the files
     lib, _ = webp_backend()
-    sizes = []
-    for img in fin:
-        if recipe.output.get("format", "webp") == "webp" and lib is not None:
-            sizes.append(len(lib.encode_rgb(img, float(recipe.output.get("quality", 95)),
-                                            bool(recipe.output.get("sharp_yuv", True)))))
-        else:
-            from PIL import Image
-            buf = io.BytesIO()
-            Image.fromarray(img).save(buf, "PNG" if recipe.output.get("format") == "png" else "WEBP", quality=95)
-            sizes.append(len(buf.getvalue()))
+
+    def encode():
+        out = []
+        for img in fin:
+            if recipe.output.get("format", "webp") == "webp" and lib is not None:
+                out.append(len(lib.encode_rgb(img, float(recipe.output.get("quality", 95)),
+                                              bool(recipe.output.get("sharp_yuv", True)))))
+            else:
+                from PIL import Image
+                buf = io.BytesIO()
+                Image.fromarray(img).save(buf, "PNG" if recipe.output.get("format") == "png" else "WEBP", quality=95)
+                out.append(len(buf.getvalue()))
+        return out
+    sizes, per_write = twice("writing the files", encode)
     avg = sum(sizes) / len(sizes)
     total_frames = len(allf)
     saves = len(recipe.save_points())
     return {
         "seconds_taken": time.time() - t_start,
-        "device": str(device), "frames_timed": n, "cycles_timed": cycles, "batch_size": bs, "chunk": chunk,
+        "device": str(device), "frames_timed": n, "cycles_timed": len(pairs), "batch_size": bs, "chunk": chunk,
         "sec_per_frame_cycle": per, "sec_per_frame_finish": per_finish, "sec_per_frame_lead": per_lead,
+        "sec_per_frame_write": per_write,
         "sec_per_frame_first_cycles": per_first, "later_cycles": later,
         "frames": total_frames, "iterations": recipe.iterations, "loop": str(ctx.loop),
-        "est_seconds": (per * recipe.iterations + per_finish * saves + per_lead) * total_frames,
+        "est_seconds": (per * recipe.iterations + (per_finish + per_write) * saves + per_lead) * total_frames,
         "est_bytes": avg * total_frames * saves, "saves": saves, "size": str(src), "steps": steps,
         "saved_size": f"{fin[0].shape[1]}x{fin[0].shape[0]}" if len(fin) else str(src),
         "precision": recipe.precision,

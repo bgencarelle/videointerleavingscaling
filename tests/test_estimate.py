@@ -110,5 +110,31 @@ def test_step_times_follow_the_sizes_a_pass_runs(tmp_path, monkeypatch):
     monkeypatch.setattr(E, "apply_step", lambda x, st, ctx: (seen.append((st["method"] if "method" in st else st["op"],
                                                                          x.shape[-1])), real(x, st, ctx))[1])
     res = bench(r, src, device=torch.device("cpu"), budget=3.0, profile=True)
-    widths = {w for m, w in seen[-3:] if m == "bicubic"}
+    widths = {w for m, w in seen if m == "bicubic"}
     assert widths == {80} and [s["step"] for s in res["steps"]][-1].startswith("bicubic")
+
+
+def test_setup_is_not_counted(tmp_path, monkeypatch):
+    # the first time a step meets a size it sets up (an engine chosen, a model
+    # converted); the estimate times the run after that
+    import time as _t
+    import faceloop.engine as E
+    src = _source(tmp_path)
+    r = Recipe.from_dict({"lead_in": [{"op": "resize", "method": "area", "width": 40}],
+                          "cycles": {"A": [{"op": "resize", "method": "area", "width": 20},
+                                           {"op": "resize", "method": "bicubic", "width": 40}]},
+                          "pattern": ["A"], "iterations": 10, "save_every": 10, "finish": []})
+    met = set()
+    real = E.apply_step
+
+    def slow_first(x, st, ctx):
+        k = (st["method"], tuple(x.shape[-2:]))
+        if k not in met:
+            met.add(k)
+            _t.sleep(1.0)
+        return real(x, st, ctx)
+    monkeypatch.setattr(E, "apply_step", slow_first)
+    res = bench(r, src, device=torch.device("cpu"), budget=3.0, profile=True)
+    assert res["sec_per_frame_cycle"] < 0.05 and res["sec_per_frame_lead"] < 0.05
+    assert all(s["ms"] < 50 for s in res["steps"])
+    assert res["est_seconds"] < 0.05 * 10 * res["frames"]

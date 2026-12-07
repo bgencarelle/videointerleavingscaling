@@ -16,6 +16,7 @@ its check and is marked unavailable instead of silently running slowly.
 from __future__ import annotations
 
 import hashlib
+import contextlib
 import json
 import os
 import threading
@@ -183,7 +184,8 @@ class ModelManager:
                                               d["description"], d["files"], d.get("args", {}))
         self.manual = data.get("manual", [])
         self._loaded: OrderedDict = OrderedDict()
-        self._keep = keep_loaded
+        self._base_keep = keep_loaded
+        self._holds: list[int] = []   # models each running pass / estimate needs kept (see holding)
         self._lock = threading.Lock()
         self._sha_cache: dict[str, str] = {}
         self.refresh_dropins()
@@ -309,6 +311,27 @@ class ModelManager:
             os.replace(tmp, dest)
 
     # ---------------------------------------------------------- loading
+    @property
+    def _keep(self) -> int:
+        return max(self._base_keep, sum(self._holds))
+
+    @contextlib.contextmanager
+    def holding(self, n: int):
+        """Keep at least n more models loaded while this runs: a pass keeps
+        every model its recipe uses for its whole length. Dropped and loaded
+        again, a model would choose its engine again (load, check) every time
+        a cycle came back to it; an estimate running beside a pass would push
+        the pass's models out the same way."""
+        with self._lock:
+            self._holds.append(max(0, int(n)))
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._holds.remove(max(0, int(n)))
+                while len(self._loaded) > self._keep:
+                    self._loaded.popitem(last=False)
+
     def get(self, mid: str, device: torch.device, precision: str = "fp32", dn: float | None = None) -> ModelRunner:
         """precision "fp16" runs the model in half precision: float16 where the
         model supports it, else bfloat16, else full precision (see runner.dtype).

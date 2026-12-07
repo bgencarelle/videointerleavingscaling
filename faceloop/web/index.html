@@ -1853,7 +1853,7 @@ async function estimateAndQueue() {
   const noEst = `<button id="dlgNoEst">Queue without estimate</button>`;
   $("#dlgTitle").textContent = "Measuring…"; $("#dlgTitle").style.display = "";
   $("#dlgBody").innerHTML = `<span class="spin"></span> <span id="estProg">starting</span>
-    <div class="muted" style="margin-top:8px">Times a small sample on the GPU; stops by itself after 90 s at most.</div>
+    <div class="muted" style="margin-top:8px">Times each part on a small sample, after a run to set it up (not counted); stops by itself after 90 s of timing at most.</div>
     <div class="row" style="margin-top:10px">${noEst}</div>`;
   $("#dlgOk").style.display = "none"; $("#dlgCancel").textContent = "Cancel"; $("#dlgCancel").style.display = "";
   const cancel = async () => { done = true; if (eid) await api("/api/estimate/cancel", {id: eid}).catch(() => {}); d.close(); };
@@ -1891,8 +1891,8 @@ async function estimateAndQueue() {
       <span>Per cycle</span><span>${est.later_cycles
         ? `${est.later_cycles.first_ms.toFixed(1)} ms per frame at first, about ${est.later_cycles.end_ms.toFixed(1)} by the end (average ${est.later_cycles.average_ms.toFixed(1)})`
         : `${(est.sec_per_frame_cycle * 1000).toFixed(1)} ms per frame`}</span>
-      <span>Per save</span><span>${(est.sec_per_frame_finish * 1000).toFixed(1)} ms per frame (finish)</span>
-      <span>Measured</span><span>${est.frames_timed} frames × ${est.cycles_timed} cycles${est.later_cycles ? `, then a few frames for ${est.later_cycles.measured_to} cycles` : ""} on ${esc(est.device)}, in ${est.seconds_taken.toFixed(0)} s</span>
+      <span>Per save</span><span>${((est.sec_per_frame_finish + (est.sec_per_frame_write || 0)) * 1000).toFixed(1)} ms per frame (finish ${(est.sec_per_frame_finish * 1000).toFixed(1)}, writing ${((est.sec_per_frame_write || 0) * 1000).toFixed(1)})</span>
+      <span>Measured</span><span>each part timed on ${est.frames_timed} frames after a run to set it up (setup not counted)${est.later_cycles ? `, then a few frames for ${est.later_cycles.measured_to} cycles` : ""}, on ${esc(est.device)}, in ${est.seconds_taken.toFixed(0)} s</span>
       <span>Saved at</span><span>${esc(est.saved_size || est.size)}</span>
     </div>
     ${(est.notes || []).map(n => `<div class="muted" style="margin-top:8px">${esc(n)}</div>`).join("")}

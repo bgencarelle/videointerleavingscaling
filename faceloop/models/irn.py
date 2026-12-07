@@ -31,7 +31,6 @@ import copy
 import hashlib
 import json
 import math
-import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -497,16 +496,8 @@ class IRN(nn.Module):
             return {}
 
     def _save_choice(self, key: str, name: str) -> None:
-        p = self._choices_path()
-        try:
-            data = self._load_choices()
-            data[key] = name
-            p.parent.mkdir(parents=True, exist_ok=True)
-            tmp = p.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
-            os.replace(tmp, p)
-        except OSError:
-            pass  # only a shortcut for next time
+        from .engines import update_json
+        update_json(self._choices_path(), lambda d: d.__setitem__(key, name))
 
     def _choose(self, d: str, x: torch.Tensor) -> Engine:
         """Use the engine chosen on an earlier run if there is one (after a
@@ -525,7 +516,8 @@ class IRN(nn.Module):
             if again is not None:
                 return again
             eng = self._choose_from(d, x, best, cands)
-            self._save_choice(key, eng.name)
+            if not getattr(eng, "unsure", False):
+                self._save_choice(key, eng.name)
             return eng
         finally:
             SETUP["seconds"] += time.time() - t_setup
@@ -544,12 +536,9 @@ class IRN(nn.Module):
             try:
                 eng = build()
                 eng.label = label
-                one = x[:1].float()
-                got, want = eng.fn(one).float(), torch_eng.fn(one).float()
-                diff = float((got - want).abs().mean()) if got.shape == want.shape else float("inf")
-                if torch.isfinite(got).all() and diff <= ACCURACY[self.precision] + 1 / 255:
-                    self.notes.append(f"{what} runs on {label} (chosen on an earlier run; "
-                                      f"off by {diff * 255:.2f}/255 from PyTorch on a check frame)")
+                from .engines import _sane   # trusted: see there
+                if _sane(eng.fn, x):
+                    self.notes.append(f"{what} runs on {label} (chosen on an earlier run)")
                     return eng
             except Exception:  # noqa: BLE001
                 pass
@@ -570,7 +559,8 @@ class IRN(nn.Module):
                 raise
             _free(dev)
             self.notes.append(f"{self.label} x{self.scale} at {w}x{h}: not enough memory to test engines, "
-                              "staying on PyTorch")
+                              "staying on PyTorch (not remembered: tested again next pass)")
+            best.unsure = True
             return best
         torch_ms = best.ms
         torch_diff = float((out - ref).abs().mean())

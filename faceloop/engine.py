@@ -1394,7 +1394,15 @@ def contact_indices(n_frames: int, source_name: str, k: int = 6) -> list[int]:
     return sorted(rnd.sample(range(n_frames), k))
 
 
-def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
+def run_pass(recipe: Recipe, source: Path, out_root: Path, *, models=None, **kw) -> PassResult:
+    """See _run_pass. Every model the recipe uses stays loaded for the pass."""
+    if models is None or not hasattr(models, "holding"):
+        return _run_pass(recipe, source, out_root, models=models, **kw)
+    with models.holding(recipe.models_loaded()):
+        return _run_pass(recipe, source, out_root, models=models, **kw)
+
+
+def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
              models=None, device: torch.device | None = None,
              batch_size: int | None = None, frame_limit: int | None = None,
              progress: Progress | None = None, controls: Controls | None = None,
