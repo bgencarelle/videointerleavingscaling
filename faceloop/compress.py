@@ -491,7 +491,7 @@ def _video_one(a: np.ndarray, fmt: str, quality, step: dict | None = None) -> np
                 oc.mux(p)
         buf.seek(0)
         with av.open(buf, "r") as ic:
-            return next(ic.decode(video=0)).to_ndarray(format="rgb24")
+            return _rgb(next(ic.decode(video=0)))
     if qkind == "av1" and (h < 64 or w < 64):   # SVT-AV1 wants at least 64x64: pad, then crop back
         ph, pw = max(h, 64), max(w, 64)
         return _video_one(_pad(a, 0, 0, ph, pw), fmt, quality, step)[:h, :w]
@@ -515,7 +515,20 @@ def _video_one(a: np.ndarray, fmt: str, quality, step: dict | None = None) -> np
         out += d.decode(p)
     if not out:
         out += d.decode(None)
-    return out[0].to_ndarray(format="rgb24")
+    return _rgb(out[0])
+
+
+def _rgb(f) -> np.ndarray:
+    """A decoded frame back to RGB, its colour samples placed where they were
+    taken from. Some decoders tag where colour sits (DV: top-left; H.264,
+    MPEG-2, MPEG-4: left), but the frame went in from swscale's untagged
+    conversion, which averages colour over the middle of each block; read back
+    by the tag, colour lands up to 1.5 px (DV NTSC's 4:1:1) to the left of the
+    brightness every pass, and over cycles it walks off the picture. Which
+    tags swscale honours depends on the ffmpeg build, so it is cleared for all."""
+    if f.format.name.startswith("yuv") and f.chroma_location:
+        f.chroma_location = 0
+    return f.to_ndarray(format="rgb24")
 
 
 def _video(a: np.ndarray, step: dict) -> np.ndarray:

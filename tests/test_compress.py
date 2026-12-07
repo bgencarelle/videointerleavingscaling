@@ -317,3 +317,18 @@ def test_a_fixed_grid_saves_as_a_file_would_every_cycle():
         Recipe.from_dict({**base, "cycles": {"A": [{**step, "fixed": "yes"}]}})
     with pytest.raises(RecipeError):
         Recipe.from_dict({**base, "cycles": {"A": [{"op": "compress", "format": "gif", "fixed": True}]}})
+
+
+@pytest.mark.parametrize("fmt", ["dv_ntsc", "dv_pal", "mpeg2", "h264"])
+def test_colour_stays_on_the_picture(fmt):
+    # decoders tag where colour sits; read back by the tag, DV NTSC's colour
+    # walked 1.5 px left of the picture every pass
+    if fmt not in available():
+        pytest.skip(f"{fmt} not available here")
+    a = np.full((96, 128, 3), 128, np.uint8)
+    a[:, 62:66] = [204, 51, 51]
+    x = a
+    for _ in range(5):
+        x = compress_frame(x, {"op": "compress", "format": fmt, "quality": 95}, 0)
+    c = np.clip(x[..., 0].astype(float) - x[..., 1], 0, None).mean(0)
+    assert abs((c * np.arange(128)).sum() / c.sum() - 63.5) < 0.3
