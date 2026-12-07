@@ -6,7 +6,7 @@ Only the Python standard library is used for the server. It listens on
 127.0.0.1 only and refuses requests whose Host header isn't localhost, so
 other devices and web pages can't reach it.
 
-State (queue, last folders) lives in ./state/, presets in ./presets/.
+State (queue, last folders, the page as it was left) lives in ./state/, presets in ./presets/.
 """
 from __future__ import annotations
 
@@ -438,6 +438,7 @@ class App:
         self.device = device or pick_device()
         self.gpu_lock = threading.Lock()
         self.settings = JsonFile(self.state_dir / "settings.json", {"source": "", "out": "", "outs": []})
+        self.session = JsonFile(self.state_dir / "session.json", {})   # the page as it was left (api_session)
         if self.device.type == "mps":
             print(cap_gpu_memory(4.0))
         try:
@@ -453,6 +454,7 @@ class App:
         self.downloads: dict = {}
         self.restart = {"state": "idle", "message": "", "boot": BOOT_ID}
         self._restart_lock = threading.Lock()
+        self._session_lock = threading.Lock()
         self.exec_new = _exec_self   # replaced in tests
 
     # ---------------------------------------------------------- helpers
@@ -796,7 +798,23 @@ class App:
         return {"forgotten": n}
 
     def api_settings(self, _q):
-        return self.settings.read()
+        return {**self.settings.read(), "session": self.session.read()}
+
+    SESSION_KEYS = ("build", "tab", "try_frames", "try_cycles", "try_id")
+
+    def api_session(self, body):
+        """The page as it was left, so closing it (or a restart, or another
+        device) loses nothing: the recipe being edited, the open tab, the
+        quick try's settings and the last try. Kept in state/session.json."""
+        b = body.get("build")
+        if b is not None and not (isinstance(b, dict) and {"cycles", "pattern"} <= set(b)):
+            raise ValueError("not a recipe")
+        with self._session_lock:
+            s = self.session.read()
+            s.update({k: body[k] for k in self.SESSION_KEYS if k in body})
+            s["saved"] = time.time()
+            self.session.write(s)
+        return {"ok": True}
 
     def api_pick_folder(self, body):
         if platform.system() != "Darwin":
@@ -1429,7 +1447,7 @@ GET_ROUTES = {"/api/models": "api_models", "/api/settings": "api_settings", "/ap
               "/api/log": "api_log", "/api/frames": "api_frames", "/api/try/status": "api_try_status",
               "/api/models/engines": "api_model_engines", "/api/results/size": "api_results_size",
               "/api/update/status": "api_update_status"}
-POST_ROUTES = {"/api/pick_folder": "api_pick_folder", "/api/source": "api_source",
+POST_ROUTES = {"/api/pick_folder": "api_pick_folder", "/api/source": "api_source", "/api/session": "api_session",
                "/api/preview": "api_preview", "/api/estimate/start": "api_estimate_start",
                "/api/estimate/cancel": "api_estimate_cancel", "/api/recent/load": "api_recent_load",
                "/api/throttle": "api_throttle",

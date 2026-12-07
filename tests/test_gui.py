@@ -501,3 +501,19 @@ def test_patch_upload_refuses_what_isnt_a_patch(tmp_path):
             app.api_patch({"name": "x.patch", "text": bad})
     assert app.restart["state"] == "idle"
     assert isinstance(app.api_update_status({})["unpushed"], int)
+
+
+def test_the_page_as_it_was_left_is_kept(server):
+    """state/session.json: what the page was doing, for when it's opened
+    again (closed tab, restart, another device)."""
+    call, src, out, app = server
+    assert call("/api/settings")["session"] == {}
+    call("/api/session", {"build": RECIPE, "tab": "results", "try_frames": 4, "try_cycles": None})
+    call("/api/session", {"tab": "queue"})                      # one thing at a time keeps the rest
+    s = call("/api/settings")["session"]
+    assert s["build"] == RECIPE and s["tab"] == "queue" and s["try_frames"] == 4 and "saved" in s
+    assert json.loads((app.state_dir / "session.json").read_text())["tab"] == "queue"
+    with pytest.raises(urllib.error.HTTPError):
+        call("/api/session", {"build": {"not": "a recipe"}})
+    call("/api/session", {"ignored": 1, "tab": "build"})
+    assert "ignored" not in call("/api/settings")["session"]

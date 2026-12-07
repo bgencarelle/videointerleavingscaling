@@ -46,7 +46,8 @@ Step kinds
     save in memory in a lossy format and read back (see compress.py): jpeg,
     gif (colours, dither), rgb16 (depth), or an old video codec (each frame
     a keyframe; quality where the codec has one). Block grids shift a few
-    pixels each cycle; the size doesn't change, so no width
+    pixels each cycle ("fixed": true keeps them still, as saving files did);
+    the size doesn't change, so no width
 {"op": "rotate", "angle": 90}
     turn the frames (90, 180 or 270 degrees, counter-clockwise; lossless).
     The steps after it work on the turned picture, so anything with a
@@ -98,7 +99,7 @@ def use_twins(steps) -> list[dict]:
                 st[key] = TWINS[st[key]]
         out.append(st)
     return out
-HOLD_METHODS = ("classic", "curves", "grey", "grayworld", "off")
+HOLD_METHODS = ("source", "classic", "curves", "grey", "grayworld", "off")
 
 
 def _hold_as_saved(d: dict) -> tuple[str, object]:
@@ -230,7 +231,7 @@ class Recipe:
     name: str = ""                  # optional label, shown in the slug
     land_on_source: bool = True     # finish ends with an area resize to the source size
     colour_hold: int = 3            # curves: levels each cycle's tones may be pulled back toward where the loop starts (hold.py)
-    hold_method: str = "classic"    # the colour hold: classic | curves | grey | grayworld | off (engine.py, hold.py)
+    hold_method: str = "source"     # the colour hold: source | classic | curves | grey | grayworld | off (engine.py, hold.py)
 
     # ------------------------------------------------------------------ io
     @classmethod
@@ -543,7 +544,7 @@ class Recipe:
     def _hold_ident(self):
         """The colour hold as it counts for the folder code. The old-style hold
         keeps the value it always had (true), so its passes keep their codes."""
-        return {"classic": True, "off": False, "curves": f"per cycle toward lead-in, {self.colour_hold}",
+        return {"classic": True, "off": False, "source": "every step toward the source, scaled", "curves": f"per cycle toward lead-in, {self.colour_hold}",
                 "grey": "grey balance per cycle toward lead-in", "grayworld": "ffmpeg grayworld per cycle"}[self.hold_method]
 
     def holds_colour(self) -> bool:
@@ -553,6 +554,9 @@ class Recipe:
         if self.hold_method == "classic":
             return any(st.get("op") not in ("rotate", "mirror") and not unheld(st)
                        for steps in self.cycles.values() for st in steps)
+        if self.hold_method == "source":   # every step, lead-in and finish too
+            return any(st.get("op") not in ("rotate", "mirror") and not unheld(st)
+                       for steps in [self.lead_in, self.finish, *self.cycles.values()] for st in steps)
         from .engine import cycle_held
         return any(cycle_held(steps) for steps in self.cycles.values())
 
@@ -586,7 +590,7 @@ class Recipe:
         if self.precision == "fp32" and self.model_ids():   # half precision is the default
             flags.append("f32")
         if self.holds_colour():
-            flags += {"off": ["drift"], "classic": [], "grey": ["grey"], "grayworld": ["grayworld"],
+            flags += {"off": ["drift"], "classic": [], "source": ["src"], "grey": ["grey"], "grayworld": ["grayworld"],
                       "curves": [f"curves{self.colour_hold}"]}[self.hold_method]
         prefix = _clean(self.name) + "_" if self.name else ""
         tail = ("_" + "_".join(flags)) if flags else ""

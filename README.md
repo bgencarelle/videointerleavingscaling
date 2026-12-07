@@ -194,6 +194,10 @@ in front of the command turns that off, `=1` fuses everything fusable.
     pass) and shows the frames; click one for the viewer.
   - ⧉ duplicates a step, "duplicate" a cycle; ↶ ↷ (or ⌘Z / ⇧⌘Z) undo and
     redo; **JSON** shows the recipe as text to copy, or takes one pasted in.
+  - The page keeps itself: the recipe being edited, the open tab, the quick
+    try's settings and its last try are saved on the Mac as you go
+    (`state/session.json`), so closing the page, restarting faceloop or
+    opening it from another device picks up where you left off.
 - **Queue:** passes run one after another, with progress, time left, the
   clock time it should be done and where the last cycle's time went. The
   running pass shows its latest saved frame (View saves opens the viewer).
@@ -477,13 +481,26 @@ A recipe is a JSON file with three parts:
   sideways colour smear, the edge methods' creep, the AI's grain) while the
   saved copies still line up with the source. With 90/270 the recipe's
   widths are of the turned frame.
-- `hold_method`: how drift is held, `"classic"` by default. Every kind of
+- `hold_method`: how drift is held, `"source"` by default (recipes saved
+  without one: `"classic"`, so earlier passes reproduce). Every kind of
   step shifts colour a little each pass (waifu2x darkens, IRN turns pink,
-  Cinepak turns green, MPEG-1 darkens) and a loop piles it up. Only inside
-  cycles (the lead-in and finish run once), and never on a step whose point
-  is the colour (GIF, 16-bit colour, fixed palettes, fax) or one that only
-  turns or mirrors.
-  - `"classic"` (the old style): after every step, the frame's coarse
+  Cinepak turns green, MPEG-1 darkens) and a loop piles it up. Never on a
+  step whose point is the colour (GIF, 16-bit colour, fixed palettes, fax)
+  or one that only turns or mirrors.
+  - `"source"`: after every step, in the lead-in and finish too, the
+    frame's coarse colour (averages over blocks about 1/8 of the smallest
+    width the step meets, in the stored values) is put back to the frame's
+    own source, area-scaled to the step's size (and turned or mirrored as
+    the frame is), as whole levels on a share of the pixels; detail, edges
+    and noise stay the step's. The reference is read once at the start of
+    a pass (each source frame at 192 px wide, stored and linear) and kept in
+    `.work/` for resuming. Against a fixed reference nothing piles up, not
+    what each step leaves behind nor what steps do to each other: 60 cycles
+    of shrink, WebP q80 and enlarge on a portrait kept the colours within
+    half a level (old style: 7 levels brighter and paler). Adds `src` to the
+    name.
+  - `"classic"` (the old style): after every step in the cycles (the
+    lead-in and finish run once, so they're left alone), the frame's coarse
     colour (averages over blocks about 1/8 of its width, in the light the
     resizes blend in; the stored values for codecs and filters) is put back
     to the step's input, as whole levels on a share of the pixels (an 8×8

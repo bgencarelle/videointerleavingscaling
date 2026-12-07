@@ -286,3 +286,34 @@ def test_h264_deblocking():
     for bad in ({"deblock": 7}, {"deblock": "on"}):
         with pytest.raises(RecipeError):
             _recipe({"op": "compress", "format": "h264", **bad})
+
+
+def test_a_fixed_grid_saves_as_a_file_would_every_cycle():
+    """"fixed": the same grid every cycle and never turned, so every cycle
+    is exactly what saving the frame as a file (Pillow) gives."""
+    import io
+
+    import numpy as np
+    import torch
+    from PIL import Image
+
+    from faceloop.compress import compress, describe
+    from faceloop.recipe import RecipeError, Recipe
+    g = torch.Generator().manual_seed(3)
+    x = torch.nn.functional.interpolate(torch.rand(1, 3, 27, 20, generator=g), size=(216, 162), mode="bicubic").clamp(0, 1)
+    step = {"op": "compress", "format": "webp", "quality": 99, "fixed": True}
+    u8 = (x[0] * 255).round().to(torch.uint8).permute(1, 2, 0).numpy()
+    buf = io.BytesIO()
+    Image.fromarray(u8).save(buf, "WEBP", quality=99, method=4)        # the first script's save
+    want = np.asarray(Image.open(io.BytesIO(buf.getvalue())).convert("RGB"))
+    for cycle in (0, 1, 2, 7):
+        got = (compress(x, step, cycle)[0] * 255).round().to(torch.uint8).permute(1, 2, 0).numpy()
+        assert np.array_equal(got, want), cycle
+    moving = compress(x, {**step, "fixed": False}, 1)
+    assert not torch.equal(moving, compress(x, step, 1))                  # without it the grid moves
+    assert describe(step).endswith(", same grid")
+    base = {"lead_in": [], "pattern": ["A"], "iterations": 1, "save_every": 1, "finish": []}
+    with pytest.raises(RecipeError, match="'fixed'"):
+        Recipe.from_dict({**base, "cycles": {"A": [{**step, "fixed": "yes"}]}})
+    with pytest.raises(RecipeError):
+        Recipe.from_dict({**base, "cycles": {"A": [{"op": "compress", "format": "gif", "fixed": True}]}})

@@ -9,6 +9,12 @@
         "width": 162
       },
       {
+        "op": "compress",
+        "format": "webp",
+        "quality": 99,
+        "fixed": true
+      },
+      {
         "op": "model",
         "model": "w2x-cunet-n0"
       }
@@ -18,12 +24,14 @@
     "A"
   ],
   "iterations": 10,
-  "save_every": 1,
+  "save_every": 5,
   "finish": [],
   "rounding": "srgb",
   "light": "encoded",
   "precision": "fp16",
   "output": {
-    "format": "png"
+    "format": "webp",
+    "quality": 95,
+    "sharp_yuv": true
   }
 }

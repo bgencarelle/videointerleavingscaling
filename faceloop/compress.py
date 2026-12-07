@@ -6,7 +6,9 @@ gives the same result however it is split.
 The picture never moves: frames are padded (edge pixels repeated) to the
 size a format needs and cropped back. With the grid shifting, the padding
 at the top left changes from cycle to cycle, so the block edges fall on
-other lines each cycle instead of digging into the same ones.
+other lines each cycle instead of digging into the same ones. "fixed": true
+keeps the same grid every cycle, never turned and (for still formats) not
+padded: each cycle is exactly what saving the frame as a file gives.
 
 Formats
   jpeg            quality 1-100, colour 444 / 422 / 420
@@ -548,6 +550,9 @@ def compress_frame(a: np.ndarray, step: dict, cycle: int = 0, flipped: bool = Fa
     if fmt == "fax":
         return _fax(a, step)
     H, W = a.shape[:2]
+    still = {"jpeg": _jpeg, "webp": _webp, "jpeg2000": _jpeg2000, "avif": _avif}.get(fmt)
+    if still and step.get("fixed"):   # as a file is saved: the frame as it is, no padding
+        return np.ascontiguousarray(still(a, step))
     dx, dy = grid_offset(step, cycle)
     if flipped and step["format"] in GRID_SHIFT:
         b = block_size(step)
@@ -555,7 +560,6 @@ def compress_frame(a: np.ndarray, step: dict, cycle: int = 0, flipped: bool = Fa
     mult = 8 if fmt == "jpeg" else 16 if fmt in ("webp", "jpeg2000", "avif") else VIDEO[fmt][1]
     ph, pw = -(-(H + dy) // mult) * mult, -(-(W + dx) // mult) * mult
     padded = _pad(a, dy, dx, ph, pw)
-    still = {"jpeg": _jpeg, "webp": _webp, "jpeg2000": _jpeg2000, "avif": _avif}.get(fmt)
     y = still(padded, step) if still else _video(padded, step)
     return np.ascontiguousarray(y[dy:dy + H, dx:dx + W])
 
@@ -574,6 +578,8 @@ def compress(x: torch.Tensor, step: dict, cycle: int = 0) -> torch.Tensor:
     # above and to its left lean everything down-right a little each pass
     # (WebP 2.5 px over 32 cycles, H.264 0.6), and turned, the lean goes the
     # other way, so it cancels. Each pass is still the codec's own work.
+    if step.get("fixed"):   # as saving a file each cycle did: the same grid, never turned
+        cycle = 0
     turn = step["format"] in ALTERNATE and cycle % 2 == 1
     if turn:
         x = torch.flip(x, (-2, -1))
@@ -594,7 +600,7 @@ NAMES = {"jpeg": "JPEG", "webp": "WebP", "gif": "GIF palette", "rgb16": "16-bit 
 
 def describe(s: dict) -> str:
     """A compression step in words, for labels and the log."""
-    return _describe(s) + describe_at(s)
+    return _describe(s) + describe_at(s) + (", same grid" if s.get("fixed") else "")
 
 
 def _describe(s: dict) -> str:
@@ -725,6 +731,10 @@ def validate(s: dict, where: str) -> None:
         lo = 0 if f in ("webp", "avif") else 1
         if not isinstance(q, int) or isinstance(q, bool) or not lo <= q <= 100:
             raise RecipeError(f"{where}: compression quality must be a whole number from {lo} to 100")
+    if f in GRID_SHIFT:
+        allowed.add("fixed")
+        if not isinstance(s.get("fixed", False), bool):
+            raise RecipeError(f"{where}: 'fixed' (the same grid every cycle) is true or false")
     if f == "jpeg":
         allowed.add("subsampling")
         if s.get("subsampling", "420") not in SUBSAMPLING:

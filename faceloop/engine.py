@@ -56,6 +56,7 @@ def total_ram_bytes() -> int:
 
 # ------------------------------------------------------------- steps
 HOLD_GRID = 8   # colour hold compares the frames averaged over blocks of about 1/8 of their width
+SOURCE_REF_W = 192   # the source hold's reference: each source frame area-scaled to this width (run_pass)
 HOLD_ROUNDS = 4
 
 
@@ -76,17 +77,38 @@ def hold_colour(y: torch.Tensor, x: torch.Tensor, ctx, stored: bool = False) -> 
     setting: codecs work on the stored values, so their drift is there (held
     in linear light, codec noise pushes the stored averages up: +14 red in
     20 passes of MPEG-1 on a test face).
+    hold_method "source": the same, but against each frame's source
+    (ctx.src_ref, area-scaled: block averages survive scaling exactly in the
+    light they're taken in), in the lead-in and finish too, so nothing a
+    step leaves behind, nor what steps do to each other (codec noise
+    averaged in linear light by the next resize brightens), can pile up.
     y: the step's output, x: its input (encoded 0..1, any sizes)."""
-    if ctx.cycle < 1:   # only in cycles: the lead-in and finish run once, nothing piles up
+    source = ctx.hold_method == "source" and ctx.src_ref is not None
+    if ctx.cycle < 1 and not source:   # in cycles: the lead-in and finish run once, nothing piles up
         return y
     tr = ctx.transfer
-    lin = ctx.light == "linear" and not stored
-    X, Y = (tr.decode(x), tr.decode(y)) if lin else (x, y)
-    hy, wy = Y.shape[-2:]
-    cw = max(1, min(X.shape[-1], wy) // HOLD_GRID)
-    ch = max(1, round(cw * hy / wy))
-    lo_x = ctx.resizer.resize(X, cw, ch, "area")
-    del X
+    # one scale for every step against the one reference: the stored values,
+    # as the file shows them (measuring codecs there and resizes in linear
+    # light, the two pull the same pixels toward different targets each
+    # cycle, and with WebP 60 cycles crushed a quarter of a face to black)
+    lin = ctx.light == "linear" and not stored and not source
+    hy, wy = y.shape[-2:]
+    if source:
+        ref = np.array(ctx.src_ref[ctx.frame0:ctx.frame0 + y.shape[0], 1 if lin else 0], dtype=np.float32)
+        ref = torch.from_numpy(ref).to(y.device)
+        for st in ctx.undo:   # the frames' turns and mirrors so far
+            ref = _orient(ref, st)
+        cw = max(1, min(x.shape[-1], wy, ref.shape[-1]) // HOLD_GRID)
+        ch = max(1, round(cw * hy / wy))
+        lo_x = ctx.resizer.resize(ref, cw, ch, "area")
+        del ref
+        Y = tr.decode(y) if lin else y
+    else:
+        X, Y = (tr.decode(x), tr.decode(y)) if lin else (x, y)
+        cw = max(1, min(X.shape[-1], wy) // HOLD_GRID)
+        ch = max(1, round(cw * hy / wy))
+        lo_x = ctx.resizer.resize(X, cw, ch, "area")
+        del X
     # a few rounds: the smooth (bilinear) correction and clipping at black and
     # white leave some of the difference the first time; steps that pile up
     # detail (BasicVSR) need the rounds
@@ -114,6 +136,7 @@ class StepContext:
     check: Callable[[], None] | None = None  # called before every step; may raise to stop
     cycle: int = 1            # which cycle is running (1-based; 0 in the lead-in)
     frame0: int = 0           # sequence position of the batch's first frame
+    src_ref: object | None = None   # hold_method "source": (n, 2, 3, h, w) stored / linear source, area-scaled
     batch_names: list | None = None   # the batch's file names, set only while a cycle runs on it
     turn: int = 0             # degrees the frames are turned by rotate steps in the running part
     undo: list = field(default_factory=list)   # rotate / mirror steps run in this part, to undo at its end
@@ -282,7 +305,9 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
         return _orient(x, step)
     # the old-style colour hold (see hold_colour and _held_step): every step in a cycle
     from .recipe import unheld
-    x_in = x if ctx.hold_method == "classic" and ctx.cycle >= 1 and not unheld(step) else None
+    every = ctx.hold_method == "source" and ctx.src_ref is not None   # lead-in and finish too
+    old = ctx.hold_method in ("classic", "source") and ctx.cycle >= 1  # without a reference (timing runs): as classic
+    x_in = x if (every or old) and not unheld(step) else None
     # on the Neural Engine where a pass timed it as fast or faster (nesteps.py), else as written
     ne = ctx.ne.pick(x, step, ctx) if ctx.ne is not None else None
     x = ne(x) if ne is not None else run_op(x, step, ctx)
@@ -505,7 +530,8 @@ def cycle_held(steps: list[dict]) -> bool:
 
 def run_lead_in(x: torch.Tensor, recipe: Recipe, ctx: StepContext) -> torch.Tensor:
     """Runs with cycle 0, like the finish: no colour hold (it runs once, and
-    on source-size frames the hold's copies can run out of memory)."""
+    on source-size frames the hold's copies can run out of memory), except
+    the source hold, which needs no copy of the input."""
     was, ctx.cycle = ctx.cycle, 0
     try:
         x = run_steps(x, recipe.lead_in, ctx, None)
@@ -567,15 +593,17 @@ def _cycle_throttled(x, steps, ctx, lock, capture, want, cname, batch, on_contac
 
 
 def lead_in_chunked(arrs: list[np.ndarray], recipe: Recipe, ctx: StepContext, chunk: int,
-                    device: torch.device, lock=None) -> torch.Tensor:
+                    device: torch.device, lock=None, first: int = 0) -> torch.Tensor:
     """Lead-in for a big batch, a few full-size frames at a time, so only the
-    small loop-size frames of the whole batch are held on the GPU."""
+    small loop-size frames of the whole batch are held on the GPU. first:
+    the sequence position of arrs[0] (the source hold's reference)."""
     lock = lock if lock is not None else contextlib.nullcontext()
     parts = []
     for i in range(0, len(arrs), chunk):
         xs = torch.from_numpy(np.stack(arrs[i:i + chunk])).to(device).permute(0, 3, 1, 2).float() / 255.0
         t1 = time.time()
         with lock:
+            ctx.frame0 = first + i
             parts.append(run_lead_in(xs, recipe, ctx))
             if THROTTLE.fraction:
                 _sync(device)
@@ -583,12 +611,14 @@ def lead_in_chunked(arrs: list[np.ndarray], recipe: Recipe, ctx: StepContext, ch
     return torch.cat(parts, 0)
 
 
-def finish_chunked(x: torch.Tensor, recipe: Recipe, ctx: StepContext, chunk: int, lock=None) -> np.ndarray:
+def finish_chunked(x: torch.Tensor, recipe: Recipe, ctx: StepContext, chunk: int, lock=None,
+                   first: int = 0) -> np.ndarray:
     lock = lock if lock is not None else contextlib.nullcontext()
     parts = []
     for i in range(0, x.shape[0], chunk):
         t1 = time.time()
         with lock:
+            ctx.frame0 = first + i
             parts.append(to_uint8(run_finish(x[i:i + chunk], recipe, ctx)))
         THROTTLE.pause_after(time.time() - t1)
     return np.concatenate(parts, 0)
@@ -597,7 +627,7 @@ def finish_chunked(x: torch.Tensor, recipe: Recipe, ctx: StepContext, chunk: int
 def run_finish(x: torch.Tensor, recipe: Recipe, ctx: StepContext) -> torch.Tensor:
     """The finish steps on a copy of the loop frames; then, if the recipe
     lands on the source, an area resize to the source size when needed.
-    Runs with cycle 0 (no colour hold: the finish runs once per save)."""
+    Runs with cycle 0 (no colour hold but the source hold: the finish runs once per save)."""
     was, ctx.cycle = ctx.cycle, 0
     try:
         return run_steps(x, recipe.finish, ctx, ctx.src if recipe.land_on_source else None)
@@ -1110,7 +1140,8 @@ def describe_plan(recipe: Recipe, src: Size, models=None, cycles: dict | None = 
                      "curves": f"colour hold: curves within {recipe.colour_hold} levels of the lead-in, each cycle",
                      "grey": "colour hold: grey balance toward the lead-in, each cycle",
                      "grayworld": "colour hold: ffmpeg grayworld, each cycle",
-                     "off": "colour hold off"}[recipe.hold_method])
+                     "off": "colour hold off",
+                     "source": "colour hold: every step's coarse colour back to its frame's source, scaled"}[recipe.hold_method])
     if recipe.model_ids():
         sets.append("AI " + ("half precision" if recipe.precision == "fp16" else "full precision"))
     lines.append("  settings: " + ", ".join(sets))
@@ -1531,6 +1562,36 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
             ctx.marks = np.zeros(shape)
             marks_missing = n if resume_stage > 0 else resume_done   # frames the lead-in won't run again
 
+    # the source hold's reference: every source frame area-scaled to a small
+    # size, in the stored values and in linear light (hold_colour scales it
+    # on to each step's blocks); kept in .work/ for resuming
+    if recipe.hold_method == "source" and recipe.holds_colour():
+        rw = min(SOURCE_REF_W, w0)
+        rh = max(1, round(rw * h0 / w0))
+        ref_file = work.path / "srcref.npy"
+        ctx.src_ref = None
+        try:
+            r = np.load(ref_file, mmap_mode="r")
+            if r.shape == (n, 2, 3, rh, rw):
+                ctx.src_ref = r
+        except (OSError, ValueError):
+            pass
+        if ctx.src_ref is None:
+            t1 = time.time()
+            work.path.mkdir(parents=True, exist_ok=True)
+            r = np.lib.format.open_memmap(ref_file, mode="w+", dtype=np.float16, shape=(n, 2, 3, rh, rw))
+            rd = ThreadPoolExecutor(max_workers=4)
+            for i in range(0, n, chunk):
+                arrs = [a for a, _icc in rd.map(load_frame, frames[i:i + chunk])]
+                xs = torch.from_numpy(np.stack(arrs)).to(device).permute(0, 3, 1, 2).float() / 255.0
+                r[i:i + xs.shape[0], 0] = ctx.resizer.resize(xs, rw, rh, "area").cpu().numpy()
+                r[i:i + xs.shape[0], 1] = ctx.resizer.resize(transfer.decode(xs), rw, rh, "area").cpu().numpy()
+            rd.shutdown()
+            r.flush()
+            del r
+            ctx.src_ref = np.load(ref_file, mmap_mode="r")
+            _log(f"colour hold: the source colours of {n} frames, scaled for the reference ({time.time() - t1:.1f} s)")
+
     def lead_in_marks(i, x):
         """The reference of the lead-in's output for frames i.. (stored values)."""
         a = (x.detach().clamp(0, 1) * 255).round().to(torch.uint8).permute(0, 2, 3, 1).cpu().numpy()
@@ -1588,7 +1649,7 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
                 if a.shape[:2] != (h0, w0):
                     raise RecipeError(f"{p.name} is {a.shape[1]}x{a.shape[0]}, expected {w0}x{h0}")
             t1 = time.time()
-            x = lead_in_chunked(arrs, recipe, ctx, chunk, device, lock)
+            x = lead_in_chunked(arrs, recipe, ctx, chunk, device, lock, first=i)
             _sync(x.device)
             tm["steps"] += time.time() - t1
             if ctx.marks is not None:
@@ -1664,7 +1725,7 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
         _log(f"running the lead-in again on {marks_missing} frames for the colour hold's reference")
         for i in range(0, marks_missing, chunk):
             arrs = [a for a, _icc in loader.map(load_frame, frames[i:min(marks_missing, i + chunk)])]
-            lead_in_marks(i, lead_in_chunked(arrs, recipe, ctx, chunk, device, lock))
+            lead_in_marks(i, lead_in_chunked(arrs, recipe, ctx, chunk, device, lock, first=i))
 
     try:
         for ci in range(resume_stage, recipe.iterations + 1):
@@ -1689,7 +1750,7 @@ def run_pass(recipe: Recipe, source: Path, out_root: Path, *,
                     cdir.mkdir(exist_ok=True)
                     for c in range(0, x.shape[0], chunk):   # a chunk at a time: full-size frames stay few
                         t1 = time.time()
-                        u8 = finish_chunked(x[c:c + chunk], recipe, ctx, chunk, lock)
+                        u8 = finish_chunked(x[c:c + chunk], recipe, ctx, chunk, lock, first=i + c)
                         tm["finish"] += time.time() - t1
                         saved_size = Size(u8.shape[2], u8.shape[1])
                         cf = []
