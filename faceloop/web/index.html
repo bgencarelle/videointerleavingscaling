@@ -226,15 +226,17 @@
       <b>Linear light</b> blends like real light (bright edges stay bright), but in a loop textured areas slowly get brighter.</div>
     <div class="row">
       <label class="f">Colour</label>
-      <label>hold <select id="holdMethod" data-def="classic">
+      <label>hold <select id="holdMethod" data-def="source">
+        <option value="source">source colours (every step, toward the scaled source)</option>
         <option value="classic">old style (block averages, every step)</option>
         <option value="curves">curves toward the lead-in, each cycle</option>
         <option value="grey">grey balance toward the lead-in, each cycle</option>
         <option value="grayworld">ffmpeg grayworld, each cycle</option>
         <option value="off">off (let the colours drift)</option></select></label>
       <label id="holdWin">within <input type="number" id="hold" min="1" max="32" step="1" style="width:56px" value="3"> levels <span class="muted">(default 3)</span></label></div>
-    <div class="hint">Every kind of step shifts colour a little on each pass, and a loop piles that up (AI models: waifu2x darkens, IRN turns pink; old video codecs: Cinepak turns green, MPEG-1 darkens; classic filters in combination: nearest shrink then bicubic grow lifts the darks, Super Eagle and hq2x darken). The hold pulls it back. The lead-in and finish run once, so they're left alone, and so are the steps whose point is the colour: GIF, 16-bit colour, fixed palettes and fax.
-      <ul><li><b>old style</b>: after every step, the frame's coarse colour (averages over blocks about 1/8 of its width) is put back to the step's input, as whole levels on a share of the pixels; detail, edges and noise stay the step's. On the GPU.</li>
+    <div class="hint">Every kind of step shifts colour a little on each pass, and a loop piles that up (AI models: waifu2x darkens, IRN turns pink; old video codecs: Cinepak turns green, MPEG-1 darkens; classic filters in combination: nearest shrink then bicubic grow lifts the darks, Super Eagle and hq2x darken). The hold pulls it back. The steps whose point is the colour are left alone: GIF, 16-bit colour, fixed palettes and fax.
+      <ul><li><b>source colours</b> (default): after every step, in the lead-in and finish too, the frame's coarse colour (averages over blocks about 1/8 of its width) is put back to the frame's own source, scaled to that size, as whole levels on a share of the pixels; detail, edges and noise stay the step's. Against a fixed reference nothing can pile up, not even what steps do to each other. On the GPU.</li>
+        <li><b>old style</b>: after every step in the cycles, the frame's coarse colour is put back to the step's input the same way. What each step leaves behind, and what steps do to each other, still piles up slowly; the lead-in and finish are left alone. On the GPU.</li>
         <li><b>curves</b>: at the end of each cycle, ffmpeg's curves pull each colour's shadows, darks, mids and highlights back toward the frame as the lead-in left it, by at most the levels set beside it. Drift stays pinned; what a tool really does, usually far more, gets through. On the CPU (ffmpeg).</li>
         <li><b>grey balance</b>: at the end of each cycle, one gain per colour (ffmpeg's colorchannelmixer) brings each colour's average back to the frame's as the lead-in left it, like a white balance off a grey card. On the CPU (ffmpeg).</li>
         <li><b>ffmpeg grayworld</b>: at the end of each cycle, ffmpeg's grayworld white balance, as it is: it makes each frame's average colour neutral, so a warm face goes toward grey once and is kept there. On the CPU (ffmpeg).</li></ul></div>
@@ -377,6 +379,24 @@ const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let OFFLINE = false;
 function setOffline(v) { if (v !== OFFLINE) { OFFLINE = v; $("#offline").style.display = v ? "" : "none"; } }
+// ---- the page as it was left (state/session.json, on the Mac): kept on every change and as the page
+// closes, put back when it opens, so closing it, a restart or another device loses nothing
+let SESSION_READY = false, sessTimer = null, CURTAB = "build";
+function sessionNow() {
+  return {build: recipe(), tab: CURTAB, try_frames: +$("#tryFrames").value || 6,
+          try_cycles: $("#tryCycles").value === "" ? null : +$("#tryCycles").value, try_id: TRY || null};
+}
+function saveSession() {
+  if (!SESSION_READY) return;   // not before the last one is back
+  clearTimeout(sessTimer);
+  sessTimer = setTimeout(() => api("/api/session", sessionNow()).catch(() => {}), 600);
+}
+addEventListener("pagehide", () => {
+  if (!SESSION_READY) return;
+  clearTimeout(sessTimer);
+  try { fetch("/api/session", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(sessionNow()), keepalive: true}); } catch (e) {}
+});
+
 async function api(path, body) {
   let r;
   try { r = await fetch(path, body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)}); }
@@ -718,7 +738,7 @@ function defOf(k, s) {
   const d = {sigma: 0.5, lambda: 1, patch: "2", lobes: "3", ground: true, noaa: false, fixed_point: false, phase_bits: 4, coef_bits: 6,
     dn: 1, memory: 1, order: "normal", flow: 1, center: true, field: "alternate", rebuild: "linear", factor: 0.5,
     down: "area", up: "bicubic", subsampling: "420", colours: 256, palette: "mediancut", depth: "555", bayer_scale: 2,
-    strips: "", deadzone: 7, filter_strength: 60, filter_sharpness: "0", deblock: "0", atbox: "", atdown: "area", atup: "bicubic", matrix: "601", variant: "standard"}[k];
+    strips: "", deadzone: 7, gridfixed: false, filter_strength: 60, filter_sharpness: "0", deblock: "0", atbox: "", atdown: "area", atup: "bicubic", matrix: "601", variant: "standard"}[k];
   if (d !== undefined) return d;
   if (k === "gamt" && s.gradual) return {px: 10, pct: 5, steps: 10}[s.gradual.by];
   if (k === "gby") return "";
@@ -830,7 +850,7 @@ let state = {
   pattern: ["A"], iterations: 200, save_every: 25,
   finish: [{op: "resize", method: "bicubic", width: "source"}],
   land_on_source: true,
-  rounding: "srgb", light: "encoded", colour_hold: 3, hold_method: "classic", precision: "fp16", output: {format: "webp", quality: 95, sharp_yuv: true},
+  rounding: "srgb", light: "encoded", colour_hold: 3, hold_method: "source", precision: "fp16", output: {format: "webp", quality: 95, sharp_yuv: true},
 };
 let preview = null;
 
@@ -1043,6 +1063,8 @@ function stepHTML(s, i, n) {
       <label class="muted">colours <input data-k="colours" type="number" min="2" max="256" step="1" style="width:56px" value="${s.colours ?? 256}"></label>
       <select data-k="palette" title="how the palette is picked: median cut splits the colours evenly; max coverage favours the commonest; fast octree is what many 90s tools did">${[["mediancut", "median cut"], ["maxcoverage", "max coverage"], ["octree", "fast octree"]].map(([v, t]) => opt(v, t, (s.palette || "mediancut") === v)).join("")}</select>
       <label class="muted" title="error-diffusion (Floyd–Steinberg): missing colours become dot patterns instead of bands"><input type="checkbox" data-k="dither" ${s.dither ? "checked" : ""}> dither</label>`;
+    if (!["gif", "rgb16", "palette", "fax"].includes(s.format)) f += `
+      <label class="muted" title="Off (default): the block grid moves a few pixels each cycle and every other cycle the picture goes in turned, so the codec doesn't dig into the same lines or lean the picture one way. On: the same grid every cycle, never turned, the way saving a file each cycle does."><input type="checkbox" data-k="gridfixed" ${s.fixed ? "checked" : ""}> same grid every cycle</label>`;
     if (s.format === "rgb16") f += `
       <select data-k="depth">${[["555", "5-5-5 (Mac 'thousands')"], ["565", "5-6-5 (PC high colour)"]].map(([v, t]) => opt(v, t, (s.depth || "555") === v)).join("")}</select>`;
     // run it at a size, like the codecs did: shrink, compress there, enlarge back
@@ -1249,6 +1271,7 @@ function renderSteps(el, list, empty = "no steps") {
       else if (k === "atdown" || k === "atup") { const kk = k === "atdown" ? "down" : "up", d = kk === "down" ? "area" : "bicubic"; if (inp.value === d) delete s.at[kk]; else s.at[kk] = inp.value; }
       else if (k === "colours") { const v = parseInt(inp.value, 10); s.colours = isNaN(v) ? 256 : Math.max(2, Math.min(256, v)); inp.value = s.colours; }
       else if (k === "dither") { if (inp.checked) s.dither = true; else delete s.dither; }
+      else if (k === "gridfixed") { if (inp.checked) s.fixed = true; else delete s.fixed; }
       else if (k === "gby") {
         if (!inp.value) delete s.gradual;
         else s.gradual = {by: inp.value, amount: {px: 10, pct: 5, steps: 10}[inp.value], ...(s.gradual && s.gradual.round === false ? {round: false} : {})};
@@ -1373,7 +1396,7 @@ function undoRedo(step) {
   HIST.restoring = false;
 }
 function changed() {
-  remember();
+  remember(); saveSession();
   const pv = state.pattern.length ? Array.from({length: Math.min(8, state.iterations)}, (_, i) => state.pattern[i % state.pattern.length]).join(" ") + (state.iterations > 8 ? " …" : "") : "";
   $("#patternView").textContent = pv;
   clearTimeout(pvTimer); pvTimer = setTimeout(doPreview, 250);
@@ -2144,14 +2167,15 @@ function bindTry() {
       r = await api("/api/try/start", {recipe: recipe(), source: src, frames: +$("#tryFrames").value || 6,
                                        cycles: +$("#tryCycles").value || state.iterations});
     } catch (e) { $("#tryNote").innerHTML = `<span class="err">${esc(e.message)}</span>`; return; }
-    TRY = r.id; $("#tryStrip").innerHTML = ""; $("#tryStop").style.display = "";
+    TRY = r.id; $("#tryStrip").innerHTML = ""; $("#tryStop").style.display = ""; saveSession();
     clearInterval(tryTimer); tryTimer = setInterval(pollTry, 800); pollTry();
   };
   $("#tryStop").onclick = () => TRY && api("/api/try/cancel", {id: TRY});
+  $("#tryFrames").onchange = $("#tryCycles").onchange = saveSession;
 }
 let tryShown = "";
 async function pollTry() {
-  let t; try { t = await api("/api/try/status?id=" + TRY); } catch (e) { clearInterval(tryTimer); return; }
+  let t; try { t = await api("/api/try/status?id=" + TRY); } catch (e) { clearInterval(tryTimer); $("#tryStop").style.display = "none"; return; }
   const running = ["waiting", "running"].includes(t.status);
   $("#tryNote").innerHTML = running
     ? `<span class="spin"></span> ${t.status === "waiting" ? "waiting for the GPU" : (t.cycle ? `cycle ${t.cycle} of ${t.cycles}` : "lead-in")} · ${(t.fraction * 100).toFixed(0)}% · ${t.seconds}s`
@@ -2356,6 +2380,7 @@ function bindUpdate() {
 
 // ------------------------------------------------------------------ tabs + start
 function showTab(t) {
+  CURTAB = t; saveSession();
   document.querySelectorAll(".tab").forEach(x => x.classList.toggle("on", x.id === "tab-" + t));
   document.querySelectorAll("header nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === t));
   clearInterval(qTimer); clearInterval(logTimer);
@@ -2377,12 +2402,22 @@ function showTab(t) {
   const s = await api("/api/settings");
   $("#src").value = s.source || ""; $("#out").value = s.out || ""; $("#resOut").value = s.out || "";
   render(); loadPresets(); loadRecent();
-  try {   // kept across an update + restart
+  const ses = s.session || {};
+  try {   // kept across an update + restart, or else the page as it was left
     const kept = sessionStorage.getItem("faceloop.build");
     if (kept) { sessionStorage.removeItem("faceloop.build"); loadRecipe(JSON.parse(kept)); }
+    else if (ses.build) loadRecipe(ses.build);
   } catch (e) {}
-  const h = location.hash.slice(1);
-  if (["build", "queue", "results", "models", "log"].includes(h)) showTab(h);
+  if (ses.try_frames) $("#tryFrames").value = ses.try_frames;
+  if (ses.try_cycles) $("#tryCycles").value = ses.try_cycles;
+  const TABS = ["build", "queue", "results", "models", "log"], h = location.hash.slice(1);
+  const tab = TABS.includes(h) ? h : ses.tab;
+  if (TABS.includes(tab)) showTab(tab);
+  if (ses.try_id) {   // the last quick try: still running, or its frames (while the server that ran it is up)
+    TRY = ses.try_id; $("#tryStop").style.display = "";
+    clearInterval(tryTimer); tryTimer = setInterval(pollTry, 800); pollTry();
+  }
+  SESSION_READY = true;
   if (s.source) loadSource();
   setInterval(async () => { try { const r = await api("/api/queue"); watchJobs(r.jobs); $("#qcount").textContent = r.jobs.filter(j => ["queued","running","paused"].includes(j.status)).length || ""; } catch (e) {} }, 5000);
 })();
