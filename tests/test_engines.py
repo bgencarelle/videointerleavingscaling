@@ -63,10 +63,14 @@ def test_faster_engine_is_used_and_remembered(tmp_path, fast):
     assert any("runs on the Neural Engine: 2.0 ms" in n for n in r.notes)
     saved = json.loads((tmp_path / "coreml" / "engines.json").read_text())
     assert list(saved.values()) == ["coreml-ne"]
-    # a new process: builds only the winner, checks one frame
+    # a new process: builds only the winner and trusts it: PyTorch isn't run to compare
     r2, p2, calls2 = _runner(tmp_path, True)
+    torch_runs = []
+    real = r2._call_torch
+    r2._call_torch = lambda u, *a, **k: (torch_runs.append(1), real(u, *a, **k))[1]
     r2(x)
     assert calls2["build"] == 1 and any("chosen on an earlier run" in n for n in r2.notes)
+    assert not torch_runs
 
 
 def test_slower_or_wrong_stays_on_pytorch(tmp_path, monkeypatch):
@@ -135,3 +139,17 @@ def test_big_frames_stay_when_tiles_are_slower(tmp_path, monkeypatch):
 
 def test_only_on_a_mac_with_core_ml():
     assert not engines.can_pick(torch.device("cpu"))
+
+
+def test_choices_written_at_once_all_land(tmp_path):
+    # a pass and an estimate beside it both write engines.json; none may be lost
+    import threading
+    p = tmp_path / "coreml" / "engines.json"
+    ts = [threading.Thread(target=lambda i=i: [engines.update_json(p, lambda d, k=f"{i}-{j}": d.__setitem__(k, "torch"))
+                                               for j in range(25)]) for i in range(8)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert len(json.loads(p.read_text())) == 200
+    assert not [f for f in p.parent.iterdir() if f.suffix == ".tmp"]

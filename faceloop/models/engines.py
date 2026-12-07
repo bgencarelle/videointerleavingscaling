@@ -19,6 +19,7 @@ import copy
 import hashlib
 import json
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -33,6 +34,50 @@ RULE = 1.05               # the Neural Engine is used when it's as fast as PyTor
                           # (within 5%, the timing's noise), as it frees the GPU for the rest (nesteps.py too)
 MAX_PIXELS = 1024 * 1024  # bigger frames stay on PyTorch (fixed-size Neural Engine models get unwieldy)
 SETUP = {"seconds": 0.0}
+
+_WRITE = threading.Lock()
+
+
+def update_json(path: Path, change) -> None:
+    """Read a choices file, change(data), write it back, as one step: the
+    pass, an estimate beside it (threads) and a speed test (another process)
+    all write weights/coreml/engines.json. Each read the file, added its
+    choice and wrote it through the same engines.tmp, so two at once lost
+    one choice (the next run tested that size again) or both. A thread lock,
+    a file lock for other processes, and a temporary file of each writer's
+    own. Only a shortcut for next time: errors are ignored."""
+    path = Path(path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with _WRITE, open(path.with_name(path.name + ".lock"), "w") as lk:
+            try:
+                import fcntl
+                fcntl.flock(lk, fcntl.LOCK_EX)
+            except ImportError:   # not on Windows: the thread lock only
+                pass
+            try:
+                data = json.loads(path.read_text())
+            except Exception:  # noqa: BLE001  (missing or unreadable: start again)
+                data = {}
+            if change(data) is False:
+                return
+            tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
+            os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _sane(fn, x) -> bool:
+    """A choice made before (by a pass or the speed test, against PyTorch) is
+    trusted: the Core ML file is the same one that was checked then (its name
+    carries the weights and the converter's version). One frame through it on
+    the Neural Engine only, to see it loads and gives finite numbers; no
+    PyTorch run to compare with, which cost a model load and a full-precision
+    frame on the GPU at every size of every pass."""
+    one = x[:1] if torch.is_tensor(x) else x[:1]
+    y = fn(one.float() if torch.is_tensor(one) else one)
+    return bool(torch.isfinite(y).all()) and y.numel() > 0
 RETEST = False            # speedtest --engines: time again whatever engines.json says
 
 
@@ -95,16 +140,7 @@ class EnginePicker:
     def _save(self, key, name) -> None:
         if not getattr(self, "remember", True):   # VSRPicker shares this, without the flag
             return
-        p = self.folder / "engines.json"
-        try:
-            data = self._load()
-            data[key] = name
-            p.parent.mkdir(parents=True, exist_ok=True)
-            tmp = p.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
-            os.replace(tmp, p)
-        except OSError:
-            pass
+        update_json(self.folder / "engines.json", lambda d: d.__setitem__(key, name))
 
     # ------------------------------------------------------------ engines
     def _coreml(self, hp, wp, say=None, limit=None, quant=None, calib=None):
@@ -152,11 +188,8 @@ class EnginePicker:
         if before == "coreml-ne":
             try:
                 fn = self._coreml(hp, wp)
-                one = x[:1].float()
-                diff = float((fn(one).float() - torch_fn(one).float()).abs().mean())
-                if diff <= ACCURACY + 1 / 255:
-                    r.notes.append(f"{what} runs on the Neural Engine (chosen on an earlier run; "
-                                   f"off by {diff * 255:.2f}/255 from PyTorch on a check frame)")
+                if _sane(fn, x):
+                    r.notes.append(f"{what} runs on the Neural Engine (chosen on an earlier run)")
                     return fn
             except Exception:  # noqa: BLE001
                 pass
@@ -209,15 +242,13 @@ class EnginePicker:
             return False, None
         try:
             fn = build(quant or None)
-            one = x[:1].float()
-            diff = float((fn(one).float() - torch_fn(one).float()).abs().mean())
+            ok = _sane(fn, x)
         except Exception:  # noqa: BLE001
             return False, None
-        if diff <= ACCURACY:
+        if ok:
             where = ("on the Neural Engine" + (f" in {TILE}px tiles" if ne_name == "tiles" else "")
                      + {"w8": ", 8-bit weights", "w8a8": ", 8-bit"}.get(quant, ""))
-            self.runner.notes.append(f"{what} runs {where} (the speed test's choice for this model; off by "
-                                     f"{diff * 255:.2f}/255 from PyTorch on a check frame)")
+            self.runner.notes.append(f"{what} runs {where} (the speed test's choice for this model)")
             return True, fn
         return False, None
 
@@ -242,11 +273,8 @@ class EnginePicker:
         if before == "coreml-tiles":
             try:
                 fn = tiles_fn(self._coreml(t, t))
-                one = x[:1].float()
-                diff = float((fn(one).float() - torch_fn(one).float()).abs().mean())
-                if diff <= ACCURACY + 1 / 255:
-                    r.notes.append(f"{what} runs on the Neural Engine in {t}px tiles (chosen on an earlier run; "
-                                   f"off by {diff * 255:.2f}/255 from PyTorch on a check frame)")
+                if _sane(fn, x):
+                    r.notes.append(f"{what} runs on the Neural Engine in {t}px tiles (chosen on an earlier run)")
                     return fn
             except Exception:  # noqa: BLE001
                 pass
@@ -388,10 +416,9 @@ class VSRPicker:
         if before == "coreml-ne":
             try:
                 eng = self._coreml(h, w)
-                diff = float((self._run(sample[:1], eng).float() - self._run(sample[:1], None).float()).abs().mean())
-                if diff <= ACCURACY + 1 / 255:
+                if _sane(lambda u: self._run(u, eng), sample):
                     notes.append(f"{what}: its residual chains and reconstruction run on the Neural Engine "
-                                 f"(chosen on an earlier run; off by {diff * 255:.2f}/255 on a check frame)")
+                                 "(chosen on an earlier run)")
                     return eng
             except Exception:  # noqa: BLE001
                 pass
@@ -603,20 +630,9 @@ def tool_choice(folder: Path, key: str, device: torch.device):
 
 
 def save_tool_choice(folder: Path, key: str, choice: str, device: torch.device, source: str) -> None:
-    p = _choices_path(folder)
-    try:
-        data = json.loads(p.read_text())
-    except Exception:  # noqa: BLE001
-        data = {}
-    data[key] = {"choice": choice, "versions": _versions(device), "from": source,
-                 "when": time.strftime("%Y-%m-%d %H:%M")}
-    try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
-        os.replace(tmp, p)
-    except OSError:
-        pass
+    entry = {"choice": choice, "versions": _versions(device), "from": source,
+             "when": time.strftime("%Y-%m-%d %H:%M")}
+    update_json(_choices_path(folder), lambda d: d.__setitem__(key, entry))
 
 
 def model_class(h: int, w: int) -> str:
@@ -633,16 +649,7 @@ def step_class(step: dict, w: int, h: int, ow: int, oh: int) -> str:
 def forget(folder: Path, key: str) -> None:
     """Drop a size's remembered choice (engines.json), so the test's choice
     (choices.json) is what passes follow there."""
-    p = Path(folder) / "engines.json"
-    try:
-        data = json.loads(p.read_text())
-        if data.pop(key, None) is None:
-            return
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
-        os.replace(tmp, p)
-    except Exception:  # noqa: BLE001
-        pass
+    update_json(Path(folder) / "engines.json", lambda d: d.pop(key, None) is not None)
 
 
 def compare_variants(picker, x, torch_fn, h: int, w: int, tiles: bool = False, say=None, calib=None):

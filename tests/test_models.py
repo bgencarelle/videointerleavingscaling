@@ -401,3 +401,23 @@ def test_sain():
     assert r.model_ids() == {"sain-x4-jpeg", "sain-x2-webp"} and "irnSD4" in r.slug() and "irnSWU2" in r.slug()
     with pytest.raises(RecipeError):
         Recipe.from_dict({**base, "cycles": {"A": [{"op": "irn", "direction": "up", "scale": 4, "variant": "sain-webp"}]}})
+
+
+def test_a_pass_keeps_every_model_it_uses_loaded(tmp_path):
+    from collections import OrderedDict
+    from faceloop.models import ModelManager
+    from faceloop.recipe import Recipe
+    m = ModelManager(tmp_path)
+    assert m._keep == 2
+    with m.holding(4):
+        with m.holding(3):          # an estimate beside a pass: both kept
+            assert m._keep == 7
+            m._loaded = OrderedDict((k, k) for k in range(7))
+        assert m._keep == 4 and len(m._loaded) == 4
+    assert m._keep == 2 and list(m._loaded) == [5, 6]   # the most recent stay
+    r = Recipe.from_dict({"lead_in": [{"op": "model", "model": "a"}],
+                          "cycles": {"A": [{"op": "model", "model": "b"}, {"op": "model", "model": "b"},
+                                           {"op": "irn", "direction": "down", "scale": 4}]},
+                          "pattern": ["A"], "iterations": 1, "save_every": 1,
+                          "finish": [{"op": "model", "model": "c"}]})
+    assert r.models_loaded() == 4

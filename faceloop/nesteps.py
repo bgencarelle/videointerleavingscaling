@@ -98,16 +98,8 @@ class StepEngines:
             return {}
 
     def _save(self, key, name):
-        import os
-        try:
-            data = self._load()
-            data[key] = name
-            self.folder.mkdir(parents=True, exist_ok=True)
-            tmp = self._path().with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
-            os.replace(tmp, self._path())
-        except OSError:
-            pass
+        from .models.engines import update_json
+        update_json(self._path(), lambda d: d.__setitem__(key, name))
 
     def remembered(self, step: dict, ctx, h: int, w: int):
         """What an earlier pass chose for this step at this size: "coreml-ne",
@@ -182,10 +174,10 @@ class StepEngines:
         if before == "torch":
             return None
         sample = x[: min(8, x.shape[0])]
-        if before == "coreml-ne":
+        if before == "coreml-ne":   # trusted (models.engines._sane)
+            from .models.engines import _sane
             fn = self._network(sample, step, ctx, key)
-            share, worst = self._apart(fn(sample[:1]), run_op(sample[:1].clone(), step, ctx), ctx)
-            if worst <= MAX_LEVELS:
+            if _sane(fn, sample):
                 self.notes.append(f"{what} runs on the Neural Engine (chosen on an earlier run)")
                 return fn
         if before is None:   # a speed test's verdict for this tool, at any size of its kind
@@ -201,6 +193,7 @@ class StepEngines:
                 if worst <= MAX_LEVELS and share <= MAX_SHARE:
                     self.notes.append(f"{what} runs on the Neural Engine (the speed test's choice for this tool; "
                                       f"{share:.0%} of values a level apart on a check frame)")
+                    self._save(key, "coreml-ne")   # checked once at this size: later passes trust it
                     return fn
         torch_ms, ref = _median_ms(lambda t: run_op(t.clone(), step, ctx), sample)
         fn = self._network(sample, step, ctx, key)

@@ -356,6 +356,15 @@ class Recipe:
         ids |= {s.get("model", VSR_DEFAULT) for _, s in self.all_steps() if s.get("op") == "vsr"}
         return ids | {irn_id(s) for _, s in self.all_steps() if s.get("op") == "irn"}
 
+    def models_loaded(self) -> int:
+        """How many models a pass holds loaded at once (a blend's strengths
+        are separate copies)."""
+        keys = {(s["model"], s.get("dn")) for _, s in self.all_steps() if s.get("op") == "model"}
+        keys |= {BLENDS[s["model"]] for _, s in self.all_steps()
+                 if s.get("op") == "model" and s.get("dn", 1) < 1 and s["model"] in BLENDS}
+        keys |= {s.get("model", VSR_DEFAULT) for _, s in self.all_steps() if s.get("op") == "vsr"}
+        return len(keys | {irn_id(s) for _, s in self.all_steps() if s.get("op") == "irn"})
+
     def validate(self, known_models: set[str] | None = None) -> None:
         if not self.pattern:
             raise RecipeError("pattern is empty")
