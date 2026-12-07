@@ -31,7 +31,7 @@ from . import __version__, activity, stop
 from .colour import Transfer, curves_from_icc, quantize
 from .imageio import list_frames, load_frame, probe, save_frame, webp_backend
 from .kernels import KernelResizer
-from .recipe import Recipe, RecipeError
+from .recipe import Recipe, RecipeError, pattern_text
 from .sizes import Size, gradual_sizes, gradual_text, size_for
 from .throttle import THROTTLE
 
@@ -1129,7 +1129,7 @@ def describe_plan(recipe: Recipe, src: Size, models=None, cycles: dict | None = 
             extra = " (starts with the lead-in again, added automatically so sizes don't keep growing)" if k in auto else ""
             lines.append(f"  cycle {k}{extra}, first run from {cur.width}x{cur.height}: " + " | ".join(parts))
         cur = end
-    lines.append(f"  pattern {', '.join(recipe.pattern)}: {recipe.iterations} cycles, saving every {recipe.save_every}")
+    lines.append(f"  pattern {pattern_text(recipe.pattern)}: {recipe.iterations} cycles, saving every {recipe.save_every}")
     fin, fend = walk(recipe.finish, cur, loop)
     if recipe.land_on_source and (fend.width, fend.height) != (src.width, src.height):
         fin.append(f"resize area -> {src.width}x{src.height}")

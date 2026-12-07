@@ -1055,7 +1055,8 @@ class App:
         src = Path(body["source"]).expanduser()
         info = self.source_info(str(src))
         k = max(1, min(32, int(body.get("frames", 6))))
-        cycles = max(1, min(1000, int(body.get("cycles", rec.get("iterations", 1)))))
+        cycles = max(1, min(1000, int(rec.get("iterations", 1)),   # never more than the pass itself runs
+                            int(body.get("cycles", rec.get("iterations", 1)))))
         rec["iterations"] = cycles
         rec["save_every"] = max(1, cycles // 4)          # about four snapshots across the cycles
         r = Recipe.from_dict(rec)

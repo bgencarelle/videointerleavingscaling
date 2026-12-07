@@ -184,9 +184,9 @@
     <div id="cycles"></div>
     <div class="row"><button class="small" id="addCycle">+ cycle</button></div>
     <div class="row"><label class="f">Pattern</label>
-      <input id="pattern" style="width:220px">
+      <input id="pattern" style="width:300px" title="runs of cycles: a count, then the cycle's name">
       <span class="muted" id="patternView"></span></div>
-    <div class="hint">The order the cycles run in, repeated: "A, B" runs A, B, A, B … ; "A, A, B" runs A twice for every B.</div>
+    <div class="hint">The order the cycles run in, repeated until the total: "A - B" runs A, B, A, B …; a number repeats a cycle, so "25A - 3B - 34A - B - 12C" runs A 25 times, B 3 times, A 34 times, B once and C 12 times, then starts over. ("A, A, B" works too.)</div>
     <div class="row">
       <label class="f">Cycles total</label><input class="num" id="iterations" type="number" min="1" value="200">
       <label class="f" style="min-width:auto">save every</label><input class="num" id="saveEvery" type="number" min="1" value="25">
@@ -262,7 +262,7 @@
     <h2>Quick try <small class="muted">a few frames, right here; nothing queued</small></h2>
     <div class="hint" style="margin-bottom:4px">Runs the recipe on a few frames spread through the source and shows them; leave cycles empty for all of them.</div>
     <div class="row"><input id="tryFrames" class="num" type="number" min="1" max="32" value="6" style="width:56px"> <span class="muted">frames ×</span>
-      <input id="tryCycles" class="num" type="number" min="1" max="1000" placeholder="all" style="width:64px"> <span class="muted">cycles</span>
+      <input id="tryCycles" class="num" type="number" min="1" max="1000" placeholder="all" style="width:72px" title="how many of the pass's cycles to try (at most its cycles total)"> <span class="muted">cycles</span>
       <button id="tryGo">Try</button><button id="tryStop" class="small" style="display:none">Stop</button></div>
     <div id="tryNote" class="muted"></div>
     <div id="tryStrip" class="strip"></div>
@@ -1359,8 +1359,8 @@ function render() {
   renderCycles();
   renderSteps($("#finish"), state.finish);
   $("#name").value = state.name;
-  $("#pattern").value = state.pattern.join(", ");
-  $("#pattern").placeholder = Object.keys(state.cycles).join(", ");
+  $("#pattern").value = patternText(state.pattern);
+  $("#pattern").placeholder = "e.g. 25A - 3B - 34A - B - 12C";
   $("#iterations").value = state.iterations;
   $("#saveEvery").value = state.save_every;
   $("#rounding").value = state.rounding;
@@ -1397,8 +1397,10 @@ function undoRedo(step) {
 }
 function changed() {
   remember(); saveSession();
-  const pv = state.pattern.length ? Array.from({length: Math.min(8, state.iterations)}, (_, i) => state.pattern[i % state.pattern.length]).join(" ") + (state.iterations > 8 ? " …" : "") : "";
-  $("#patternView").textContent = pv;
+  $("#patternView").innerHTML = patternView(state.pattern, state.iterations);
+  const tc = $("#tryCycles");   // the quick try runs at most the pass's own cycles
+  tc.max = state.iterations; tc.placeholder = `all ${state.iterations}`;
+  if (+tc.value > state.iterations) { tc.value = state.iterations; saveSession(); }
   clearTimeout(pvTimer); pvTimer = setTimeout(doPreview, 250);
 }
 
@@ -1504,8 +1506,9 @@ async function doPreview() {
 function bind() {
   $("#name").oninput = e => { state.name = e.target.value; changed(); };
   $("#pattern").onchange = e => {
-    const names = e.target.value.split(/[\s,]+/).map(s => s.trim().toUpperCase()).filter(Boolean);
-    state.pattern = names.length ? names : state.pattern; render();
+    try { const names = parsePattern(e.target.value.toUpperCase()); if (names.length) state.pattern = names; }
+    catch (err) { say(err.message); }
+    render();
   };
   $("#iterations").onchange = e => { state.iterations = Math.max(1, +e.target.value || 1); changed(); };
   $("#saveEvery").onchange = e => { state.save_every = Math.max(1, +e.target.value || 1); changed(); };
@@ -1808,6 +1811,31 @@ async function askText(msg, value = "", okText = "Save") {
   return (await go) ? inp.value : null;
 }
 
+// two choices and Escape (null), on the page's own dialog
+function choose(title, html, a, b) {
+  return new Promise(res => {
+    const d = $("#dlg"); $("#dlgTitle").textContent = title; $("#dlgTitle").style.display = title ? "" : "none";
+    $("#dlgBody").innerHTML = html;
+    $("#dlgOk").textContent = a; $("#dlgOk").style.display = ""; $("#dlgOk").className = "primary";
+    $("#dlgCancel").textContent = b; $("#dlgCancel").style.display = "";
+    $("#dlgOk").onclick = () => { d.close(); res("a"); };
+    $("#dlgCancel").onclick = () => { d.close(); res("b"); };
+    d.oncancel = () => res(null);
+    if (d.open) d.close();
+    d.showModal();
+  });
+}
+// a cycles total shorter than one round of the pattern is most likely a slip: ask before running it
+async function roundOk() {
+  const n = state.pattern.length, total = state.iterations;
+  if (total >= n) return true;
+  const pick = await choose("Shorter than one round",
+    `<div style="max-width:60ch">The pattern is ${n} cycles a round (${esc(patternText(state.pattern))}), but cycles total is ${total}, so it would stop after ${esc(patternText(state.pattern.slice(0, total)))}.</div>`,
+    `Run one round (${n})`, `Run ${total} anyway`);
+  if (pick === "a") { state.iterations = n; state.save_every = Math.min(state.save_every, n); render(); }
+  return pick !== null;
+}
+
 async function queueIt(estimate) {
   const src = $("#src").value.trim(), out = $("#out").value.trim();
   try {
@@ -1818,6 +1846,7 @@ async function queueIt(estimate) {
 }
 
 async function estimateAndQueue() {
+  if (!await roundOk()) return;
   const src = $("#src").value.trim();
   const d = $("#dlg");
   let eid = null, done = false;
@@ -1891,6 +1920,33 @@ function doingLine(x) {
   if (!x || !x.doing) return "";
   const s = x.doing_for, t = s >= 60 ? `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s` : `${s} s`;
   return `<div class="muted doing"><span class="spin"></span> ${esc(x.doing)} · ${t}</div>`;
+}
+// patterns as runs: "25A - 3B - 34A - B - 12C" <-> one cycle name per cycle (recipe.py parse_pattern / pattern_text)
+function parsePattern(text) {
+  const out = [], run = /[\s,;\-–—+]*(?:(\d+)\s*[×*]?\s*)?([A-Za-z_]\w*)/y, seps = /^[\s,;\-–—+]*$/;
+  text = text.trim(); run.lastIndex = 0;
+  while (run.lastIndex < text.length) {
+    if (seps.test(text.slice(run.lastIndex))) break;
+    const at = run.lastIndex, m = run.exec(text);
+    if (!m) throw new Error(`pattern: can't read "${text.slice(at).replace(/^[\s,;\-–—+]+/, "").slice(0, 20)}" (runs like 25A - 3B - B: a count, then a cycle's name)`);
+    const n = m[1] === undefined ? 1 : +m[1];
+    if (n < 1) throw new Error(`pattern: ${m[0].trim()} runs a cycle 0 times`);
+    if (out.length + n > 100000) throw new Error("pattern: over 100,000 cycles in one round");
+    for (let k = 0; k < n; k++) out.push(m[2]);
+  }
+  return out;
+}
+function patternText(p) {
+  const runs = [];
+  for (const c of p) { if (runs.length && runs[runs.length - 1][0] === c) runs[runs.length - 1][1]++; else runs.push([c, 1]); }
+  return runs.map(([c, n]) => n > 1 ? `${n}${c}` : c).join(" - ");
+}
+function patternView(p, total) {
+  const n = p.length;
+  if (n <= 1) return "";
+  if (total < n) return `<span class="err">a round is ${n} cycles, but only ${total} run: the cycles total stops it at ${patternText(p.slice(0, total))}</span>`;
+  const rounds = Math.floor(total / n), rest = total % n;
+  return `${n} cycles a round · ${total} total = ${rounds} round${rounds > 1 ? "s" : ""}${rest ? ` + ${rest} (to ${patternText(p.slice(0, rest))})` : ""}`;
 }
 function clockIn(sec) {
   const d = new Date(Date.now() + sec * 1000), now = new Date();
@@ -2169,10 +2225,11 @@ function bindTry() {
   $("#tryGo").onclick = async () => {
     const src = $("#src").value.trim();
     if (!src) { $("#tryNote").textContent = "choose a source folder first"; return; }
+    if (!await roundOk()) return;
     let r;
-    try {
+    try {   // never more cycles than the pass itself runs
       r = await api("/api/try/start", {recipe: recipe(), source: src, frames: +$("#tryFrames").value || 6,
-                                       cycles: +$("#tryCycles").value || state.iterations});
+                                       cycles: Math.min(+$("#tryCycles").value || state.iterations, state.iterations)});
     } catch (e) { $("#tryNote").innerHTML = `<span class="err">${esc(e.message)}</span>`; return; }
     TRY = r.id; $("#tryStrip").innerHTML = ""; $("#tryStop").style.display = ""; saveSession();
     clearInterval(tryTimer); tryTimer = setInterval(pollTry, 800); pollTry();
