@@ -24,6 +24,8 @@ from pathlib import Path
 
 import torch
 
+from .. import activity
+
 ACCURACY = 6 / 255        # mean difference from PyTorch an engine may have
 TILE = 512                # frames over MAX_PIXELS: the Neural Engine in tiles this size …
 TILE_OVERLAP = 16         # … each one's middle kept, at least this far from a cut (tiled())
@@ -131,7 +133,8 @@ class EnginePicker:
         fn = None
         t0 = time.time()
         try:
-            fn = self._choose(x, torch_fn) if h * w <= MAX_PIXELS else self._choose_tiles(x, torch_fn)
+            with activity.doing(f"choosing where {self.mid} runs at {w}x{h} (once per size)"):
+                fn = self._choose(x, torch_fn) if h * w <= MAX_PIXELS else self._choose_tiles(x, torch_fn)
         finally:
             SETUP["seconds"] += time.time() - t0
         self.chosen[(h, w)] = fn
@@ -348,7 +351,8 @@ class VSRPicker:
         if h * w <= MAX_PIXELS:
             t0 = time.time()
             try:
-                fn = self._choose(frames)
+                with activity.doing(f"choosing where {self.mid} runs at {w}x{h} (once per size)"):
+                    fn = self._choose(frames)
             finally:
                 SETUP["seconds"] += time.time() - t0
         self.chosen[(h, w)] = fn

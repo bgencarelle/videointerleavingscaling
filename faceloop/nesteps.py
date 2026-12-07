@@ -27,6 +27,8 @@ from pathlib import Path
 
 import torch
 
+from . import activity
+
 MAX_LEVELS = 2            # a value may come out at most this many levels apart …
 MAX_SHARE = 0.25          # … and at most this share of values at all
 OPS = ("resize", "xbr", "edi", "chroma", "video")
@@ -126,7 +128,8 @@ class StepEngines:
             from .models.irn import SETUP
             t0 = time.time()
             try:
-                self.chosen[key] = self._choose(x, step, ctx, key)
+                with activity.doing(f"choosing where {self._what(step, w, h)} runs (once per size)"):
+                    self.chosen[key] = self._choose(x, step, ctx, key)
             except Exception as e:  # noqa: BLE001  (anything wrong: as written, as before)
                 self.notes.append(f"{self._what(step, w, h)} stays on the GPU ({type(e).__name__}: {str(e)[:120]})")
                 self._save(key, "torch")
