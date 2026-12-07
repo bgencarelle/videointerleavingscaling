@@ -69,6 +69,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -214,6 +215,45 @@ class RecipeError(ValueError):
     pass
 
 
+PATTERN_MAX = 100_000   # cycles in one round of a pattern
+
+_RUN = re.compile(r"[\s,;\-–—+]*(?:(\d+)\s*[×*]?\s*)?([A-Za-z_]\w*)")
+_SEPARATORS = " \t\n,;-–—+"
+
+
+def parse_pattern(text: str) -> list[str]:
+    """A pattern as typed: runs of a cycle with an optional count, e.g.
+    "25A - 3B - 34A - B - 12C" (or "25 A", "25×A"; separated by -, commas or
+    spaces; "A, A, B" as before) -> the cycle names in order, one per cycle."""
+    out, pos, text = [], 0, text.strip()
+    while pos < len(text):
+        if not text[pos:].strip(_SEPARATORS):
+            break
+        m = _RUN.match(text, pos)
+        if not m:
+            raise RecipeError(f"pattern: can't read {text[pos:].strip(_SEPARATORS)[:20]!r} "
+                              "(runs like 25A - 3B - B: a count, then a cycle's name)")
+        n = int(m.group(1) or 1)
+        if n < 1:
+            raise RecipeError(f"pattern: {m.group(0).strip(_SEPARATORS)} runs a cycle 0 times")
+        out += [m.group(2)] * n
+        if len(out) > PATTERN_MAX:
+            raise RecipeError(f"pattern: over {PATTERN_MAX:,} cycles in one round")
+        pos = m.end()
+    return out
+
+
+def pattern_text(pattern: list[str]) -> str:
+    """The cycle names in order as runs: ["A"]*25 + ["B"] -> "25A - B"."""
+    runs = []
+    for name in pattern:
+        if runs and runs[-1][0] == name:
+            runs[-1][1] += 1
+        else:
+            runs.append([name, 1])
+    return " - ".join(f"{n}{name}" if n > 1 else name for name, n in runs)
+
+
 @dataclass
 class Recipe:
     lead_in: list[dict[str, Any]]
@@ -257,7 +297,7 @@ class Recipe:
         r = cls(
             lead_in=[dict(s) for s in d["lead_in"]],
             cycles={k: [dict(s) for s in v] for k, v in d["cycles"].items()},
-            pattern=list(d["pattern"]),
+            pattern=parse_pattern(d["pattern"]) if isinstance(d["pattern"], str) else list(d["pattern"]),
             iterations=int(d["iterations"]),
             save_every=int(d["save_every"]),
             finish=[dict(s) for s in d["finish"]],
@@ -843,7 +883,7 @@ def recipe_differences(a: dict, b: dict) -> list[dict]:
             continue
         va, vb = ra[f], rb[f]
         if f == "pattern":
-            va, vb = ", ".join(va), ", ".join(vb)
+            va, vb = pattern_text(va), pattern_text(vb)
         elif f == "output":
             va, vb = json.dumps(va, sort_keys=True), json.dumps(vb, sort_keys=True)
         if va != vb:

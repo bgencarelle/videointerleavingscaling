@@ -316,7 +316,7 @@ def _wait_try(call, tid, timeout=60):
 
 def test_quick_try_runs_a_few_frames(server):
     call, src, out, app = server
-    r = call("/api/try/start", {"recipe": RECIPE, "source": str(src), "frames": 3, "cycles": 8})
+    r = call("/api/try/start", {"recipe": {**RECIPE, "iterations": 8}, "source": str(src), "frames": 3, "cycles": 8})
     t = _wait_try(call, r["id"])
     assert t["status"] == "done", t
     assert t["frames"] == ["f003.png", "f004.png", "f005.png"]          # consecutive, from the middle
@@ -330,6 +330,13 @@ def test_quick_try_runs_a_few_frames(server):
     assert call("/api/queue")["jobs"] == []
     with pytest.raises(urllib.error.HTTPError):                     # only saved-loop folders
         call("/api/frames?dir=" + quote(str(src)))
+
+
+def test_quick_try_runs_no_more_cycles_than_the_pass(server):
+    call, src, out, app = server
+    r = call("/api/try/start", {"recipe": {**RECIPE, "iterations": 5}, "source": str(src), "frames": 2, "cycles": 100})
+    t = _wait_try(call, r["id"])
+    assert t["status"] == "done" and t["cycles"] == 5 and max(x["cycle"] for x in t["saves"]) == 5
 
 
 def test_quick_try_can_be_stopped_and_old_ones_go(server, monkeypatch):

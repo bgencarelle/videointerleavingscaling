@@ -154,7 +154,7 @@ in front of the command turns that off, `=1` fuses everything fusable.
 - **Build:** choose the source and output folders, then build the pass:
   - lead-in steps (once, down to the loop size)
   - one or more cycles of steps (each step is a method plus a size)
-  - the pattern (e.g. `A, B`), the number of cycles, and how often to save
+  - the pattern (e.g. `A - B`, or runs like `25A - 3B - 34A - B - 12C`), the number of cycles, and how often to save
   - the finish (a copy at each save, landed on the source size or left where it ends)
   - pass settings: rounding, how plain resizes blend, and holding the
     colours steady
@@ -300,7 +300,11 @@ A recipe is a JSON file with three parts:
 - **lead-in:** runs once, from the source down to the loop size.
 - **cycles:** alternate in `pattern` order, starting at the loop size. Each
   cycle continues from wherever the previous one ended. `iterations` counts
-  single cycles.
+  single cycles. The pattern is a list of cycle names, one per cycle, run in
+  order and repeated until `iterations`; a recipe file may also write it as
+  runs, a count before a cycle's name: `"pattern": "25A - 3B - 34A - B - 12C"`
+  is A 25 times, B 3 times, A 34 times, B once, C 12 times (75 cycles a
+  round). Saved recipes keep the list; the Build page shows and takes runs.
 - **finish:** at every save point, a copy goes through the finish steps and
   is saved, back at the source size or (if you choose) at whatever size the
   finish ends.
