@@ -33,7 +33,11 @@ This Mac itself never needs it.
 of the page (from any device). The Mac running faceloop pulls the new code,
 checks that it starts, stops a running pass at its next resume point,
 restarts itself, and continues the pass; the page reloads by itself. If the
-pull or the check fails, nothing restarts and the error is shown. That Mac
+pull or the check fails, nothing restarts and the error is shown. Any other
+faceloop GUI running on that Mac (another port, another folder, or one left
+behind) is stopped first, so nothing keeps running old code: asked to quit
+cleanly like `faceloop stop`, and killed if it doesn't answer or hasn't quit
+within 2 minutes (Apply patch… does the same). That Mac
 needs to be able to `git pull` the repo (its branch tracking GitHub).
 
 **Applying a patch:** **Apply patch…** next to it takes a patch file (from
@@ -52,7 +56,7 @@ faceloop is running already, that just opens the tab. Pick a matte folder (e.g. 
 target parent (`a/`, `b/`, `c/` …). **Check** confirms every folder has as
 many frames as the matte at the matte's size; **Cut** writes
 `<parent>float/afloat …` (alpha = matte) and `<parent>face/aface …` (alpha =
-matte inverted) next to the parent, as lossless WebP.
+matte inverted) next to the parent, as lossless WebP, WebP at 95% or PNG.
 
 **Over ssh:** `faceloop.sh` in the faceloop folder runs it as a background
 service that keeps running after you log out:

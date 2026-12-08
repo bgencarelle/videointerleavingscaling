@@ -82,6 +82,7 @@ def _exec_self() -> None:
     free for the new process."""
     import sys
     args = [a for a in getattr(sys, "orig_argv", [sys.executable, *sys.argv]) if a != "--new-key"]
+    args = _as_gui(args)
     if "gui" in args and "--no-browser" not in args:
         args.append("--no-browser")
     for f in (sys.stdout, sys.stderr):
@@ -91,6 +92,105 @@ def _exec_self() -> None:
             pass
     _sane_std_fds()
     os.execv(sys.executable, args)
+
+
+def _as_gui(args: list[str]) -> list[str]:
+    """A GUI started with `faceloop mattes` restarts as `faceloop gui --tab
+    mattes` (mattes would only open a browser tab once the port is free)."""
+    for i in range(len(args) - 2):
+        if args[i] == "-m" and args[i + 1] == "faceloop" and args[i + 2] == "mattes":
+            return [*args[:i + 2], "gui", "--tab", "mattes", *args[i + 3:]]
+    return args
+
+
+# ---------------------------------------------------------------- other instances
+_GUI_ARGS = re.compile(r"(?:^|\s)-m\s+faceloop\s+(?:gui|mattes)(?:\s|$)")
+
+
+def _ps(column: str) -> dict[int, tuple[int, str]]:
+    """pid -> (uid, column) for every process."""
+    r = _run(["ps", "-A", "-ww", "-o", f"pid=,uid=,{column}="], capture_output=True, text=True, timeout=10)
+    out = {}
+    for line in r.stdout.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            out[int(parts[0])] = (int(parts[1]), parts[2])
+    return out
+
+
+def other_instances(only: set[int] | None = None) -> list[tuple[int, int]]:
+    """(pid, port) of every other faceloop GUI this user runs on this
+    machine, whatever port or folder it was started from (only: limit to
+    these pids, for tests). A GUI is a Python process (by its executable,
+    not its arguments) running `-m faceloop gui` or `-m faceloop mattes`;
+    a shell, ssh or grep whose command line only mentions that is never one."""
+    try:
+        exe, args = _ps("comm"), _ps("args")
+    except (OSError, subprocess.SubprocessError):
+        return []
+    me, uid, found = os.getpid(), os.getuid(), []
+    for pid, (owner, cmd) in sorted(args.items()):
+        if pid == me or owner != uid or (only is not None and pid not in only):
+            continue
+        if not os.path.basename(exe.get(pid, (0, ""))[1]).lower().startswith("python"):
+            continue
+        m = _GUI_ARGS.search(cmd)
+        if not m or re.search(r"(?:^|\s)-c(?:\s|$)", cmd[:m.start()]):   # python -c ... -m: not a module run
+            continue
+        port = re.search(r"--port[=\s]+(\d+)", cmd[m.end():])
+        found.append((pid, int(port.group(1)) if port else 8765))
+    return found
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:   # a child of ours that has exited but not been reaped yet counts as gone
+        done, _ = os.waitpid(pid, os.WNOHANG)
+        return done == 0
+    except ChildProcessError:
+        return True
+
+
+def stop_instance(pid: int, port: int, own_port: int | None = None, grace: float = 120,
+                  term_wait: float = 10) -> str:
+    """Ask a faceloop GUI to quit the clean way (a running pass stops at a
+    resume point and stays queued, as `faceloop stop`); if it doesn't answer
+    or hasn't gone after grace seconds, SIGTERM, then SIGKILL."""
+    import signal
+    import urllib.request
+    how = "asked to quit"
+    if port == own_port:   # not serving: the port is ours
+        grace, how = 0, "not answering"
+    else:
+        try:
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/api/quit", data=b"{}",
+                                         headers={"Content-Type": "application/json"})
+            urllib.request.urlopen(req, timeout=5).read()
+        except Exception:  # noqa: BLE001  (old, hung, or not ours on that port)
+            grace, how = 0, "not answering"
+    t = time.time()
+    while time.time() - t < grace:
+        if not _alive(pid):
+            return f"pid {pid} (port {port}) quit"
+        time.sleep(0.5)
+    for sig, wait in ((signal.SIGTERM, term_wait), (signal.SIGKILL, 5)):
+        try:
+            os.kill(pid, sig)
+        except ProcessLookupError:
+            return f"pid {pid} (port {port}) quit"
+        except PermissionError:
+            return f"pid {pid} (port {port}) can't be stopped from here"
+        t = time.time()
+        while time.time() - t < wait:
+            if not _alive(pid):
+                return f"pid {pid} (port {port}) {how}; {sig.name} stopped it"
+            time.sleep(0.2)
+    return f"pid {pid} (port {port}) is still running"
 
 
 def _now() -> str:
@@ -465,6 +565,7 @@ class App:
         self._restart_lock = threading.Lock()
         self._session_lock = threading.Lock()
         self.exec_new = _exec_self   # replaced in tests
+        self.port: int | None = None   # set by serve()
 
     # ---------------------------------------------------------- helpers
     def remember_out(self, out: str):
@@ -693,6 +794,8 @@ class App:
             if r.returncode:
                 raise RuntimeError("the new code doesn't start, so this one keeps running "
                                    "(the new files are on disk):\n" + (r.stderr or r.stdout).strip()[-3000:])
+            if pull:   # an update or a patch: no other copy keeps running the old code
+                self.stop_others()
             self._park("restart")
             self._restart_step("restarting", "restarting...")
             time.sleep(0.3)  # let the status reach the page
@@ -702,6 +805,26 @@ class App:
                 self.queue.hold = False
             self.queue.wake.set()
             self._restart_step("failed", str(e))
+
+    def stop_others(self, only: set[int] | None = None, grace: float = 120, term_wait: float = 10) -> list[str]:
+        """Stop every other faceloop GUI on this machine (other ports, other
+        folders, ones left behind), all at once."""
+        others = other_instances(only)
+        if not others:
+            return []
+        self._restart_step("updating", f"stopping {len(others)} other faceloop "
+                           f"instance{'s' if len(others) > 1 else ''} (port{'s' if len(others) > 1 else ''} "
+                           f"{', '.join(str(p) for _, p in others)}); a running pass stops at a resume point...")
+        out: list[str] = []
+        ts = [threading.Thread(target=lambda pp=pp: out.append(stop_instance(*pp, own_port=self.port, grace=grace,
+                                                                                 term_wait=term_wait)), daemon=True)
+              for pp in others]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self._restart_step("updating", "other instances: " + "; ".join(sorted(out)))
+        return out
 
     def api_model_download(self, body):
         mid = body["id"]
@@ -1726,6 +1849,7 @@ def serve(port: int = 8765, open_browser: bool = True, app: App | None = None, l
         sys.stderr = _Tee(sys.stderr, app.logbook, "terminal")
         app.tee = True
     app.logbook.add("GUI started\n" + environment(), "gui")
+    app.port = port
     key = lan_key(app.state_dir, new=new_key) if lan else None
     httpd = ThreadingHTTPServer(("0.0.0.0" if lan else "127.0.0.1", port), make_handler(app, port, lan, key))
     url = f"http://127.0.0.1:{port}/"

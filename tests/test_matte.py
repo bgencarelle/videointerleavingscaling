@@ -118,6 +118,17 @@ def test_job_pairs_naturally_and_resumes(tree):
     assert again.state == "done" and again.skipped == 3 * N
 
 
+def test_webp95_keeps_the_matte_exact(tree):
+    m, parent = tree
+    job = MatteJob(plan(str(m), str(parent)), fmt="webp95").start()
+    job.thread.join(30)
+    assert job.state == "done", job.status()
+    for i in range(N):
+        k = np.asarray(Image.open(out_dir(parent, Path("a"), "float") / f"f{i}.webp"))
+        assert (k[..., 3] > 0).sum(axis=1)[0] == i + 1 and set(np.unique(k[..., 3])) <= {0, 255}
+        assert abs(int(k[0, 0, 0]) - (10 + i * 10)) <= 3                    # colour close, not exact
+
+
 def test_job_test_mode_and_refuses_bad_plan(tree):
     m, parent = tree
     job = MatteJob(plan(str(m), str(parent)), fmt="png", test=3).start()
