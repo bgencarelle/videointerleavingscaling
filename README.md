@@ -377,6 +377,17 @@ A recipe is a JSON file with three parts:
 - `{"op": "chroma", "mode": "420"}`: colour resolution reduced like a video
   codec: `422`, `420`, `411` (DV), `410` (YUV9). Optional `"matrix": "709"`.
   The size doesn't change, so there's no width.
+- `{"op": "colour", "mode": "negative"}`: a colour conversion. The steps after
+  it work on the converted picture, and the part (lead-in, cycle, finish)
+  converts it back at its end before handing the frames on (`"undo": false`
+  keeps it). Modes: `negative`, `invert_luma` (brightness flipped, colour
+  kept), `invert_channel` (`"channel"` r/g/b), `swap` (`"order"` bgr, rbg,
+  grb, gbr, brg), `hue` (`"angle"` in degrees), `yuv` / `lab` / `hsv`
+  (that colour space shown as RGB), `601_as_709` / `709_as_601` (YCbCr made
+  with one matrix and read with the other). The colour hold leaves the
+  converted steps alone and runs once after converting back. Colours pushed
+  out of range (`invert_luma`, `hue`, the matrix swaps) are clipped, so
+  those don't come back exactly. No width.
 - `{"op": "compress", "format": "jpeg", "quality": 30}`: saved in a lossy
   format in memory and read back. `jpeg` (`quality` 50, `subsampling` 420),
   `webp` (`quality` 0-100, 80 by default; with faceloop's libwebp also

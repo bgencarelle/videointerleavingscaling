@@ -449,12 +449,21 @@ const EDI_GROUPS = [
 // the upscaler-step methods listed under AI (recipes: {"op": "edi", "method": …})
 const AI_EDI = ["nnedi3", "vt-fast", "vt-best"];
 // the four step types, and which one a step belongs to
-const KINDS = [["resize", "resize"], ["edge", "edge & pixel-art upscaler"], ["ai", "AI"], ["fx", "colour & video effect"], ["enhance", "sharpen / soften (ffmpeg)"], ["orient", "turn / mirror"]];
+const KINDS = [["resize", "resize"], ["edge", "edge & pixel-art upscaler"], ["ai", "AI"], ["fx", "colour & video effect"], ["colour", "colour conversion"], ["enhance", "sharpen / soften (ffmpeg)"], ["orient", "turn / mirror"]];
 const ENHANCE = [["unsharp", "unsharp mask (ffmpeg unsharp)"], ["gblur", "soften: Gaussian blur (ffmpeg gblur)"], ["cas", "contrast-adaptive sharpen (ffmpeg cas, AMD's)"]];
 // ffmpeg's own settings and defaults (cas: ffmpeg's 0 does next to nothing, so 0.5 here)
 const ENH_DEF = {unsharp: {lx: 5, ly: 5, la: 1, cx: 5, cy: 5, ca: 0}, gblur: {sigma: 0.5, sigmaV: -1, steps: 1}, cas: {strength: 0.5}};
 const ENH_RANGE = {lx: [3, 23], ly: [3, 23], cx: [3, 23], cy: [3, 23], la: [-2, 5], ca: [-2, 5], sigma: [0, 1024], sigmaV: [-1, 1024], steps: [1, 6], strength: [0, 1]};
 const BLURRABLE = ["bilinear", "bicubic", "lanczos", "lanczos2", "lanczos4", "lanczos8", "mitchell", "bspline", "hermite", "magic"];
+// colour conversions (recolour.py): the steps after work on the converted picture; the part converts it back at its end
+const COLOURS = [["inverted", [["negative", "negative (every channel)"], ["invert_luma", "invert brightness, keep colour"], ["invert_channel", "invert one channel"]]],
+  ["channels", [["swap", "swap channels"], ["hue", "turn the hue"]]],
+  ["another colour space shown as RGB", [["yuv", "YCbCr (BT.601) as RGB"], ["lab", "Lab as RGB"], ["hsv", "HSV as RGB"],
+    ["601_as_709", "BT.601 read as BT.709"], ["709_as_601", "BT.709 read as BT.601"]]]];
+const COLOUR_ORDERS = [["bgr", "R↔B (BGR)"], ["rbg", "G↔B (RBG)"], ["grb", "R↔G (GRB)"], ["gbr", "rotate: G B R"], ["brg", "rotate: B R G"]];
+// standard widths (the height follows the picture)
+const STD_WIDTHS = [[128, "sub-QCIF"], [176, "QCIF, 3G video calls"], [320, "QVGA"], [352, "CIF, Video CD"], [480, "SVCD"], [640, "VGA"],
+  [704, "4CIF"], [720, "DVD, DV"], [1024, "XGA"], [1280, "720p HD"], [1920, "1080p Full HD"], [2560, "1440p QHD"], [3840, "4K UHD"]];
 const ORIENTS = [["r90", "turn 90° counter-clockwise", {op: "rotate", angle: 90}], ["r270", "turn 90° clockwise", {op: "rotate", angle: 270}],
   ["r180", "turn 180°", {op: "rotate", angle: 180}], ["mx", "mirror left ↔ right", {op: "mirror", axis: "x"}], ["my", "mirror top ↕ bottom", {op: "mirror", axis: "y"}]];
 const orientKey = s => s.op === "mirror" ? ((s.axis || "x") === "x" ? "mx" : "my") : "r" + (((+s.angle % 360) + 360) % 360);
@@ -462,6 +471,7 @@ function kindOf(s) {
   if (s.op === "resize") return "resize";
   if (s.op === "rotate" || s.op === "mirror") return "orient";
   if (s.op === "enhance") return "enhance";
+  if (s.op === "colour") return "colour";
   if (s.op === "xbr" || (s.op === "edi" && !AI_EDI.includes(s.method))) return "edge";
   if (["model", "irn", "vsr"].includes(s.op) || s.op === "edi") return "ai";
   return "fx";
@@ -479,6 +489,7 @@ function defaultForKind(kind) {
   if (kind === "fx") return defaultStep("chroma");
   if (kind === "orient") return defaultStep("rotate");
   if (kind === "enhance") return {op: "enhance", mode: "unsharp"};
+  if (kind === "colour") return {op: "colour", mode: "negative"};
   return defaultStep("resize");
 }
 const EDI_SCALES = {scale3x: [3, 9], hqx: [2, 3, 4], scalefx: [3, 9], "vt-fast": [2], "vt-best": [4], metalfx: [2, 3, 4]};
@@ -534,11 +545,24 @@ const HINT = {
     xbr: "Hyllian's xBR pixel-art upscaler: turns stair-step diagonals into clean lines, keeps flat areas flat.",
     edi: "An upscaler that follows edges (from video deinterlacing) or emulator pixel-art rules. Keeps its own output size.",
     chroma: "Lowers the colour resolution like a video codec; brightness stays sharp, the size doesn't change.",
+    colour: "Converts the colours (inverts, swaps channels, or shows another colour space as RGB). The steps after it work on the converted picture, so their mistakes land in other colours; this part converts back at its end, before handing the frames on. The colour hold leaves the converted steps alone and runs once after converting back.",
     enhance: "Sharpens or softens with ffmpeg's own filters, without changing the size. In a loop it compounds: halos ring outward and contrast at edges climbs; the colour hold keeps the overall brightness.",
     video: "Old video effects: interlacing, or squeezing one axis and stretching it back.",
     compress: "Saves each frame in memory in a lossy format and reads it back, like a real file. Block edges move a few pixels each cycle, so they spread over the frame instead of digging into the same lines; the picture itself doesn't move. The size menu runs it at a size, the way these formats were used (176×144 video calls, 352×240 Video CD): the frames shrink to fit, are compressed there and grow back, so the blocks come out as big as they looked then.",
     mirror: "Flips the frames (lossless). The steps after it work on the mirrored picture, so anything that leans one way (nearest's choices, pixel-art rules, the edge methods' creep, interlace fields, AI grain) leans the other way; the ↻ lines say which steps that changes. If this part doesn't flip them back itself, it does so automatically at its end, so saved frames stand like the source and masks still fit.",
     rotate: "Turns the frames (lossless). The steps after it work on the turned picture, so interlace lines, sideways colour smear, pixel-art creep and AI grain run the other way; the ↻ lines say which steps that changes. Sizes after a quarter turn are the turned frame's. If this part doesn't turn them back itself, it does so automatically at its end, so saved frames stand like the source and masks still fit.",
+  },
+  colour: {
+    negative: "Every channel flipped: dark is light, colours become their opposites. Exact both ways.",
+    invert_luma: "Brightness flipped, colour kept: a face turns pale where it was shaded. Strong colours that don't fit the flipped brightness are clipped.",
+    invert_channel: "One channel flipped. Exact both ways.",
+    swap: "Channels in another order: an AI trained on faces sees blue skin. Exact both ways.",
+    hue: "Colours turned around grey. Strong colours turned out of range are clipped.",
+    yuv: "Brightness goes into red and the two colour differences into green and blue, the way a codec stores them. Steps after work on that.",
+    lab: "CIELAB: lightness into red, green–magenta into green, blue–yellow into blue.",
+    hsv: "Hue into red, saturation into green, value into blue: an edge in hue is a hard edge here, and the hue wraps.",
+    "601_as_709": "Made as SD video's YCbCr and read as HD's: the colour shift of a player using the wrong matrix (greens and reds move). Converting back undoes it, apart from clipping.",
+    "709_as_601": "Made as HD video's YCbCr and read as SD's: the shift the other way.",
   },
   resize: {
     nearest: "Copies the nearest pixel: blocky, no blending; shrinking skips pixels (aliasing).",
@@ -646,10 +670,11 @@ function stepHint(s) {
   else if (s.op === "xbr") sub = HINT.edi.xbr + measuredText("xbr");
   else if (s.op === "chroma") sub = HINT.chroma[s.mode || "420"];
   else if (s.op === "enhance") sub = HINT.enh[s.mode || "unsharp"];
+  else if (s.op === "colour") sub = HINT.colour[s.mode];
   else if (s.op === "compress") sub = HINT.compress[s.format];
   else if (s.op === "video") sub = HINT.video[s.mode || "fields"];
   else if (s.op === "model") { const m = MODELS.find(x => x.id === s.model); sub = (HINT.net[netOf(s.model).net] || "") + (m ? ` <span style="opacity:.7">· ${esc(m.id)}: ${esc(m.description || "")}</span>` : ""); }
-  if (sub && (["resize", "chroma", "video", "xbr", "compress", "enhance"].includes(s.op) || AI_EDI.includes(s.method) || s.method === "metalfx")) return sub;   // the method says it all
+  if (sub && (["resize", "chroma", "colour", "video", "xbr", "compress", "enhance"].includes(s.op) || AI_EDI.includes(s.method) || s.method === "metalfx")) return sub;   // the method says it all
   return sub ? `${sub} <span style="opacity:.7">· ${h}</span>` : h;
 }
 // ---- which steps work differently on turned or mirrored frames
@@ -690,6 +715,7 @@ function stepName(s) {
   if (s.op === "compress") { for (const [, fs] of COMPRESS) for (const [v, t] of fs) if (v === s.format) return t.replace(/ \(.*\)$/, ""); return s.format; }
   if (s.op === "video") return s.mode === "squash" ? "squash" : "interlace fields";
   if (s.op === "enhance") return {unsharp: "unsharp mask", gblur: "Gaussian blur", cas: "CAS"}[s.mode || "unsharp"];
+  if (s.op === "colour") { for (const [, ms] of COLOURS) for (const [v, t] of ms) if (v === s.mode) return t; return s.mode; }
   return s.op;
 }
 // null: not turned / not a step this applies to; else [differs, why]
@@ -717,6 +743,7 @@ function turnEffect(s, f, row) {
   if (s.op === "enhance") { const m = s.mode || "unsharp", d = ENH_DEF[m], v = k => s[k] ?? d[k];
     const lean = m === "unsharp" ? v("lx") !== v("ly") || (v("ca") !== 0 && v("cx") !== v("cy")) : m === "gblur" ? v("sigmaV") !== -1 && v("sigmaV") !== v("sigma") : false;
     return lean && f.swap ? [true, "it reaches further one way than the other, which now runs the other way on the face"] : same; }
+  if (s.op === "colour") return same;
   if (s.op === "chroma") return ["422", "411"].includes(s.mode) && f.swap ? [true, "it shares colour only sideways, so turned it smears up and down on the face"] : same;
   if (s.op === "compress") {
     if (s.format === "gif") return s.dither ? [true, "its dither spreads errors left to right, top to bottom"] : same;
@@ -747,6 +774,7 @@ function defOf(k, s) {
   if (k === "quality" && s.op === "edi") return "fast";
   if (k === "axis" && s.op === "video") return "x";
   if (k === "mode" && s.op === "chroma") return "420";
+  if (s.op === "colour") return {cundo: true, channel: "r", order: "bgr", angle: 180}[k];
   if (s.op === "enhance" && k.startsWith("e_")) return ENH_DEF[s.mode || "unsharp"][k.slice(2)];
   if (k === "blur") return "1";
   const SELD = {pset: "websafe", pdither: "floyd_steinberg", fres: "standard", fmode: "photo", ratio: 20, rthreshold: 1, fpage: 0.25};
@@ -904,7 +932,10 @@ function widthOptions(s, choices) {
     };
     h += grp("/", "divide the width") + grp("x", "multiply the width");
   }
-  if (typeof s.width === "number" && !nums.some(c => c.width === s.width))
+  if (s.op === "resize" || typeof s.width === "number")
+    h += `<optgroup label="standard widths (the height follows the picture)">` +
+      STD_WIDTHS.map(([w, t]) => opt("w:" + w, `${then}${w} px wide · ${t}`, s.width === w && !nums.some(c => c.width === w))).join("") + "</optgroup>";
+  if (typeof s.width === "number" && !nums.some(c => c.width === s.width) && !STD_WIDTHS.some(([w]) => w === s.width))
     h += opt("w:" + s.width, `${then}${s.width} px wide` + (choices ? " (not a ÷ or × of the width coming in)" : ""), true);
   return h;
 }
@@ -931,6 +962,9 @@ function stepHTML(s, i, n) {
       ${opt("compress", "compression (JPEG … AV1, palettes, fax)", cur === "compress")}</select>`;
   } else if (kind === "orient") {
     opSel += `<select data-k="orient">${ORIENTS.map(([v, t]) => opt(v, t, orientKey(s) === v)).join("")}</select>`;
+  } else if (kind === "colour") {
+    opSel += `<select data-k="cmode">${COLOURS.map(([g, ms]) => `<optgroup label="${g}">` +
+      ms.map(([v, t]) => opt(v, t, s.mode === v, `title="${esc(HINT.colour[v] || "")}"`)).join("") + "</optgroup>").join("")}</select>`;
   } else if (kind === "enhance") {
     opSel += `<select data-k="emode">${ENHANCE.map(([v, t]) => opt(v, t, (s.mode || "unsharp") === v)).join("")}</select>`;
   }
@@ -1092,6 +1126,12 @@ function stepHTML(s, i, n) {
     else if (m === "gblur") f = num("sigma", "sigma", 0.1, "how wide the blur is, in pixels", 64) + num("sigmaV", "up and down", 0.1, "sigmaV: −1 = the same as sigma", 64)
       + num("steps", "steps", 1, "more steps: a closer Gaussian (1–6)", 48);
     else f = num("strength", "strength", 0.05, "0 = none (ffmpeg's default), 1 = strongest", 60);
+  } else if (s.op === "colour") {
+    if (s.mode === "invert_channel") f += `<select data-k="channel">${[["r", "red"], ["g", "green"], ["b", "blue"]].map(([v, t]) => opt(v, t, (s.channel || "r") === v)).join("")}</select>`;
+    if (s.mode === "swap") f += `<select data-k="order">${COLOUR_ORDERS.map(([v, t]) => opt(v, t, (s.order || "bgr") === v)).join("")}</select>`;
+    if (s.mode === "hue") f += `<label class="muted" title="degrees around the grey axis (YCbCr); strong colours turned too far are clipped">by
+      <input data-k="angle" type="number" min="-180" max="360" step="5" style="width:60px" value="${s.angle ?? 180}">°</label>`;
+    f += `<label class="muted" title="On (default): the steps after this one work on the converted picture, and this part (lead-in, cycle or finish) converts it back at its end, before handing the frames on. Off: it stays converted."><input type="checkbox" data-k="cundo" ${s.undo === false ? "" : "checked"}> convert back at the end of this part</label>`;
   } else if (s.op === "chroma") {
     f = `<select data-k="mode">${CHROMA.map(([v, t]) => `<option ${s.mode === v ? "selected" : ""} value="${v}">${t}</option>`).join("")}</select>
       <select data-k="matrix"><option value="601" ${(s.matrix || "601") === "601" ? "selected" : ""}>BT.601</option><option value="709" ${s.matrix === "709" ? "selected" : ""}>BT.709</option></select>`;
@@ -1157,6 +1197,11 @@ function renderSteps(el, list, empty = "no steps") {
         if (v === d) delete s[key]; else s[key] = v; inp.value = v; changed(); return;
       }
       if (k === "emode") { list[i] = {op: "enhance", mode: inp.value}; render(); return; }
+      if (k === "cmode") { list[i] = {op: "colour", mode: inp.value, ...(s.undo === false ? {undo: false} : {})}; render(); return; }
+      if (k === "cundo") { if (inp.checked) delete s.undo; else s.undo = false; changed(); render(); return; }
+      if (s.op === "colour" && ["channel", "order"].includes(k)) { if (inp.value === {channel: "r", order: "bgr"}[k]) delete s[k]; else s[k] = inp.value; changed(); return; }
+      if (s.op === "colour" && k === "angle") { let v = parseFloat(inp.value); v = isNaN(v) ? 180 : Math.max(-180, Math.min(360, v));
+        if (v === 180) delete s.angle; else s.angle = v; inp.value = v; changed(); return; }
       if (k.startsWith("e_")) {   // ffmpeg's own settings
         const key = k.slice(2), m = s.mode || "unsharp", d = ENH_DEF[m][key], [lo, hi] = ENH_RANGE[key];
         let v = parseFloat(inp.value);
