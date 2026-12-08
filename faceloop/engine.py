@@ -140,6 +140,8 @@ class StepContext:
     batch_names: list | None = None   # the batch's file names, set only while a cycle runs on it
     turn: int = 0             # degrees the frames are turned by rotate steps in the running part
     undo: list = field(default_factory=list)   # rotate / mirror steps run in this part, to undo at its end
+    recolour: list = field(default_factory=list)   # colour conversions to convert back at the part's end (recolour.py)
+    recolour_in: tuple | None = None   # (frames before the first, turns then): the hold after converting back
     ne: object | None = None  # nesteps.StepEngines: steps moved to the Neural Engine where as fast or faster
 
 
@@ -303,11 +305,18 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
             ctx.turn = (ctx.turn + int(step["angle"])) % 360
         ctx.undo.append(step)
         return _orient(x, step)
+    if op == "colour":   # the hold leaves it (and the steps on the converted picture) alone; see _uncolour
+        from .recolour import apply as recolour
+        if step.get("undo", True):
+            if not ctx.recolour:
+                ctx.recolour_in = (x, list(ctx.undo))
+            ctx.recolour.append(step)
+        return quantize(recolour(x, step), ctx.rounding, ctx.transfer)
     # the old-style colour hold (see hold_colour and _held_step): every step in a cycle
     from .recipe import unheld
     every = ctx.hold_method == "source" and ctx.src_ref is not None   # lead-in and finish too
     old = ctx.hold_method in ("classic", "source") and ctx.cycle >= 1  # without a reference (timing runs): as classic
-    x_in = x if (every or old) and not unheld(step) else None
+    x_in = x if (every or old) and not unheld(step) and not ctx.recolour else None
     # on the Neural Engine where a pass timed it as fast or faster (nesteps.py), else as written
     ne = ctx.ne.pick(x, step, ctx) if ctx.ne is not None else None
     x = ne(x) if ne is not None else run_op(x, step, ctx)
@@ -485,7 +494,7 @@ def run_steps(x: torch.Tensor, steps: list[dict], ctx: StepContext, land: Size |
               capture: Callable[[int, torch.Tensor], None] | None = None) -> torch.Tensor:
     """Run steps; then area-land on `land` if the last step didn't end there.
     Frames turned by rotate steps are turned back at the end (before landing)."""
-    ctx.turn, ctx.undo = 0, []
+    ctx.turn, ctx.undo, ctx.recolour, ctx.recolour_in = 0, [], [], None
     try:
         for i, step in enumerate(steps):
             if ctx.check is not None:
@@ -493,16 +502,35 @@ def run_steps(x: torch.Tensor, steps: list[dict], ctx: StepContext, land: Size |
             x = apply_step(x, step, ctx)
             if capture:
                 capture(i, x)
+        if ctx.recolour:
+            x = _uncolour(x, ctx)
         if orient_net(ctx.undo):
             for st in reversed(ctx.undo):
                 x = _orient(x, st, back=True)
     finally:
-        ctx.turn, ctx.undo = 0, []
+        ctx.turn, ctx.undo, ctx.recolour, ctx.recolour_in = 0, [], [], None
     if land is not None and (x.shape[-1], x.shape[-2]) != (land.width, land.height):
         x = quantize(_kernel(x, land, "area", ctx), ctx.rounding, ctx.transfer)
         if capture:
             capture(len(steps), x)
     return x
+
+
+def _uncolour(x: torch.Tensor, ctx: StepContext) -> torch.Tensor:
+    """The part's colour conversions undone, last first, before it hands its
+    frames on. The steps on the converted picture weren't held (the hold
+    would have pulled a negative back toward the source); the hold runs once
+    here instead, against the frames before the first conversion: what the
+    steps in between did, now in the picture's own colours."""
+    from .recolour import apply as recolour
+    for st in reversed(ctx.recolour):
+        x = recolour(x, st, back=True)
+    x_in, turned = ctx.recolour_in
+    every = ctx.hold_method == "source" and ctx.src_ref is not None
+    old = ctx.hold_method in ("classic", "source") and ctx.cycle >= 1
+    if (every or old) and (every or turned == ctx.undo):   # classic: only facing the same way as then
+        return _held_step(x, x_in, ctx, True)
+    return quantize(x, ctx.rounding, ctx.transfer)
 
 
 def run_cycle(x: torch.Tensor, steps: list[dict], ctx: StepContext,
@@ -524,7 +552,8 @@ def cycle_held(steps: list[dict]) -> bool:
     colour (GIF, 16-bit colour, fixed palettes, fax: held, they'd get colours
     back they don't have)."""
     from .recipe import unheld
-    changing = [st for st in steps if st.get("op") not in ("rotate", "mirror")]
+    changing = [st for st in steps if st.get("op") not in ("rotate", "mirror")
+                and not (st.get("op") == "colour" and st.get("undo", True))]   # converted back at the end
     return bool(changing) and not unheld(changing[-1])
 
 
@@ -996,7 +1025,7 @@ def step_size(st: dict, cur: Size, src: Size, loop: Size | None, scale_of,
             return (tgt or cur), None, False
         raw = [cur.width * k, cur.height * k]
         return (tgt or Size(*raw)), raw, True
-    if op in ("chroma", "video", "compress", "mirror", "enhance"):
+    if op in ("chroma", "video", "compress", "mirror", "enhance", "colour"):
         return cur, None, True
     if op == "rotate":
         return (cur if int(st["angle"]) % 180 == 0 else _swap(cur)), None, True
@@ -1907,6 +1936,9 @@ def _describe_step(s: dict) -> str:
         return f"{s['method']} x{s['scale']}->{w if w else 'native'}"
     if s["op"] == "chroma":
         return f"chroma {s.get('mode', '420')} ({s.get('matrix', '601')})"
+    if s["op"] == "colour":
+        from .recolour import describe
+        return "colour: " + describe(s)
     if s["op"] == "rotate":
         return f"turn {s['angle']}"
     if s["op"] == "mirror":

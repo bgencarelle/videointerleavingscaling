@@ -48,6 +48,13 @@ Step kinds
     a keyframe; quality where the codec has one). Block grids shift a few
     pixels each cycle ("fixed": true keeps them still, as saving files did);
     the size doesn't change, so no width
+{"op": "colour", "mode": "negative"}
+    a colour conversion (recolour.py): negative, invert_luma,
+    invert_channel ("channel"), swap ("order"), hue ("angle"), yuv, lab, hsv
+    (shown as RGB), 601_as_709, 709_as_601. The steps after it work on the
+    converted picture; the part (lead-in, cycle, finish) converts it back at
+    its end ("undo": false keeps it). The colour hold leaves those steps alone
+    and runs once after converting back. Size unchanged, so no width
 {"op": "rotate", "angle": 90}
     turn the frames (90, 180 or 270 degrees, counter-clockwise; lossless).
     The steps after it work on the turned picture, so anything with a
@@ -554,6 +561,11 @@ class Recipe:
                     raise RecipeError(f"{where}: a turn is 90, 180 or 270 degrees")
                 if w is not None:
                     raise RecipeError(f"{where}: a turn keeps the picture, so it takes no width")
+            elif op == "colour":
+                from .recolour import validate as colour_validate
+                colour_validate(s, where)
+                if w is not None:
+                    raise RecipeError(f"{where}: a colour step keeps the size, so it takes no width")
             elif op == "chroma":
                 from .chroma import MATRICES, MODES
                 if s.get("mode", "420") not in MODES:
@@ -687,6 +699,8 @@ def unheld(s: dict) -> bool:
     """Steps the colour hold leaves alone: changing the colours is what they
     are for. Palettes and fax are made of a few exact colours, which the
     hold's correction would fill back in with thousands of others."""
+    if s.get("op") == "colour":   # kept: what it did is the point; converted back, held after (engine._uncolour)
+        return not s.get("undo", True)
     return s.get("op") == "compress" and s.get("format") in UNHELD_FORMATS
 
 
@@ -773,6 +787,9 @@ def _step_slug(s: dict) -> str:
     if s.get("op") == "enhance":
         from .enhance import slug as enhance_slug
         return enhance_slug(s)
+    if s.get("op") == "colour":
+        from .recolour import slug as colour_slug
+        return colour_slug(s)
     if s.get("op") == "chroma":
         mx = "" if s.get("matrix", "601") == "601" else s["matrix"]
         return f"c{s.get('mode', '420')}{mx}"

@@ -72,6 +72,9 @@ def step_label(s: dict) -> str:
         return f"{s['method']} x{s['scale']}->{ws or 'native'}"
     if op == "chroma":
         return f"chroma {s.get('mode', '420')}"
+    if op == "colour":
+        from .recolour import describe
+        return describe(s)
     if op == "rotate":
         return f"turn {s['angle']}°"
     if op == "mirror":
