@@ -8,6 +8,8 @@
   gui [--port 8765] [--no-browser] [--lan [--new-key]]
                               the GUI; --lan also serves it to other devices
                               on the network, with an access key
+  mattes [--port 8765]        the GUI on its Mattes tab (just opens the tab
+                              if faceloop is running already)
 """
 from __future__ import annotations
 
@@ -440,7 +442,22 @@ def cmd_gui(args):
     from .gui import App, serve
     from .engine import pick_device
     serve(port=args.port, open_browser=not args.no_browser, app=App(device=pick_device(args.device)),
-          lan=args.lan, new_key=args.new_key)
+          lan=args.lan, new_key=args.new_key, tab=getattr(args, "tab", ""))
+    return 0
+
+
+def cmd_mattes(args):
+    """The GUI on its Mattes tab: if faceloop is running already, only the
+    browser opens on it; otherwise it starts the way `gui` does."""
+    import webbrowser
+    try:
+        _call(args.port, "/api/update/status", timeout=3)
+    except OSError:
+        args.tab, args.no_browser, args.lan, args.new_key = "mattes", False, False, False
+        return cmd_gui(args)
+    url = f"http://127.0.0.1:{args.port}/#mattes"
+    print(f"faceloop is running already; opening {url}")
+    webbrowser.open(url)
     return 0
 
 
@@ -727,6 +744,10 @@ def main(argv=None):
     g.add_argument("--no-browser", action="store_true")
     g.add_argument("--lan", action="store_true", help="also serve other devices on the local network (with an access key)")
     g.add_argument("--new-key", action="store_true", help="with --lan: make a new access key (old links stop working)")
+    g.add_argument("--tab", default="", choices=["", "build", "queue", "results", "models", "mattes", "log"],
+                   help="the tab the browser opens on")
+    mt = sub.add_parser("mattes", help="the GUI on its Mattes tab (opens just the tab if it's running already)")
+    mt.add_argument("--port", type=int, default=8765)
     u = sub.add_parser("update", help="tell the running GUI to update from GitHub and restart (e.g. over ssh)")
     u.add_argument("--port", type=int, default=8765)
     u.add_argument("--no-pull", action="store_true", help="just restart")
@@ -765,7 +786,7 @@ def main(argv=None):
                    help="with --tiles: skip the Neural Engine on whole frames (one conversion per size)")
     t.add_argument("--limit", type=float, default=300, help="with --engines / --tiles / --neural: seconds Core ML may take preparing a network (default 300)")
     args = p.parse_args(argv)
-    return {"models": cmd_models, "selftest": cmd_selftest, "bench": cmd_bench, "run": cmd_run, "gui": cmd_gui,
+    return {"models": cmd_models, "selftest": cmd_selftest, "bench": cmd_bench, "run": cmd_run, "gui": cmd_gui, "mattes": cmd_mattes,
             "update": cmd_update, "speedtest": cmd_speedtest, "stop": cmd_stop, "status": cmd_status}[args.cmd](args)
 
 

@@ -46,6 +46,14 @@ work, the patch stays applied and the page says how many commits aren't on
 GitHub yet (push them with `git push` in Terminal). Only from the Mac
 itself, not from other devices.
 
+**Mattes tab:** double-click `mattes.command` (or run
+`.venv/bin/python -m faceloop mattes`) to open the GUI straight on it; if
+faceloop is running already, that just opens the tab. Pick a matte folder (e.g. `matt0.png` … `matt255.png`) and a
+target parent (`a/`, `b/`, `c/` …). **Check** confirms every folder has as
+many frames as the matte at the matte's size; **Cut** writes
+`<parent>float/afloat …` (alpha = matte) and `<parent>face/aface …` (alpha =
+matte inverted) next to the parent, as lossless WebP.
+
 **Over ssh:** `faceloop.sh` in the faceloop folder runs it as a background
 service that keeps running after you log out:
 

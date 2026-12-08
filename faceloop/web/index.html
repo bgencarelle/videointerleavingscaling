@@ -144,6 +144,7 @@
     <button data-tab="queue">Queue <span id="qcount" class="badge"></span></button>
     <button data-tab="results">Results</button>
     <button data-tab="models">Models</button>
+    <button data-tab="mattes">Mattes</button>
     <button data-tab="log">Log</button>
   </nav>
   <span class="dev" id="dev"></span>
@@ -324,6 +325,43 @@
      <span class="muted" id="logNote"></span></div>
    <div class="muted" style="margin:4px 0 8px">“Copy latest” copies this Mac's setup and everything since the last pass or estimate started.</div>
    <pre id="logText" style="font-family:var(--mono);font-size:11px;line-height:1.35;background:#0b0b0b;border:1px solid var(--line);border-radius:6px;padding:10px;max-height:70vh;overflow:auto;white-space:pre-wrap;margin:0"></pre>
+  </section>
+</div>
+
+<!-- ============================================================ MATTES -->
+<div class="tab" id="tab-mattes">
+  <section>
+   <h2>Mattes <small class="muted">cut every folder of frames under a parent with one matte sequence</small></h2>
+   <div class="row"><label class="f">Matte</label>
+     <input class="path" id="mtMatte" placeholder="the folder of matte frames, e.g. matte0.png … matte255.png">
+     <button id="mtPickMatte">Choose…</button></div>
+   <div class="row"><label class="f">Target parent</label>
+     <input class="path" id="mtParent" placeholder="the folder holding a/, b/, c/ … (any image type)">
+     <button id="mtPickParent">Choose…</button></div>
+   <div class="row"><label class="f">Suffixes</label>
+     <input id="mtKeep" value="float" style="width:110px" title="alpha = the matte">
+     <span class="muted">alpha = the matte</span>
+     <input id="mtCut" value="face" style="width:110px;margin-left:14px" title="alpha = the matte inverted">
+     <span class="muted">alpha = the matte inverted</span></div>
+   <div class="row"><label class="f">Save as</label>
+     <select id="mtFormat"><option value="webp">WebP, lossless</option><option value="png">PNG</option></select>
+     <label class="muted"><input type="checkbox" id="mtSkip" checked> skip frames already done</label>
+     <label class="muted"><input type="checkbox" id="mtRecover"> recover over black first</label>
+     <label class="muted">test: <input id="mtTest" class="num" type="number" min="0" value="0" style="width:60px"> frames per folder (0 = all)</label></div>
+   <div class="hint">Frames pair up in natural order (frame2 before frame10): the first frame of each folder with the first matte, and so on.
+     Every folder that holds frames, at any depth, must have <b>as many frames as the matte, each the size of its matte</b>.
+     The matte's alpha is used if it has one, otherwise its brightness (white = kept). Fully transparent pixels are saved black.
+     <b>Recover over black</b>: for frames whose own alpha hid dark colour, composite them over black before cutting.
+     Output goes next to the parent: <span style="font-family:var(--mono)">parent/a</span> →
+     <span style="font-family:var(--mono)">parent<i>float</i>/a<i>float</i></span> and <span style="font-family:var(--mono)">parent<i>face</i>/a<i>face</i></span>.</div>
+   <div class="row"><button id="mtCheck">Check</button><button class="primary" id="mtStart" disabled>Cut</button>
+     <button id="mtStop" style="display:none">Stop</button><span class="muted" id="mtNote"></span></div>
+   <div class="row" id="mtBarRow" style="display:none"><progress id="mtBar" value="0" max="1" style="flex:1"></progress></div>
+  </section>
+  <section id="mtPlan" style="display:none">
+   <h2>Check</h2>
+   <div class="row muted" id="mtSummary"></div>
+   <table><thead><tr><th>Folder</th><th>Frames</th><th>Size</th><th>Status</th><th>Saves to</th></tr></thead><tbody id="mtBody"></tbody></table>
   </section>
 </div>
 
@@ -2492,6 +2530,85 @@ function bindUpdate() {
   };
 }
 
+// ------------------------------------------------------------------ mattes tab
+let mtTimer = null, MT_OK = false, MT_SAVED = null;
+function mtBody() {
+  return {matte: $("#mtMatte").value.trim(), parent: $("#mtParent").value.trim(),
+          keep_suffix: $("#mtKeep").value.trim() || "float", cut_suffix: $("#mtCut").value.trim() || "face",
+          format: $("#mtFormat").value, recover: $("#mtRecover").checked, skip_done: $("#mtSkip").checked,
+          test: Math.max(0, +$("#mtTest").value || 0)};
+}
+function mtStale() { MT_OK = false; $("#mtStart").disabled = true; }
+async function mtCheck() {
+  mtStale();
+  const b = mtBody();
+  if (!b.matte || !b.parent) { $("#mtNote").textContent = "pick the matte folder and the target parent"; return; }
+  $("#mtNote").textContent = "checking…";
+  let p;
+  try { p = await api("/api/matte/check", b); }
+  catch (e) { $("#mtNote").textContent = ""; $("#mtPlan").style.display = "none"; say(e.message); return; }
+  const m = p.matte;
+  $("#mtPlan").style.display = "";
+  $("#mtSummary").innerHTML = `Matte: <b>${m.frames}</b> frames (${esc(m.first)} … ${esc(m.last)}), ${esc(m.size)}, ` +
+    `${m.alpha ? "its alpha channel" : "its brightness (no alpha)"} is used. Output: ` +
+    p.outs.map(o => `<span style="font-family:var(--mono)">${esc(o)}</span>`).join(" and ");
+  $("#mtBody").innerHTML = p.folders.map(f => `<tr><td style="font-family:var(--mono)">${esc(f.rel)}</td>
+    <td>${f.frames}</td><td>${esc(f.size)}</td>
+    <td>${f.problem ? `<span class="badge bad">${esc(f.problem)}</span>` : `<span class="badge ok">matches</span>`}</td>
+    <td class="muted" style="font-family:var(--mono);font-size:11px">${f.outs.map(esc).join("<br>")}</td></tr>`).join("")
+    + (p.matte_rel ? `<tr><td style="font-family:var(--mono)">${esc(p.matte_rel)}</td><td>${m.frames}</td><td>${esc(m.size)}</td>
+      <td><span class="badge">the matte: skipped</span></td><td></td></tr>` : "")
+    || `<tr><td colspan="5" class="muted">no folders with frames under the target parent</td></tr>`;
+  MT_OK = p.ok;
+  $("#mtNote").textContent = p.ok ? `${p.folders.length} folder(s) match; ${p.folders.length * m.frames} frames to cut` : p.problem;
+  $("#mtNote").className = p.ok ? "muted" : "err";
+  mtButtons(false);
+}
+function mtButtons(running) {
+  $("#mtStart").disabled = running || !MT_OK; $("#mtCheck").disabled = running;
+  $("#mtStop").style.display = running ? "" : "none";
+  $("#mtBarRow").style.display = running ? "" : $("#mtBarRow").style.display;
+}
+async function mtPoll() {
+  let st;
+  try { st = await api("/api/matte/status"); } catch (e) { return; }
+  if (st.state === "idle") { mtButtons(false); clearInterval(mtTimer); return; }
+  $("#mtBarRow").style.display = ""; $("#mtBar").max = st.total || 1; $("#mtBar").value = st.done;
+  const running = st.state === "running";
+  $("#mtNote").className = st.state === "failed" ? "err" : "muted";
+  $("#mtNote").textContent = running ? `${st.done} / ${st.total} frames · ${Math.round(st.elapsed)} s` + (st.error_count ? ` · ${st.error_count} failed` : "")
+    : `${st.message} (${Math.round(st.elapsed)} s)`;
+  mtButtons(running);
+  if (!running) { clearInterval(mtTimer); mtTimer = null; if (st.state === "failed" && st.errors.length) say(st.errors.join("\n"), "Mattes"); }
+}
+function bindMattes() {
+  const pick = (id, prompt) => async () => {
+    const r = await api("/api/pick_folder", {prompt}).catch(e => say(e.message));
+    if (r && r.path) { $(id).value = r.path; mtStale(); }
+  };
+  $("#mtPickMatte").onclick = pick("#mtMatte", "Matte frames");
+  $("#mtPickParent").onclick = pick("#mtParent", "Target parent folder");
+  ["#mtMatte", "#mtParent", "#mtKeep", "#mtCut"].forEach(id => $(id).oninput = mtStale);
+  $("#mtCheck").onclick = mtCheck;
+  $("#mtStart").onclick = async () => {
+    const b = mtBody();
+    if (!b.skip_done && !await ask("Frames already cut will be written again. Go on?", "Cut")) return;
+    try { await api("/api/matte/start", b); } catch (e) { say(e.message); return; }
+    mtButtons(true); clearInterval(mtTimer); mtTimer = setInterval(mtPoll, 700); mtPoll();
+  };
+  $("#mtStop").onclick = () => api("/api/matte/cancel", {}).catch(e => say(e.message));
+}
+function mtShow() {
+  const saved = MT_SAVED; MT_SAVED = null;   // the folders last checked, filled in once
+  if (saved) {
+    for (const [k, id] of [["matte", "#mtMatte"], ["parent", "#mtParent"], ["keep_suffix", "#mtKeep"], ["cut_suffix", "#mtCut"], ["format", "#mtFormat"], ["test", "#mtTest"]])
+      if (saved[k] !== undefined && saved[k] !== "") $(id).value = saved[k];
+    if (saved.recover !== undefined) $("#mtRecover").checked = !!saved.recover;
+    if (saved.skip_done !== undefined) $("#mtSkip").checked = !!saved.skip_done;
+  }
+  clearInterval(mtTimer); mtTimer = setInterval(mtPoll, 700); mtPoll();
+}
+
 // ------------------------------------------------------------------ tabs + start
 function showTab(t) {
   CURTAB = t; saveSession();
@@ -2502,10 +2619,11 @@ function showTab(t) {
   if (t === "log") { loadLog().then(() => { const p = $("#logText"); p.scrollTop = p.scrollHeight; }); logTimer = setInterval(loadLog, 2000); }
   if (t === "results") { if (!$("#resOut").value) $("#resOut").value = $("#out").value; loadResults(); }
   if (t === "models") { loadModels(); loadEngines(); }
+  if (t === "mattes") mtShow();
 }
 
 (async function start() {
-  bind(); bindLog(); bindViewer(); bindTry(); bindModels(); bindRecipeTools(); bindResultsTools(); bindUpdate(); bindHints();
+  bind(); bindLog(); bindViewer(); bindTry(); bindModels(); bindRecipeTools(); bindResultsTools(); bindUpdate(); bindHints(); bindMattes();
   updStatus().then(st => { if (!st) return; BOOT = st.boot;
     if (st.unpushed && st.state === "idle") {
       $("#updNote").textContent = `${st.unpushed} commit${st.unpushed > 1 ? "s" : ""} not on GitHub yet`;
@@ -2514,7 +2632,7 @@ function showTab(t) {
     if (["updating", "stopping", "restarting"].includes(st.state)) { $("#updBtn").disabled = $("#patchBtn").disabled = true; watchUpdate(); } });
   const m = await api("/api/models"); MODELS = m.models; $("#dev").textContent = "device: " + m.device;
   const s = await api("/api/settings");
-  $("#src").value = s.source || ""; $("#out").value = s.out || ""; $("#resOut").value = s.out || "";
+  $("#src").value = s.source || ""; $("#out").value = s.out || ""; $("#resOut").value = s.out || ""; MT_SAVED = s.matte || null;
   render(); loadPresets(); loadRecent();
   const ses = s.session || {};
   try {   // kept across an update + restart, or else the page as it was left
@@ -2524,7 +2642,7 @@ function showTab(t) {
   } catch (e) {}
   if (ses.try_frames) $("#tryFrames").value = ses.try_frames;
   if (ses.try_cycles) $("#tryCycles").value = ses.try_cycles;
-  const TABS = ["build", "queue", "results", "models", "log"], h = location.hash.slice(1);
+  const TABS = ["build", "queue", "results", "models", "mattes", "log"], h = location.hash.slice(1);
   const tab = TABS.includes(h) ? h : ses.tab;
   if (TABS.includes(tab)) showTab(tab);
   if (ses.try_id) {   // the last quick try: still running, or its frames (while the server that ran it is up)

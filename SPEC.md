@@ -373,6 +373,23 @@ release or a fixed commit) and SHA-256 (`faceloop/models/catalog.json`).
    the same command, adding `--no-browser` and dropping `--new-key`, so the
    port and access key stay the same. The page polls a per-start id and
    reloads when it changes, keeping its tab and what's in Build.
+7. **Mattes:** a matte folder and a target parent. Every folder under the
+   parent that holds frames (any depth, any of PNG/JPEG/WebP) is cut with
+   the matte, frame i with matte i in natural order; each must have exactly
+   as many frames as the matte, each at its matte's size (Check lists every
+   folder and the first problem; Cut stays off until all match). The matte
+   folder may sit under the parent beside the targets: it is recognised by
+   the folder itself (device and inode, so spelling and links don't matter),
+   shown in Check and skipped. Alpha is
+   the matte's alpha channel, or its brightness when it has none. Two
+   outputs next to the parent, each path part suffixed:
+   `parent/a` → `parentfloat/afloat` (alpha = matte) and `parentface/aface`
+   (alpha = 255 − matte); suffixes editable. Fully transparent pixels are
+   written black. Optional "recover over black" composites the target over
+   black first. Lossless WebP (or PNG), written to a temp name then renamed,
+   so "skip frames already done" resumes safely. CPU only (numpy + Pillow,
+   a thread pool), so it can run beside a pass; it is not in the queue and
+   a restart stops it (Cut again continues). `faceloop/matte.py`.
 
 ## Chaining passes
 

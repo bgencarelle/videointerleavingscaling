@@ -32,6 +32,7 @@ from urllib.parse import parse_qs, urlparse
 
 from .engine import Controls, describe_recipe, Progress, StopRequested, pick_device, plan_sizes, run_pass, source_identity
 from .imageio import list_frames, probe
+from .matte import MatteJob, plan as matte_plan
 from .models import ModelManager
 from .recipe import Recipe, RecipeError
 from .sizes import Size
@@ -458,6 +459,8 @@ class App:
         self.tries: dict = {}
         self._try_lock = threading.Lock()
         self.downloads: dict = {}
+        self.matte_job: MatteJob | None = None
+        self._matte_lock = threading.Lock()
         self.restart = {"state": "idle", "message": "", "boot": BOOT_ID}
         self._restart_lock = threading.Lock()
         self._session_lock = threading.Lock()
@@ -831,6 +834,38 @@ class App:
         if r.returncode != 0:
             return {"path": None}
         return {"path": r.stdout.strip().rstrip("/")}
+
+    # ---------------------------------------------------------- mattes
+    def _matte_plan(self, body) -> dict:
+        return matte_plan(body.get("matte", ""), body.get("parent", ""),
+                          body.get("keep_suffix") or "float", body.get("cut_suffix") or "face")
+
+    MATTE_KEYS = ("matte", "parent", "keep_suffix", "cut_suffix", "format", "recover", "skip_done", "test")
+
+    def api_matte_check(self, body):
+        """What a run would make, and whatever stops it (counts, sizes)."""
+        s = self.settings.read()
+        s["matte"] = {k: body[k] for k in self.MATTE_KEYS if k in body}
+        self.settings.write(s)
+        return self._matte_plan(body)
+
+    def api_matte_start(self, body):
+        with self._matte_lock:
+            if self.matte_job and self.matte_job.state == "running":
+                raise ValueError("a matte run is going already; stop it first")
+            p = self._matte_plan(body)
+            self.matte_job = MatteJob(p, fmt=body.get("format", "webp"), recover=bool(body.get("recover")),
+                                      skip_done=body.get("skip_done", True), test=int(body.get("test") or 0),
+                                      log=lambda m: self.logbook.add(m, "mattes")).start()
+            return self.matte_job.status()
+
+    def api_matte_status(self, _q):
+        return self.matte_job.status() if self.matte_job else {"state": "idle"}
+
+    def api_matte_cancel(self, _body):
+        if self.matte_job:
+            self.matte_job.cancel()
+        return {"ok": True}
 
     def api_source(self, body):
         info = self.source_info(body["path"])
@@ -1465,7 +1500,7 @@ GET_ROUTES = {"/api/models": "api_models", "/api/settings": "api_settings", "/ap
               "/api/estimate/status": "api_estimate_status", "/api/recent": "api_recent",
               "/api/log": "api_log", "/api/frames": "api_frames", "/api/try/status": "api_try_status",
               "/api/models/engines": "api_model_engines", "/api/results/size": "api_results_size",
-              "/api/update/status": "api_update_status"}
+              "/api/update/status": "api_update_status", "/api/matte/status": "api_matte_status"}
 POST_ROUTES = {"/api/pick_folder": "api_pick_folder", "/api/source": "api_source", "/api/session": "api_session",
                "/api/preview": "api_preview", "/api/estimate/start": "api_estimate_start",
                "/api/estimate/cancel": "api_estimate_cancel", "/api/recent/load": "api_recent_load",
@@ -1479,7 +1514,9 @@ POST_ROUTES = {"/api/pick_folder": "api_pick_folder", "/api/source": "api_source
                "/api/models/engines/reset": "api_model_engines_reset",
                "/api/results/note": "api_results_note", "/api/results/delete": "api_results_delete",
                "/api/reveal": "api_reveal", "/api/update": "api_update", "/api/patch": "api_patch",
-               "/api/quit": "api_quit"}
+               "/api/quit": "api_quit",
+               "/api/matte/check": "api_matte_check", "/api/matte/start": "api_matte_start",
+               "/api/matte/cancel": "api_matte_cancel"}
 
 
 LOCAL_ONLY = {"/api/pick_folder", "/api/reveal"}   # they open windows on this Mac
@@ -1678,9 +1715,10 @@ def make_handler(app: App, port: int, lan: bool = False, key: str | None = None)
 
 
 def serve(port: int = 8765, open_browser: bool = True, app: App | None = None, lan: bool = False,
-          new_key: bool = False):
+          new_key: bool = False, tab: str = ""):
     """lan: listen on every network interface; other devices need the
-    access key (printed here, kept in state/lan_key.txt)."""
+    access key (printed here, kept in state/lan_key.txt). tab: the tab the
+    browser opens on (e.g. "mattes")."""
     app = app or App()
     import sys
     if not app.tee:  # terminal output (warnings, errors) also goes to the Log tab
@@ -1701,7 +1739,7 @@ def serve(port: int = 8765, open_browser: bool = True, app: App | None = None, l
               "(`--new-key` makes a new one, and old links stop working.)")
         app.logbook.add(f"GUI open on the local network at {', '.join(addrs) or '?'} port {port}", "gui")
     if open_browser:
-        threading.Timer(0.5, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.5, lambda: webbrowser.open(url + (f"#{tab}" if tab else ""))).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
