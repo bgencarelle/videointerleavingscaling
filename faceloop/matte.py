@@ -31,7 +31,8 @@ from PIL import Image
 
 from .imageio import _natural_key, list_frames
 
-FORMATS = ("webp", "png")
+FORMATS = ("webp", "webp95", "png")    # lossless WebP, WebP at quality 95, PNG
+EXT = {"webp": "webp", "webp95": "webp", "png": "png"}
 
 
 # ---------------------------------------------------------------- naming
@@ -193,6 +194,8 @@ def _save(arr: np.ndarray, path: Path, fmt: str) -> None:
     im = Image.fromarray(arr, "RGBA")
     if fmt == "webp":
         im.save(tmp, "WEBP", lossless=True, exact=True, method=4)
+    elif fmt == "webp95":   # colour lossy at 95; the matte (alpha) kept exact so edges don't shift
+        im.save(tmp, "WEBP", quality=95, alpha_quality=100, exact=True, method=4)
     else:
         im.save(tmp, "PNG", compress_level=6)
     os.replace(tmp, path)            # a stopped run never leaves half a file under the real name
@@ -235,7 +238,7 @@ class MatteJob:
             dk = out_dir(pdir, rel, self.plan["keep_suffix"])
             dc = out_dir(pdir, rel, self.plan["cut_suffix"])
             for i in idx:
-                name = frames[i].stem + "." + self.fmt
+                name = frames[i].stem + "." + EXT[self.fmt]
                 tasks.append((frames[i], mattes[i], dk / name, dc / name))
         return tasks
 

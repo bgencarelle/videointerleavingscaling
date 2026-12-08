@@ -369,7 +369,11 @@ release or a fixed commit) and SHA-256 (`faceloop/models/catalog.json`).
    there and this server keeps running, with the error on the page and in the
    Log. Otherwise no new pass starts, a running pass is stopped at its next
    step (resume point) and queued again ("continues after the restart"),
-   quick tries are stopped, and the process replaces itself (`os.execv`) with
+   quick tries are stopped, every other faceloop GUI of this user on the
+   Mac (found with `ps`: `-m faceloop gui|mattes`, any port or folder) is
+   asked to quit through its /api/quit, then SIGTERM if it doesn't answer or
+   is still there after 2 minutes, then SIGKILL (a plain restart, `--no-pull`,
+   leaves them), and the process replaces itself (`os.execv`) with
    the same command, adding `--no-browser` and dropping `--new-key`, so the
    port and access key stay the same. The page polls a per-start id and
    reloads when it changes, keeping its tab and what's in Build.
@@ -386,7 +390,9 @@ release or a fixed commit) and SHA-256 (`faceloop/models/catalog.json`).
    `parent/a` → `parentfloat/afloat` (alpha = matte) and `parentface/aface`
    (alpha = 255 − matte); suffixes editable. Fully transparent pixels are
    written black. Optional "recover over black" composites the target over
-   black first. Lossless WebP (or PNG), written to a temp name then renamed,
+   black first. Lossless WebP, WebP at quality 95 (colour lossy, alpha kept
+   lossless so the matte edge is exact; Pillow, so no sharp_yuv) or PNG,
+   written to a temp name then renamed,
    so "skip frames already done" resumes safely. CPU only (numpy + Pillow,
    a thread pool), so it can run beside a pass; it is not in the queue and
    a restart stops it (Cut again continues). `faceloop/matte.py`.
