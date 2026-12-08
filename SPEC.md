@@ -381,11 +381,26 @@ release or a fixed commit) and SHA-256 (`faceloop/models/catalog.json`).
    parent that holds frames (any depth, any of PNG/JPEG/WebP) is cut with
    the matte, frame i with matte i in natural order; each must have exactly
    as many frames as the matte, each at its matte's size (Check lists every
-   folder and the first problem; Cut stays off until all match). The matte
+   folder and the first problem; Cut stays off until all match). "Check
+   again" re-checks only the folders that didn't match, keeping the others'
+   result; if the matte folder changed meanwhile (frame count, size, first
+   or last name) it runs the full Check instead. Cut always checks
+   everything again before it starts. While it runs: percent and time left
+   (from the speed over the last ~15 s), frames done, the matte frame it's
+   on (matte frames finished for every folder), frames a second, MB
+   written, threads, and a bar per folder; the Log gets a line every 10%
+   and a summary at the end. The matte
    folder may sit under the parent beside the targets: it is recognised by
    the folder itself (device and inode, so spelling and links don't matter),
    shown in Check and skipped. Alpha is
-   the matte's alpha channel, or its brightness when it has none. Two
+   the matte's alpha channel, or its brightness when it has none, then
+   cleaned like Levels: at or under "black" (default 8) → 0, at or over
+   "white" (default 247) → 255, linear between so soft edges stay soft;
+   0/255 is off. Model mattes are rarely exactly 0: in one real matte 75%
+   of the pixels were 1, so the "cut away" area kept the whole picture at
+   1/255 and it showed whenever the alpha was boosted. Check reports the
+   share of faint (1..black) and almost-solid (white..254) pixels from the
+   first, middle and last matte frames; Cut uses the cleaning Check used. Two
    outputs next to the parent, each path part suffixed:
    `parent/a` → `parentfloat/afloat` (alpha = matte) and `parentface/aface`
    (alpha = 255 − matte); suffixes editable. Fully transparent pixels are

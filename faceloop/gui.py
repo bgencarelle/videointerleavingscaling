@@ -32,7 +32,7 @@ from urllib.parse import parse_qs, urlparse
 
 from .engine import Controls, describe_recipe, Progress, StopRequested, pick_device, plan_sizes, run_pass, source_identity
 from .imageio import list_frames, probe
-from .matte import MatteJob, plan as matte_plan
+from .matte import CLEAN as MATTE_CLEAN, MatteJob, plan as matte_plan, recheck as matte_recheck
 from .models import ModelManager
 from .recipe import Recipe, RecipeError
 from .sizes import Size
@@ -959,11 +959,17 @@ class App:
         return {"path": r.stdout.strip().rstrip("/")}
 
     # ---------------------------------------------------------- mattes
+    @staticmethod
+    def _matte_clean(body) -> tuple[int, int]:
+        c = body.get("clean")
+        return (int(c[0]), int(c[1])) if isinstance(c, list) and len(c) == 2 else MATTE_CLEAN
+
     def _matte_plan(self, body) -> dict:
         return matte_plan(body.get("matte", ""), body.get("parent", ""),
-                          body.get("keep_suffix") or "float", body.get("cut_suffix") or "face")
+                          body.get("keep_suffix") or "float", body.get("cut_suffix") or "face",
+                          self._matte_clean(body))
 
-    MATTE_KEYS = ("matte", "parent", "keep_suffix", "cut_suffix", "format", "effort", "recover", "skip_done", "test")
+    MATTE_KEYS = ("matte", "parent", "keep_suffix", "cut_suffix", "format", "effort", "clean", "recover", "skip_done", "test")
 
     def api_matte_check(self, body):
         """What a run would make, and whatever stops it (counts, sizes)."""
@@ -971,6 +977,15 @@ class App:
         s["matte"] = {k: body[k] for k in self.MATTE_KEYS if k in body}
         self.settings.write(s)
         return self._matte_plan(body)
+
+    def api_matte_recheck(self, body):
+        """Only the folders named (those that didn't match) again."""
+        rels = body.get("folders") or []
+        if not isinstance(rels, list) or not all(isinstance(r, str) for r in rels):
+            raise ValueError("folders must be a list of folder names")
+        return matte_recheck(body.get("matte", ""), body.get("parent", ""), rels,
+                             body.get("keep_suffix") or "float", body.get("cut_suffix") or "face",
+                             self._matte_clean(body))
 
     def api_matte_start(self, body):
         with self._matte_lock:
@@ -1639,7 +1654,7 @@ POST_ROUTES = {"/api/pick_folder": "api_pick_folder", "/api/source": "api_source
                "/api/results/note": "api_results_note", "/api/results/delete": "api_results_delete",
                "/api/reveal": "api_reveal", "/api/update": "api_update", "/api/patch": "api_patch",
                "/api/quit": "api_quit",
-               "/api/matte/check": "api_matte_check", "/api/matte/start": "api_matte_start",
+               "/api/matte/check": "api_matte_check", "/api/matte/recheck": "api_matte_recheck", "/api/matte/start": "api_matte_start",
                "/api/matte/cancel": "api_matte_cancel"}
 
 

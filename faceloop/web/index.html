@@ -350,15 +350,27 @@
      <label class="muted"><input type="checkbox" id="mtSkip" checked> skip frames already done</label>
      <label class="muted"><input type="checkbox" id="mtRecover"> recover over black first</label>
      <label class="muted">test: <input id="mtTest" class="num" type="number" min="0" value="0" style="width:60px"> frames per folder (0 = all)</label></div>
+   <div class="row"><label class="f">Clean matte</label>
+     <span class="muted">at or under</span><input id="mtLo" class="num" type="number" min="0" max="200" value="8" style="width:60px">
+     <span class="muted">→ 0 (cut away), at or over</span><input id="mtHi" class="num" type="number" min="50" max="255" value="247" style="width:60px">
+     <span class="muted">→ 255 (solid); between is stretched, so soft edges stay soft</span>
+     <button class="small" id="mtCleanOff" title="use the matte exactly as it is">off</button>
+     <button class="small" id="mtCleanDef" title="8 and 247">default</button></div>
+   <div class="hint">Mattes from a model are rarely exactly black or white: "nothing" is often 1 or 2, which looks transparent but
+     keeps the whole picture under it in the output, and shows up as soon as anything boosts the alpha. Cleaning snaps those to 0 and 255.
+     <b>0 and 255</b> = the matte exactly as it is. Check says how much of the matte is like that.</div>
    <div class="hint">Frames pair up in natural order (frame2 before frame10): the first frame of each folder with the first matte, and so on.
      Every folder that holds frames, at any depth, must have <b>as many frames as the matte, each the size of its matte</b>.
      The matte's alpha is used if it has one, otherwise its brightness (white = kept). Fully transparent pixels are saved black.
      <b>Recover over black</b>: for frames whose own alpha hid dark colour, composite them over black before cutting.
      Output goes next to the parent: <span style="font-family:var(--mono)">parent/a</span> →
      <span style="font-family:var(--mono)">parent<i>float</i>/a<i>float</i></span> and <span style="font-family:var(--mono)">parent<i>face</i>/a<i>face</i></span>.</div>
-   <div class="row"><button id="mtCheck">Check</button><button class="primary" id="mtStart" disabled>Cut</button>
+   <div class="row"><button id="mtCheck">Check</button>
+     <button id="mtRecheck" style="display:none" title="check only the folders that didn't match, again (after adding or fixing frames); the others keep their result">Check again</button><button class="primary" id="mtStart" disabled>Cut</button>
      <button id="mtStop" style="display:none">Stop</button><span class="muted" id="mtNote"></span></div>
    <div class="row" id="mtBarRow" style="display:none"><progress id="mtBar" value="0" max="1" style="flex:1"></progress></div>
+   <div class="row muted" id="mtProg" style="display:none;font-family:var(--mono);font-size:12px"></div>
+   <div id="mtFolders" style="display:none;font-family:var(--mono);font-size:11px;column-width:260px;column-gap:18px;margin-top:4px"></div>
   </section>
   <section id="mtPlan" style="display:none">
    <h2>Check</h2>
@@ -2534,14 +2546,16 @@ function bindUpdate() {
 }
 
 // ------------------------------------------------------------------ mattes tab
-let mtTimer = null, MT_OK = false, MT_SAVED = null;
+let mtTimer = null, MT_OK = false, MT_SAVED = null, MT_PLAN = null;
 function mtBody() {
   return {matte: $("#mtMatte").value.trim(), parent: $("#mtParent").value.trim(),
           keep_suffix: $("#mtKeep").value.trim() || "float", cut_suffix: $("#mtCut").value.trim() || "face",
-          format: $("#mtFormat").value, effort: +$("#mtEffort").value, recover: $("#mtRecover").checked, skip_done: $("#mtSkip").checked,
+          format: $("#mtFormat").value, effort: +$("#mtEffort").value,
+          clean: [Math.max(0, Math.min(254, +$("#mtLo").value || 0)), Math.max(1, Math.min(255, $("#mtHi").value === "" ? 255 : +$("#mtHi").value))], recover: $("#mtRecover").checked, skip_done: $("#mtSkip").checked,
           test: Math.max(0, +$("#mtTest").value || 0)};
 }
-function mtStale() { MT_OK = false; $("#mtStart").disabled = true; }
+function mtStale() { MT_OK = false; MT_PLAN = null; $("#mtStart").disabled = true; $("#mtRecheck").style.display = "none"; }
+const mtFailed = () => MT_PLAN ? MT_PLAN.folders.filter(f => f.problem) : [];
 async function mtCheck() {
   mtStale();
   const b = mtBody();
@@ -2550,10 +2564,45 @@ async function mtCheck() {
   let p;
   try { p = await api("/api/matte/check", b); }
   catch (e) { $("#mtNote").textContent = ""; $("#mtPlan").style.display = "none"; say(e.message); return; }
+  mtRender(p);
+}
+async function mtRecheck() {   // only the folders that didn't match; the rest keep their result
+  const failed = mtFailed();
+  if (!MT_PLAN || !failed.length) return mtCheck();
+  $("#mtNote").className = "muted"; $("#mtNote").textContent = `checking ${failed.length} folder(s) again…`;
+  $("#mtRecheck").disabled = true;
+  let r;
+  try { r = await api("/api/matte/recheck", {...mtBody(), folders: failed.map(f => f.rel)}); }
+  catch (e) { $("#mtRecheck").disabled = false; $("#mtNote").textContent = ""; say(e.message); return; }
+  finally { $("#mtRecheck").disabled = false; }
+  const a = MT_PLAN.matte, m = r.matte;
+  if (["frames", "size", "first", "last"].some(k => a[k] !== m[k])) {   // the matching folders may not match now
+    $("#mtNote").textContent = "the matte folder changed; checking everything…";
+    return mtCheck();
+  }
+  const by = Object.fromEntries(r.folders.map(f => [f.rel, f]));
+  const p = {...MT_PLAN, matte: m, folders: MT_PLAN.folders.map(f => by[f.rel] || f)};
+  const bad = p.folders.filter(f => f.problem).length;
+  p.ok = !bad; p.problem = bad ? `${bad} folder(s) don't match the matte` : "";
+  const fixed = failed.length - r.folders.filter(f => f.problem).length;
+  mtRender(p, `${fixed} of ${failed.length} now match`);
+}
+function mtJunk(m) {
+  const j = m.junk, [lo, hi] = m.clean || [0, 255];
+  if (!j) return "";
+  const faint = j.low_pct + j.high_pct;
+  if (faint < 0.5) return `<span class="badge ok">clean matte</span>`;
+  const what = `${j.low_pct}% of it is faint (1–${j.lo}) and ${j.high_pct}% almost solid (${j.hi}–254)`;
+  return lo === 0 && hi === 255
+    ? `<span class="badge bad">${what}: not cleaned, so that shows up in the output</span>`
+    : `<span class="badge">${what}: cleaned to 0 and 255 (${lo} / ${hi})</span>`;
+}
+function mtRender(p, extra = "") {
+  MT_PLAN = p;
   const m = p.matte;
   $("#mtPlan").style.display = "";
   $("#mtSummary").innerHTML = `Matte: <b>${m.frames}</b> frames (${esc(m.first)} … ${esc(m.last)}), ${esc(m.size)}, ` +
-    `${m.alpha ? "its alpha channel" : "its brightness (no alpha)"} is used. Output: ` +
+    `${m.alpha ? "its alpha channel" : "its brightness (no alpha)"} is used. ` + mtJunk(m) + ` Output: ` +
     p.outs.map(o => `<span style="font-family:var(--mono)">${esc(o)}</span>`).join(" and ");
   $("#mtBody").innerHTML = p.folders.map(f => `<tr><td style="font-family:var(--mono)">${esc(f.rel)}</td>
     <td>${f.frames}</td><td>${esc(f.size)}</td>
@@ -2563,14 +2612,24 @@ async function mtCheck() {
       <td><span class="badge">the matte: skipped</span></td><td></td></tr>` : "")
     || `<tr><td colspan="5" class="muted">no folders with frames under the target parent</td></tr>`;
   MT_OK = p.ok;
-  $("#mtNote").textContent = p.ok ? `${p.folders.length} folder(s) match; ${p.folders.length * m.frames} frames to cut` : p.problem;
+  const n = mtFailed().length;
+  $("#mtRecheck").style.display = n ? "" : "none";
+  $("#mtRecheck").textContent = `Check again (${n} that didn't match)`;
+  $("#mtNote").textContent = (extra ? extra + "; " : "") +
+    (p.ok ? `${p.folders.length} folder(s) match; ${p.folders.length * m.frames} frames to cut` : p.problem);
   $("#mtNote").className = p.ok ? "muted" : "err";
   mtButtons(false);
 }
 function mtButtons(running) {
-  $("#mtStart").disabled = running || !MT_OK; $("#mtCheck").disabled = running;
+  $("#mtStart").disabled = running || !MT_OK; $("#mtCheck").disabled = $("#mtRecheck").disabled = running;
   $("#mtStop").style.display = running ? "" : "none";
   $("#mtBarRow").style.display = running ? "" : $("#mtBarRow").style.display;
+}
+function mtTime(s) {
+  s = Math.round(s);
+  if (s < 90) return `${s} s`;
+  const m = Math.floor(s / 60);
+  return m < 90 ? `${m} min ${String(s % 60).padStart(2, "0")} s` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`;
 }
 async function mtPoll() {
   let st;
@@ -2579,8 +2638,19 @@ async function mtPoll() {
   $("#mtBarRow").style.display = ""; $("#mtBar").max = st.total || 1; $("#mtBar").value = st.done;
   const running = st.state === "running";
   $("#mtNote").className = st.state === "failed" ? "err" : "muted";
-  $("#mtNote").textContent = running ? `${st.done} / ${st.total} frames · ${Math.round(st.elapsed)} s` + (st.error_count ? ` · ${st.error_count} failed` : "")
-    : `${st.message} (${Math.round(st.elapsed)} s)`;
+  const pct = st.total ? Math.floor(st.done * 100 / st.total) : 0;
+  $("#mtNote").textContent = running ? `cutting: ${pct}%` + (st.eta != null ? ` · about ${mtTime(st.eta)} left` : "") + (st.error_count ? ` · ${st.error_count} failed` : "")
+    : `${st.message} (${mtTime(st.elapsed)})`;
+  if (st.speed !== undefined) {   // a run from this version
+    $("#mtProg").style.display = "";
+    $("#mtProg").textContent = [`${st.done} / ${st.total} frames`, `matte frame ${st.mattes_done} of ${st.mattes_total}`,
+      `${st.speed.toFixed(1)} frames/s` + (running ? "" : " average"), running ? `${mtTime(st.elapsed)} so far` : `took ${mtTime(st.elapsed)}`,
+      `${st.mb} MB written`, `${st.workers} threads`].concat(st.skipped ? [`${st.skipped} done already`] : []).join(" · ");
+    $("#mtFolders").style.display = st.folders.length > 1 ? "" : "none";
+    $("#mtFolders").innerHTML = st.folders.map(([rel, d, t]) =>
+      `<div style="display:flex;gap:6px;align-items:center;break-inside:avoid"><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(rel)}</span>` +
+      `<progress value="${d}" max="${t || 1}" style="width:90px;height:8px"></progress><span style="width:9ch;text-align:right">${d}/${t}</span></div>`).join("");
+  }
   mtButtons(running);
   if (!running) { clearInterval(mtTimer); mtTimer = null; if (st.state === "failed" && st.errors.length) say(st.errors.join("\n"), "Mattes"); }
 }
@@ -2591,8 +2661,11 @@ function bindMattes() {
   };
   $("#mtPickMatte").onclick = pick("#mtMatte", "Matte frames");
   $("#mtPickParent").onclick = pick("#mtParent", "Target parent folder");
-  ["#mtMatte", "#mtParent", "#mtKeep", "#mtCut"].forEach(id => $(id).oninput = mtStale);
+  ["#mtMatte", "#mtParent", "#mtKeep", "#mtCut", "#mtLo", "#mtHi"].forEach(id => $(id).oninput = mtStale);
+  $("#mtCleanOff").onclick = () => { $("#mtLo").value = 0; $("#mtHi").value = 255; mtStale(); };
+  $("#mtCleanDef").onclick = () => { $("#mtLo").value = 8; $("#mtHi").value = 247; mtStale(); };
   $("#mtCheck").onclick = mtCheck;
+  $("#mtRecheck").onclick = mtRecheck;
   $("#mtFormat").onchange = () => $("#mtEffortL").style.display = $("#mtFormat").value === "webp95" ? "" : "none";
   $("#mtStart").onclick = async () => {
     const b = mtBody();
@@ -2610,6 +2683,7 @@ function mtShow() {
     for (const [k, id] of [["matte", "#mtMatte"], ["parent", "#mtParent"], ["keep_suffix", "#mtKeep"], ["cut_suffix", "#mtCut"], ["format", "#mtFormat"], ["effort", "#mtEffort"], ["test", "#mtTest"]])
       if (saved[k] !== undefined && saved[k] !== "") $(id).value = saved[k];
     if (saved.recover !== undefined) $("#mtRecover").checked = !!saved.recover;
+    if (Array.isArray(saved.clean)) { $("#mtLo").value = saved.clean[0]; $("#mtHi").value = saved.clean[1]; }
     $("#mtFormat").onchange();
     if (saved.skip_done !== undefined) $("#mtSkip").checked = !!saved.skip_done;
   }
