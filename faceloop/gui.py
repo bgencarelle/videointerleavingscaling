@@ -963,7 +963,7 @@ class App:
         return matte_plan(body.get("matte", ""), body.get("parent", ""),
                           body.get("keep_suffix") or "float", body.get("cut_suffix") or "face")
 
-    MATTE_KEYS = ("matte", "parent", "keep_suffix", "cut_suffix", "format", "recover", "skip_done", "test")
+    MATTE_KEYS = ("matte", "parent", "keep_suffix", "cut_suffix", "format", "effort", "recover", "skip_done", "test")
 
     def api_matte_check(self, body):
         """What a run would make, and whatever stops it (counts, sizes)."""
@@ -977,7 +977,8 @@ class App:
             if self.matte_job and self.matte_job.state == "running":
                 raise ValueError("a matte run is going already; stop it first")
             p = self._matte_plan(body)
-            self.matte_job = MatteJob(p, fmt=body.get("format", "webp"), recover=bool(body.get("recover")),
+            self.matte_job = MatteJob(p, fmt=body.get("format", "webp95"), recover=bool(body.get("recover")),
+                                      effort=int(body.get("effort", 1)),
                                       skip_done=body.get("skip_done", True), test=int(body.get("test") or 0),
                                       log=lambda m: self.logbook.add(m, "mattes")).start()
             return self.matte_job.status()

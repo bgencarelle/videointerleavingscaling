@@ -31,8 +31,10 @@ from PIL import Image
 
 from .imageio import _natural_key, list_frames
 
-FORMATS = ("webp", "webp95", "png")    # lossless WebP, WebP at quality 95, PNG
+FORMATS = ("webp95", "webp", "png")    # lossless WebP, WebP at quality 95, PNG
 EXT = {"webp": "webp", "webp95": "webp", "png": "png"}
+EFFORTS = (0, 1, 2, 4)   # libwebp method for WebP 95%; measured at 1080p: 0 fastest (files ~8% bigger), 1 the
+                         # same size as 4 and ~2.7x faster than the old 4, 2 a little smaller and slower
 
 
 # ---------------------------------------------------------------- naming
@@ -157,63 +159,121 @@ def _has_alpha(p: Path) -> bool:
 
 
 def matte_alpha(p: Path) -> np.ndarray:
-    """(H, W) uint8: the matte's alpha if it has one, otherwise its brightness."""
+    """(H, W) uint8, read straight in as one channel: the matte's alpha if it
+    has one, otherwise its brightness."""
     with Image.open(p) as im:
         if im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info):
-            return np.asarray(im.convert("RGBA"), dtype=np.uint8)[..., 3].copy()
+            return np.asarray(im.getchannel("A") if im.mode in ("RGBA", "LA") else im.convert("RGBA").getchannel("A"))
         if im.mode in ("I;16", "I;16B", "I;16L", "I"):   # 16-bit greyscale PNG
             a = np.asarray(im, dtype=np.float64)
             return np.clip(np.round(a / 257.0), 0, 255).astype(np.uint8)
-        return np.asarray(im.convert("L"), dtype=np.uint8).copy()
+        return np.asarray(im if im.mode == "L" else im.convert("L"))
+
+
+def _load_target(target: Path, recover: bool) -> np.ndarray:
+    """(H, W, 3) RGB, or (H, W, 4) RGBA when recovering a frame with alpha."""
+    with Image.open(target) as im:
+        has_alpha = im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info)
+        want = "RGBA" if recover and has_alpha else "RGB"
+        return np.asarray(im if im.mode == want else im.convert(want))
+
+
+def _cut_numpy(src, alpha, out_k, out_c, recover):
+    rgb = src[..., :3]
+    if recover and src.shape[2] == 4:
+        rgb = ((rgb.astype(np.uint16) * src[..., 3:4] + 127) // 255).astype(np.uint8)
+    for out, al in ((out_k, alpha), (out_c, 255 - alpha)):
+        np.multiply(rgb, (al != 0)[..., None], out=out[..., :3], casting="unsafe")
+        out[..., 3] = al
+
+
+try:   # compiled: both outputs in one pass over the pixels, without the GIL (threads run it side by side)
+    from numba import njit
+
+    @njit(nogil=True, cache=True)
+    def _cut_kernel(src, alpha, out_k, out_c, recover):
+        h, w = alpha.shape
+        rec = recover and src.shape[2] == 4
+        for y in range(h):
+            for x in range(w):
+                r, g, b = src[y, x, 0], src[y, x, 1], src[y, x, 2]
+                if rec:
+                    a = np.uint32(src[y, x, 3])
+                    r = np.uint8((np.uint32(r) * a + 127) // 255)
+                    g = np.uint8((np.uint32(g) * a + 127) // 255)
+                    b = np.uint8((np.uint32(b) * a + 127) // 255)
+                m = alpha[y, x]
+                inv = np.uint8(255 - m)
+                if m:
+                    out_k[y, x, 0], out_k[y, x, 1], out_k[y, x, 2] = r, g, b
+                else:
+                    out_k[y, x, 0] = out_k[y, x, 1] = out_k[y, x, 2] = 0
+                out_k[y, x, 3] = m
+                if inv:
+                    out_c[y, x, 0], out_c[y, x, 1], out_c[y, x, 2] = r, g, b
+                else:
+                    out_c[y, x, 0] = out_c[y, x, 1] = out_c[y, x, 2] = 0
+                out_c[y, x, 3] = inv
+    COMPILED = True
+except ImportError:   # same result, slower
+    _cut_kernel = _cut_numpy
+    COMPILED = False
 
 
 def cut(target: Path, alpha: np.ndarray, recover: bool = False) -> tuple[np.ndarray, np.ndarray]:
-    """(kept, inverted) RGBA uint8 arrays. recover: composite the target over
-    black first (for frames whose own alpha hid dark colour)."""
-    with Image.open(target) as im:
-        rgba = np.asarray(im.convert("RGBA"), dtype=np.uint8)
-    if rgba.shape[:2] != alpha.shape:
-        raise ValueError(f"{target.name} is {rgba.shape[1]}×{rgba.shape[0]}, "
+    """(kept, inverted) RGBA uint8 arrays: alpha = the matte, and the matte
+    inverted; colour under full transparency is black. recover: composite the
+    target over black first (for frames whose own alpha hid dark colour)."""
+    src = _load_target(target, recover)
+    if src.shape[:2] != alpha.shape:
+        raise ValueError(f"{target.name} is {src.shape[1]}×{src.shape[0]}, "
                          f"the matte is {alpha.shape[1]}×{alpha.shape[0]}")
-    rgb = rgba[..., :3]
-    if recover:
-        a = rgba[..., 3:4].astype(np.uint16)
-        rgb = ((rgb.astype(np.uint16) * a + 127) // 255).astype(np.uint8)
-    outs = []
-    for al in (alpha, 255 - alpha):
-        o = np.empty(rgba.shape, np.uint8)
-        o[..., :3] = rgb
-        o[..., 3] = al
-        o[al == 0, :3] = 0          # nothing hidden under full transparency
-        outs.append(o)
-    return outs[0], outs[1]
+    out_k = np.empty(alpha.shape + (4,), np.uint8)
+    out_c = np.empty_like(out_k)
+    _cut_kernel(np.ascontiguousarray(src), np.ascontiguousarray(alpha), out_k, out_c, recover)
+    return out_k, out_c
 
 
-def _save(arr: np.ndarray, path: Path, fmt: str) -> None:
+def _save(arr: np.ndarray, path: Path, fmt: str, effort: int = 1) -> None:
     tmp = path.with_name("." + path.name + ".part")
-    im = Image.fromarray(arr, "RGBA")
-    if fmt == "webp":
-        im.save(tmp, "WEBP", lossless=True, exact=True, method=4)
+    im = Image.frombuffer("RGBA", (arr.shape[1], arr.shape[0]), arr, "raw", "RGBA", 0, 1)
+    if fmt == "webp":       # method 1: measured as small as 4, about 7x faster
+        im.save(tmp, "WEBP", lossless=True, exact=True, method=1, quality=0)
     elif fmt == "webp95":   # colour lossy at 95; the matte (alpha) kept exact so edges don't shift
-        im.save(tmp, "WEBP", quality=95, alpha_quality=100, exact=True, method=4)
+        im.save(tmp, "WEBP", quality=95, alpha_quality=100, exact=True, method=effort)
     else:
-        im.save(tmp, "PNG", compress_level=6)
+        im.save(tmp, "PNG", compress_level=1)
     os.replace(tmp, path)            # a stopped run never leaves half a file under the real name
+
+
+def default_workers() -> int:
+    """Every core, or fewer when Queue's "Spare for other apps" is set (the
+    same count a pass leaves itself)."""
+    from .throttle import THROTTLE
+    cores = os.cpu_count() or 4
+    if THROTTLE.level == "off":
+        return cores
+    return max(1, cores - (2 if THROTTLE.level == "10" else max(2, cores // 3)))
 
 
 # ---------------------------------------------------------------- a run
 class MatteJob:
-    """One run in the background; the GUI polls status() and may cancel()."""
+    """One run in the background; the GUI polls status() and may cancel().
+    Work goes matte by matte: each matte frame is read once and cuts that
+    frame of every folder."""
 
-    def __init__(self, p: dict, fmt: str = "webp", recover: bool = False, skip_done: bool = True,
-                 test: int = 0, workers: int | None = None, log=None):
+    def __init__(self, p: dict, fmt: str = "webp95", recover: bool = False, skip_done: bool = True,
+                 test: int = 0, workers: int | None = None, log=None, effort: int = 1):
         if not p.get("ok"):
             raise ValueError(p.get("problem") or "the folders don't match the matte")
         if fmt not in FORMATS:
             raise ValueError(f"format must be one of {', '.join(FORMATS)}")
+        if int(effort) not in EFFORTS:
+            raise ValueError(f"effort must be one of {', '.join(map(str, EFFORTS))}")
         self.plan, self.fmt, self.recover, self.skip_done = p, fmt, recover, skip_done
+        self.effort = int(effort)
         self.test = max(0, int(test or 0))
-        self.workers = workers or max(1, min(8, (os.cpu_count() or 4) - 1))
+        self.workers = workers or default_workers()
         self.log = log or (lambda msg: None)
         self.cancel_ev = threading.Event()
         self.state, self.message, self.errors = "running", "", []
@@ -221,31 +281,34 @@ class MatteJob:
         self._lock = threading.Lock()
         self.started, self.finished = time.time(), None
         self.tasks = self._tasks()
-        self.total = len(self.tasks)
+        self.total = sum(len(t[2]) for t in self.tasks)
         self.thread = threading.Thread(target=self._run, daemon=True, name="matte")
 
     def _tasks(self) -> list[tuple]:
+        """[(i, matte path, [(target, kept path, inverted path) for each folder])]."""
         mattes = list_frames(Path(self.plan["matte"]["path"]))
         pdir = Path(self.plan["parent"])
-        tasks = []
+        idx = range(len(mattes))
+        if self.test:       # a few frames spread over the sequence
+            n = min(self.test, len(mattes))
+            idx = sorted({round(k * (len(mattes) - 1) / max(1, n - 1)) for k in range(n)})
+        per = {i: [] for i in idx}
         for f in self.plan["folders"]:
             frames = list_frames(Path(f["path"]))
-            idx = range(len(frames))
-            if self.test:       # a few frames spread over the folder
-                n = min(self.test, len(frames))
-                idx = sorted({round(k * (len(frames) - 1) / max(1, n - 1)) for k in range(n)})
             rel = Path(f["rel"])
             dk = out_dir(pdir, rel, self.plan["keep_suffix"])
             dc = out_dir(pdir, rel, self.plan["cut_suffix"])
             for i in idx:
                 name = frames[i].stem + "." + EXT[self.fmt]
-                tasks.append((frames[i], mattes[i], dk / name, dc / name))
-        return tasks
+                per[i].append((frames[i], dk / name, dc / name))
+        return [(i, mattes[i], per[i]) for i in idx]
 
     def start(self) -> "MatteJob":
         self.log(f"mattes started: {self.plan['matte']['path']} on {len(self.plan['folders'])} folder(s) "
                  f"under {self.plan['parent']}, {self.total} frames → {', '.join(self.plan['outs'])}"
-                 f" ({self.fmt}{', recover over black' if self.recover else ''}"
+                 f" ({self.fmt}{f' effort {self.effort}' if self.fmt == 'webp95' else ''}"
+                 f"{', recover over black' if self.recover else ''}, {self.workers} threads"
+                 f"{'' if COMPILED else ', numba missing: slower'}"
                  f"{f', test {self.test} per folder' if self.test else ''})")
         self.thread.start()
         return self
@@ -254,27 +317,41 @@ class MatteJob:
         self.cancel_ev.set()
 
     def _one(self, task) -> None:
-        src, mpath, ok_path, cut_path = task
-        if self.cancel_ev.is_set():
-            return
-        if self.skip_done and ok_path.exists() and cut_path.exists():
-            with self._lock:
-                self.skipped += 1
-                self.done += 1
+        _i, mpath, targets = task
+        todo = []
+        for t in targets:
+            if self.skip_done and t[1].exists() and t[2].exists():
+                with self._lock:
+                    self.skipped += 1
+                    self.done += 1
+            else:
+                todo.append(t)
+        if not todo:
             return
         try:
-            kept, inv = cut(src, matte_alpha(mpath), self.recover)
-            ok_path.parent.mkdir(parents=True, exist_ok=True)
-            cut_path.parent.mkdir(parents=True, exist_ok=True)
-            _save(kept, ok_path, self.fmt)
-            _save(inv, cut_path, self.fmt)
+            alpha = matte_alpha(mpath)
         except Exception as e:  # noqa: BLE001
             with self._lock:
-                self.errors.append(f"{src}: {type(e).__name__}: {e}")
-            self.log(f"mattes: FAILED on {src} with {mpath.name}:\n{traceback.format_exc()}")
-        finally:
-            with self._lock:
-                self.done += 1
+                self.errors.append(f"{mpath}: {type(e).__name__}: {e}")
+                self.done += len(todo)
+            self.log(f"mattes: FAILED reading {mpath}:\n{traceback.format_exc()}")
+            return
+        for src, ok_path, cut_path in todo:
+            if self.cancel_ev.is_set():
+                return
+            try:
+                kept, inv = cut(src, alpha, self.recover)
+                ok_path.parent.mkdir(parents=True, exist_ok=True)
+                cut_path.parent.mkdir(parents=True, exist_ok=True)
+                _save(kept, ok_path, self.fmt, self.effort)
+                _save(inv, cut_path, self.fmt, self.effort)
+            except Exception as e:  # noqa: BLE001
+                with self._lock:
+                    self.errors.append(f"{src}: {type(e).__name__}: {e}")
+                self.log(f"mattes: FAILED on {src} with {mpath.name}:\n{traceback.format_exc()}")
+            finally:
+                with self._lock:
+                    self.done += 1
 
     def _run(self) -> None:
         try:

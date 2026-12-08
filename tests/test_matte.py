@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from faceloop import matte as matte_mod
 from faceloop.matte import MatteJob, cut, matte_alpha, out_dir, plan
 
 W, H, N = 12, 8, 11   # 11 frames: natural order differs from text order (10 < 2)
@@ -83,6 +84,31 @@ def test_matte_beside_the_targets(tree, tmp_path):
     assert job.state == "done" and not out_dir(parent, Path("matte"), "float").exists()
     with pytest.raises(ValueError):
         plan(str(m), str(m))
+
+
+def test_compiled_matches_numpy():
+    rng = np.random.default_rng(3)
+    for ch in (3, 4):
+        src = rng.integers(0, 256, (37, 53, ch), dtype=np.uint8)
+        a = rng.integers(0, 256, (37, 53), dtype=np.uint8)
+        a[::3] = 0
+        a[1::5] = 255
+        for rec in (False, True):
+            got = [np.empty((37, 53, 4), np.uint8) for _ in range(4)]
+            matte_mod._cut_kernel(src, a, got[0], got[1], rec)
+            matte_mod._cut_numpy(src, a, got[2], got[3], rec)
+            assert (got[0] == got[2]).all() and (got[1] == got[3]).all()
+
+
+def test_effort_and_default_format(tree):
+    m, parent = tree
+    p = plan(str(m), str(parent))
+    with pytest.raises(ValueError):
+        MatteJob(p, effort=3)
+    job = MatteJob(p, test=2, effort=0).start()
+    job.thread.join(30)
+    assert job.fmt == "webp95" and job.state == "done"
+    assert (out_dir(parent, Path("b"), "face") / "f10.webp").exists()
 
 
 def test_cut_values(tmp_path):

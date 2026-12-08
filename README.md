@@ -56,7 +56,9 @@ faceloop is running already, that just opens the tab. Pick a matte folder (e.g. 
 target parent (`a/`, `b/`, `c/` …). **Check** confirms every folder has as
 many frames as the matte at the matte's size; **Cut** writes
 `<parent>float/afloat …` (alpha = matte) and `<parent>face/aface …` (alpha =
-matte inverted) next to the parent, as lossless WebP, WebP at 95% or PNG.
+matte inverted) next to the parent, as WebP at 95% (the default; **effort** 0 is fastest,
+1 the default), lossless WebP or PNG. It uses every core unless Queue's
+"Spare for other apps" is set.
 
 **Over ssh:** `faceloop.sh` in the faceloop folder runs it as a background
 service that keeps running after you log out:

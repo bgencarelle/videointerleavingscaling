@@ -390,11 +390,21 @@ release or a fixed commit) and SHA-256 (`faceloop/models/catalog.json`).
    `parent/a` → `parentfloat/afloat` (alpha = matte) and `parentface/aface`
    (alpha = 255 − matte); suffixes editable. Fully transparent pixels are
    written black. Optional "recover over black" composites the target over
-   black first. Lossless WebP, WebP at quality 95 (colour lossy, alpha kept
-   lossless so the matte edge is exact; Pillow, so no sharp_yuv) or PNG,
-   written to a temp name then renamed,
-   so "skip frames already done" resumes safely. CPU only (numpy + Pillow,
-   a thread pool), so it can run beside a pass; it is not in the queue and
+   black first. WebP at quality 95 (the default: colour lossy, alpha kept
+   lossless so the matte edge is exact; Pillow, so no sharp_yuv), lossless
+   WebP (method 1: as small as method 4, about 7x faster) or PNG
+   (compression level 1), written to a temp name then renamed,
+   so "skip frames already done" resumes safely. CPU only (numba, numpy, Pillow;
+   a thread pool on every core, fewer with "Spare for other apps"), so it
+   can run beside a pass. Speed: each matte frame is read once, straight in
+   as one 8-bit channel, and cuts that frame of every folder; both outputs
+   come from one compiled pass over the pixels (numba, without the GIL;
+   numpy if numba is missing, same result) - 4 ms at 1080p against 120 ms
+   before. Decoding and encoding are libpng/libjpeg/libwebp. WebP 95% has
+   an effort setting (libwebp method 0/1/2/4, default 1). Measured, 3
+   folders x 40 frames at 1080p on 4 cores: 237 ms a frame before; 76 / 88
+   / 99 ms at effort 0 / 1 / 2, files 8% bigger / the same / 4% smaller,
+   the same quality; it is not in the queue and
    a restart stops it (Cut again continues). `faceloop/matte.py`.
 
 ## Chaining passes
