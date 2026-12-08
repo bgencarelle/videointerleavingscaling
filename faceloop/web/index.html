@@ -344,7 +344,9 @@
      <input id="mtCut" value="face" style="width:110px;margin-left:14px" title="alpha = the matte inverted">
      <span class="muted">alpha = the matte inverted</span></div>
    <div class="row"><label class="f">Save as</label>
-     <select id="mtFormat"><option value="webp">WebP, lossless</option><option value="webp95">WebP, 95%</option><option value="png">PNG</option></select>
+     <select id="mtFormat"><option value="webp95" selected>WebP, 95%</option><option value="webp">WebP, lossless</option><option value="png">PNG</option></select>
+     <label class="muted" id="mtEffortL" title="WebP 95% only: how hard the encoder works. 0 is fastest (files about 8% bigger); 1 is about as small as 4 and much faster">effort
+       <select id="mtEffort"><option value="0">0 fastest</option><option value="1" selected>1</option><option value="2">2</option><option value="4">4 smallest</option></select></label>
      <label class="muted"><input type="checkbox" id="mtSkip" checked> skip frames already done</label>
      <label class="muted"><input type="checkbox" id="mtRecover"> recover over black first</label>
      <label class="muted">test: <input id="mtTest" class="num" type="number" min="0" value="0" style="width:60px"> frames per folder (0 = all)</label></div>
@@ -2536,7 +2538,7 @@ let mtTimer = null, MT_OK = false, MT_SAVED = null;
 function mtBody() {
   return {matte: $("#mtMatte").value.trim(), parent: $("#mtParent").value.trim(),
           keep_suffix: $("#mtKeep").value.trim() || "float", cut_suffix: $("#mtCut").value.trim() || "face",
-          format: $("#mtFormat").value, recover: $("#mtRecover").checked, skip_done: $("#mtSkip").checked,
+          format: $("#mtFormat").value, effort: +$("#mtEffort").value, recover: $("#mtRecover").checked, skip_done: $("#mtSkip").checked,
           test: Math.max(0, +$("#mtTest").value || 0)};
 }
 function mtStale() { MT_OK = false; $("#mtStart").disabled = true; }
@@ -2591,6 +2593,7 @@ function bindMattes() {
   $("#mtPickParent").onclick = pick("#mtParent", "Target parent folder");
   ["#mtMatte", "#mtParent", "#mtKeep", "#mtCut"].forEach(id => $(id).oninput = mtStale);
   $("#mtCheck").onclick = mtCheck;
+  $("#mtFormat").onchange = () => $("#mtEffortL").style.display = $("#mtFormat").value === "webp95" ? "" : "none";
   $("#mtStart").onclick = async () => {
     const b = mtBody();
     if (!b.skip_done && !await ask("Frames already cut will be written again. Go on?", "Cut")) return;
@@ -2602,9 +2605,12 @@ function bindMattes() {
 function mtShow() {
   const saved = MT_SAVED; MT_SAVED = null;   // the folders last checked, filled in once
   if (saved) {
-    for (const [k, id] of [["matte", "#mtMatte"], ["parent", "#mtParent"], ["keep_suffix", "#mtKeep"], ["cut_suffix", "#mtCut"], ["format", "#mtFormat"], ["test", "#mtTest"]])
+    // a format saved before there was an effort setting is only the old default (lossless): WebP 95% instead
+    if (saved.effort === undefined) delete saved.format;
+    for (const [k, id] of [["matte", "#mtMatte"], ["parent", "#mtParent"], ["keep_suffix", "#mtKeep"], ["cut_suffix", "#mtCut"], ["format", "#mtFormat"], ["effort", "#mtEffort"], ["test", "#mtTest"]])
       if (saved[k] !== undefined && saved[k] !== "") $(id).value = saved[k];
     if (saved.recover !== undefined) $("#mtRecover").checked = !!saved.recover;
+    $("#mtFormat").onchange();
     if (saved.skip_done !== undefined) $("#mtSkip").checked = !!saved.skip_done;
   }
   clearInterval(mtTimer); mtTimer = setInterval(mtPoll, 700); mtPoll();
