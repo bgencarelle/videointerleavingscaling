@@ -31,6 +31,7 @@ from PIL import Image
 
 from .imageio import _natural_key, list_frames
 
+CLEAN = (8, 247)   # default: matte values <= 8 become 0, >= 247 become 255, the rest stretched between
 FORMATS = ("webp95", "webp", "png")    # lossless WebP, WebP at quality 95, PNG
 EXT = {"webp": "webp", "webp95": "webp", "png": "png"}
 EFFORTS = (0, 1, 2, 4)   # libwebp method for WebP 95%; measured at 1080p: 0 fastest (files ~8% bigger), 1 the
@@ -73,9 +74,7 @@ def _size(p: Path) -> tuple[int, int]:
 
 
 # ---------------------------------------------------------------- the check
-def plan(matte: str, parent: str, keep_suffix: str = "float", cut_suffix: str = "face") -> dict:
-    """Everything a run would do, and whatever stops it: the matte, every
-    target folder (frames, size, the first problem), the output folders."""
+def _setup(matte: str, parent: str, keep_suffix: str, cut_suffix: str, clean=CLEAN):
     keep_suffix, cut_suffix = _check_suffix(keep_suffix), _check_suffix(cut_suffix)
     if keep_suffix == cut_suffix:
         raise ValueError("the two suffixes must differ")
@@ -87,15 +86,78 @@ def plan(matte: str, parent: str, keep_suffix: str = "float", cut_suffix: str = 
         raise ValueError("the target parent isn't a folder")
     if pdir == pdir.parent:
         raise ValueError("pick a folder, not the whole disk")
+    if _ident(pdir) == _ident(mdir):
+        raise ValueError("the matte folder is the target parent; put the targets in folders under it")
     mattes = list_frames(mdir)
     if not mattes:
         raise ValueError("no PNG, JPEG or WebP frames in the matte folder")
     msizes = [_size(p) for p in mattes]
-    roots = [out_root(pdir, keep_suffix), out_root(pdir, cut_suffix)]
+    info = {"path": str(mdir), "frames": len(mattes), "first": mattes[0].name, "last": mattes[-1].name,
+            "size": "{}×{}".format(*msizes[0]) if len(set(msizes)) == 1 else "sizes vary",
+            "alpha": _has_alpha(mattes[0])}
+    lo, hi = _check_clean(clean)
+    info["junk"] = junk(mattes, 8 if lo == 0 else lo, 247 if hi == 255 else hi)
+    info["clean"] = [lo, hi]
+    return mdir, pdir, mattes, msizes, keep_suffix, cut_suffix, info
 
+
+def _check_folder(cur: Path, pdir: Path, mattes: list[Path], msizes: list, keep_suffix: str,
+                  cut_suffix: str) -> dict:
+    """One target folder against the matte: its frames, size and first problem."""
+    rel = cur.relative_to(pdir)
+    f = {"rel": "." if rel == Path(".") else rel.as_posix(), "path": str(cur), "frames": 0,
+         "first": "", "last": "", "size": "", "problem": "",
+         "outs": [str(out_dir(pdir, rel, keep_suffix)), str(out_dir(pdir, rel, cut_suffix))]}
+    if not cur.is_dir():
+        f["problem"] = "the folder isn't there any more"
+        return f
+    frames = list_frames(cur)
+    if not frames:
+        f["problem"] = "no frames in it any more"
+        return f
+    f.update(frames=len(frames), first=frames[0].name, last=frames[-1].name)
+    try:
+        f["size"] = "{}×{}".format(*_size(frames[0]))
+    except OSError:
+        pass
+    stems = {}
+    for p in frames:
+        if p.stem in stems:
+            f["problem"] = f"{stems[p.stem]} and {p.name} would both be saved as {p.stem}"
+        stems[p.stem] = p.name
+    if not f["problem"] and len(frames) != len(mattes):
+        f["problem"] = f"{len(frames)} frames, the matte has {len(mattes)}"
+    if not f["problem"]:
+        for i, p in enumerate(frames):
+            try:
+                s = _size(p)
+            except OSError as e:
+                f["problem"] = f"{p.name}: can't be read ({e})"
+                break
+            if s != msizes[i]:
+                f["problem"] = (f"{p.name} is {s[0]}×{s[1]}, its matte {mattes[i].name} "
+                                f"is {msizes[i][0]}×{msizes[i][1]}")
+                break
+    return f
+
+
+def _summary(out: dict) -> dict:
+    folders = out["folders"]
+    if not folders:
+        out["problem"] = "no folders with frames under the target parent"
+    elif any(f["problem"] for f in folders):
+        out["problem"] = f"{sum(bool(f['problem']) for f in folders)} folder(s) don't match the matte"
+    else:
+        out["problem"] = ""
+    out["ok"] = not out["problem"]
+    return out
+
+
+def plan(matte: str, parent: str, keep_suffix: str = "float", cut_suffix: str = "face", clean=CLEAN) -> dict:
+    """Everything a run would do, and whatever stops it: the matte, every
+    target folder (frames, size, the first problem), the output folders."""
+    mdir, pdir, mattes, msizes, keep_suffix, cut_suffix, info = _setup(matte, parent, keep_suffix, cut_suffix, clean)
     mid = _ident(mdir)
-    if _ident(pdir) == mid:
-        raise ValueError("the matte folder is the target parent; put the targets in folders under it")
     folders, matte_rel = [], None
     for cur, dirs, _files in os.walk(pdir):
         cur = Path(cur)
@@ -108,48 +170,26 @@ def plan(matte: str, parent: str, keep_suffix: str = "float", cut_suffix: str = 
                 continue
             keep.append(d)
         dirs[:] = sorted(keep, key=lambda d: _natural_key(Path(d)))
-        frames = list_frames(cur)
-        if not frames:
-            continue
-        rel = cur.relative_to(pdir)
-        f = {"rel": "." if rel == Path(".") else rel.as_posix(), "path": str(cur), "frames": len(frames),
-             "first": frames[0].name, "last": frames[-1].name, "problem": "",
-             "outs": [str(out_dir(pdir, rel, keep_suffix)), str(out_dir(pdir, rel, cut_suffix))]}
-        stems = {}
-        for p in frames:
-            if p.stem in stems:
-                f["problem"] = f"{stems[p.stem]} and {p.name} would both be saved as {p.stem}"
-            stems[p.stem] = p.name
-        if not f["problem"] and len(frames) != len(mattes):
-            f["problem"] = f"{len(frames)} frames, the matte has {len(mattes)}"
-        if not f["problem"]:
-            for i, p in enumerate(frames):
-                try:
-                    s = _size(p)
-                except OSError as e:
-                    f["problem"] = f"{p.name}: can't be read ({e})"
-                    break
-                if s != msizes[i]:
-                    f["problem"] = (f"{p.name} is {s[0]}×{s[1]}, its matte {mattes[i].name} "
-                                    f"is {msizes[i][0]}×{msizes[i][1]}")
-                    break
-        f["size"] = "{}×{}".format(*_size(frames[0])) if not f["problem"].endswith("can't be read") else ""
-        folders.append(f)
+        if list_frames(cur):
+            folders.append(_check_folder(cur, pdir, mattes, msizes, keep_suffix, cut_suffix))
+    roots = [out_root(pdir, keep_suffix), out_root(pdir, cut_suffix)]
+    return _summary({"matte": info, "parent": str(pdir), "matte_rel": matte_rel, "folders": folders,
+                     "outs": [str(r) for r in roots], "keep_suffix": keep_suffix, "cut_suffix": cut_suffix})
 
-    one_size = len(set(msizes)) == 1
-    out = {"matte": {"path": str(mdir), "frames": len(mattes), "first": mattes[0].name, "last": mattes[-1].name,
-                     "size": "{}×{}".format(*msizes[0]) if one_size else "sizes vary",
-                     "alpha": _has_alpha(mattes[0])},
-           "parent": str(pdir), "matte_rel": matte_rel, "folders": folders, "outs": [str(r) for r in roots],
-           "keep_suffix": keep_suffix, "cut_suffix": cut_suffix}
-    if not folders:
-        out["problem"] = "no folders with frames under the target parent"
-    elif any(f["problem"] for f in folders):
-        out["problem"] = f"{sum(bool(f['problem']) for f in folders)} folder(s) don't match the matte"
-    else:
-        out["problem"] = ""
-    out["ok"] = not out["problem"]
-    return out
+
+def recheck(matte: str, parent: str, rels: list[str], keep_suffix: str = "float", cut_suffix: str = "face",
+            clean=CLEAN) -> dict:
+    """Only these folders again (the ones that didn't match, after adding or
+    fixing frames), with the matte as it is now so the page can tell if it
+    changed since the full check."""
+    _mdir, pdir, mattes, msizes, keep_suffix, cut_suffix, info = _setup(matte, parent, keep_suffix, cut_suffix, clean)
+    folders = []
+    for rel in rels:
+        cur = (pdir / rel).resolve()
+        if cur != pdir and pdir not in cur.parents:
+            raise ValueError(f"{rel} isn't under the target parent")
+        folders.append(_check_folder(cur, pdir, mattes, msizes, keep_suffix, cut_suffix))
+    return {"matte": info, "folders": folders}
 
 
 # ---------------------------------------------------------------- the maths
@@ -158,16 +198,50 @@ def _has_alpha(p: Path) -> bool:
         return im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info)
 
 
-def matte_alpha(p: Path) -> np.ndarray:
+def _check_clean(clean) -> tuple[int, int]:
+    lo, hi = (int(clean[0]), int(clean[1])) if clean is not None else (0, 255)
+    if not (0 <= lo < hi <= 255) or hi - lo < 16:
+        raise ValueError("matte cleaning: need 0 <= black < white <= 255, at least 16 apart")
+    return lo, hi
+
+
+def clean_lut(lo: int, hi: int) -> np.ndarray | None:
+    """Levels for the matte: <= lo → 0, >= hi → 255, linear between (soft
+    edges stay smooth). None when it changes nothing (0, 255)."""
+    if (lo, hi) == (0, 255):
+        return None
+    v = np.arange(256, dtype=np.float64)
+    return np.clip(np.round((v - lo) * 255.0 / (hi - lo)), 0, 255).astype(np.uint8)
+
+
+def matte_alpha(p: Path, clean: tuple[int, int] | None = None) -> np.ndarray:
     """(H, W) uint8, read straight in as one channel: the matte's alpha if it
-    has one, otherwise its brightness."""
+    has one, otherwise its brightness; then cleaned (clean_lut) if asked.
+    Mattes from a model are rarely exactly 0 or 255: "nothing" is often 1,
+    which looks transparent but keeps the colour under it in the output."""
     with Image.open(p) as im:
         if im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info):
-            return np.asarray(im.getchannel("A") if im.mode in ("RGBA", "LA") else im.convert("RGBA").getchannel("A"))
-        if im.mode in ("I;16", "I;16B", "I;16L", "I"):   # 16-bit greyscale PNG
-            a = np.asarray(im, dtype=np.float64)
-            return np.clip(np.round(a / 257.0), 0, 255).astype(np.uint8)
-        return np.asarray(im if im.mode == "L" else im.convert("L"))
+            a = np.asarray(im.getchannel("A") if im.mode in ("RGBA", "LA") else im.convert("RGBA").getchannel("A"))
+        elif im.mode in ("I;16", "I;16B", "I;16L", "I"):   # 16-bit greyscale PNG
+            a = np.clip(np.round(np.asarray(im, dtype=np.float64) / 257.0), 0, 255).astype(np.uint8)
+        else:
+            a = np.asarray(im if im.mode == "L" else im.convert("L"))
+    lut = clean_lut(*clean) if clean else None
+    return a if lut is None else lut[a]
+
+
+def junk(mattes: list[Path], lo: int, hi: int) -> dict:
+    """How much of the matte is faint junk, from its first, middle and last
+    frames: % of pixels just above 0 (1..lo) and just under 255 (hi..254)."""
+    pick = sorted({0, len(mattes) // 2, len(mattes) - 1})
+    n = low = high = 0
+    for i in pick:
+        a = matte_alpha(mattes[i])
+        n += a.size
+        low += int(np.count_nonzero((a > 0) & (a <= lo)))
+        high += int(np.count_nonzero((a >= hi) & (a < 255)))
+    return {"low_pct": round(low * 100 / n, 1), "high_pct": round(high * 100 / n, 1), "lo": lo, "hi": hi,
+            "frames_looked_at": len(pick)}
 
 
 def _load_target(target: Path, recover: bool) -> np.ndarray:
@@ -272,16 +346,25 @@ class MatteJob:
             raise ValueError(f"effort must be one of {', '.join(map(str, EFFORTS))}")
         self.plan, self.fmt, self.recover, self.skip_done = p, fmt, recover, skip_done
         self.effort = int(effort)
+        self.clean = tuple(p["matte"].get("clean") or (0, 255))   # as checked
         self.test = max(0, int(test or 0))
         self.workers = workers or default_workers()
         self.log = log or (lambda msg: None)
         self.cancel_ev = threading.Event()
         self.state, self.message, self.errors = "running", "", []
-        self.done = self.skipped = 0
+        self.done = self.skipped = self.cut = self.mattes_done = 0   # cut: frames written in this run
+        self.bytes = 0                                                 # written in this run
+        self._samples: list[tuple[float, int]] = []                    # (time, cut) for the recent speed
+        self._logged = 0                                               # tenths of the way logged
         self._lock = threading.Lock()
         self.started, self.finished = time.time(), None
         self.tasks = self._tasks()
         self.total = sum(len(t[2]) for t in self.tasks)
+        self.folder_done = {f["rel"]: 0 for f in self.plan["folders"]}
+        self.folder_total = {f["rel"]: 0 for f in self.plan["folders"]}
+        for t in self.tasks:
+            for x in t[2]:
+                self.folder_total[x[3]] += 1
         self.thread = threading.Thread(target=self._run, daemon=True, name="matte")
 
     def _tasks(self) -> list[tuple]:
@@ -300,16 +383,22 @@ class MatteJob:
             dc = out_dir(pdir, rel, self.plan["cut_suffix"])
             for i in idx:
                 name = frames[i].stem + "." + EXT[self.fmt]
-                per[i].append((frames[i], dk / name, dc / name))
+                per[i].append((frames[i], dk / name, dc / name, f["rel"]))
         return [(i, mattes[i], per[i]) for i in idx]
 
     def start(self) -> "MatteJob":
+        opts = [self.fmt + (f" effort {self.effort}" if self.fmt == "webp95" else "")]
+        opts.append(f"matte cleaned {self.clean[0]}/{self.clean[1]}" if self.clean != (0, 255) else "matte as it is")
+        if self.recover:
+            opts.append("recover over black")
+        opts.append(f"{self.workers} threads")
+        if not COMPILED:
+            opts.append("numba missing: slower")
+        if self.test:
+            opts.append(f"test {self.test} per folder")
         self.log(f"mattes started: {self.plan['matte']['path']} on {len(self.plan['folders'])} folder(s) "
-                 f"under {self.plan['parent']}, {self.total} frames → {', '.join(self.plan['outs'])}"
-                 f" ({self.fmt}{f' effort {self.effort}' if self.fmt == 'webp95' else ''}"
-                 f"{', recover over black' if self.recover else ''}, {self.workers} threads"
-                 f"{'' if COMPILED else ', numba missing: slower'}"
-                 f"{f', test {self.test} per folder' if self.test else ''})")
+                 f"under {self.plan['parent']}, {self.total} frames → {', '.join(self.plan['outs'])} "
+                 f"({', '.join(opts)})")
         self.thread.start()
         return self
 
@@ -324,19 +413,25 @@ class MatteJob:
                 with self._lock:
                     self.skipped += 1
                     self.done += 1
+                    self.folder_done[t[3]] += 1
             else:
                 todo.append(t)
         if not todo:
+            with self._lock:
+                self.mattes_done += 1
             return
         try:
-            alpha = matte_alpha(mpath)
+            alpha = matte_alpha(mpath, self.clean)
         except Exception as e:  # noqa: BLE001
             with self._lock:
                 self.errors.append(f"{mpath}: {type(e).__name__}: {e}")
                 self.done += len(todo)
+                self.mattes_done += 1
+                for t in todo:
+                    self.folder_done[t[3]] += 1
             self.log(f"mattes: FAILED reading {mpath}:\n{traceback.format_exc()}")
             return
-        for src, ok_path, cut_path in todo:
+        for src, ok_path, cut_path, rel in todo:
             if self.cancel_ev.is_set():
                 return
             try:
@@ -345,6 +440,10 @@ class MatteJob:
                 cut_path.parent.mkdir(parents=True, exist_ok=True)
                 _save(kept, ok_path, self.fmt, self.effort)
                 _save(inv, cut_path, self.fmt, self.effort)
+                n = ok_path.stat().st_size + cut_path.stat().st_size
+                with self._lock:
+                    self.cut += 1
+                    self.bytes += n
             except Exception as e:  # noqa: BLE001
                 with self._lock:
                     self.errors.append(f"{src}: {type(e).__name__}: {e}")
@@ -352,6 +451,10 @@ class MatteJob:
             finally:
                 with self._lock:
                     self.done += 1
+                    self.folder_done[rel] += 1
+                self._log_progress()
+        with self._lock:
+            self.mattes_done += 1
 
     def _run(self) -> None:
         try:
@@ -368,10 +471,56 @@ class MatteJob:
             self.state, self.message = "failed", f"{type(e).__name__}: {e}"
             self.log("mattes: FAILED\n" + traceback.format_exc())
         self.finished = time.time()
-        self.log(f"mattes {self.state}: {self.message} in {self.finished - self.started:.0f} s")
+        el = self.finished - self.started
+        self.log(f"mattes {self.state}: {self.message} in {_fmt_secs(el)}"
+                 + (f", {self.cut / el:.1f} frames/s on {self.workers} threads, {self.bytes / 1e6:.0f} MB written"
+                    if self.cut and el > 0 else ""))
+
+    def _speed(self) -> float:
+        """Frames cut a second: over the last ~15 s when there's enough of it,
+        otherwise since the start."""
+        now = time.time()
+        with self._lock:
+            cut = self.cut
+            self._samples.append((now, cut))
+            self._samples = [x for x in self._samples if now - x[0] <= 15]
+        t0, c0 = self._samples[0]
+        if now - t0 >= 3 and cut > c0:
+            return (cut - c0) / (now - t0)
+        el = now - self.started
+        return cut / el if el > 0 and cut else 0.0
+
+    def _log_progress(self) -> None:
+        tenth = self.done * 10 // max(1, self.total)
+        with self._lock:
+            if tenth <= self._logged or tenth >= 10:
+                return
+            self._logged = tenth
+        st = self.status()
+        self.log(f"mattes {tenth * 10}%: {st['done']} / {st['total']} frames, matte frame {st['mattes_done']} "
+                 f"of {st['mattes_total']}, {st['speed']:.1f} frames/s"
+                 + (f", about {_fmt_secs(st['eta'])} left" if st["eta"] is not None else ""))
 
     def status(self) -> dict:
         end = self.finished or time.time()
+        speed = self._speed() if self.state == "running" else (
+            self.cut / (end - self.started) if self.cut and end > self.started else 0.0)
+        left = self.total - self.done
+        eta = round(left / speed) if self.state == "running" and speed > 0 and left else None
         return {"state": self.state, "message": self.message, "done": self.done, "total": self.total,
-                "skipped": self.skipped, "errors": self.errors[:20], "error_count": len(self.errors),
-                "elapsed": round(end - self.started, 1), "outs": self.plan["outs"]}
+                "skipped": self.skipped, "cut": self.cut, "errors": self.errors[:20], "error_count": len(self.errors),
+                "elapsed": round(end - self.started, 1), "outs": self.plan["outs"],
+                "speed": round(speed, 2), "eta": eta, "mb": round(self.bytes / 1e6, 1),
+                "mattes_done": self.mattes_done, "mattes_total": len(self.tasks), "workers": self.workers,
+                "folders": [[r, self.folder_done[r], self.folder_total[r]] for r in self.folder_total]}
+
+
+def _fmt_secs(s: float) -> str:
+    s = int(round(s))
+    if s < 90:
+        return f"{s} s"
+    m, s = divmod(s, 60)
+    if m < 90:
+        return f"{m} min {s:02d} s"
+    h, m = divmod(m, 60)
+    return f"{h} h {m:02d} min"

@@ -111,6 +111,71 @@ def test_effort_and_default_format(tree):
     assert (out_dir(parent, Path("b"), "face") / "f10.webp").exists()
 
 
+def test_recheck_only_named_folders(tree):
+    from faceloop.matte import recheck
+    m, parent = tree
+    short = _targets(parent / "short", n=N - 2)
+    p = plan(str(m), str(parent))
+    assert [f["rel"] for f in p["folders"] if f["problem"]] == ["short"]
+    r = recheck(str(m), str(parent), ["short"])
+    assert r["folders"][0]["problem"] == "9 frames, the matte has 11" and r["matte"] == p["matte"]
+    for i in (N - 2, N - 1):     # add the missing frames
+        Image.fromarray(np.full((H, W, 3), 50, np.uint8)).save(short / f"f{i}.jpg")
+    r = recheck(str(m), str(parent), ["short"])
+    assert [f["rel"] for f in r["folders"]] == ["short"] and r["folders"][0]["problem"] == ""
+    import shutil
+    shutil.rmtree(short)
+    assert recheck(str(m), str(parent), ["short"])["folders"][0]["problem"] == "the folder isn't there any more"
+    with pytest.raises(ValueError):
+        recheck(str(m), str(parent), ["../matte"])
+
+
+def test_unreadable_first_frame_is_a_problem_not_a_crash(tree):
+    m, parent = tree
+    (parent / "a" / "f0.jpg").write_bytes(b"not an image")
+    p = plan(str(m), str(parent))
+    bad = next(f for f in p["folders"] if f["rel"] == "a")
+    assert "can't be read" in bad["problem"] and not p["ok"]
+
+
+def test_clean_snaps_faint_matte_values(tmp_path):
+    from faceloop.matte import clean_lut, junk
+    lut = clean_lut(8, 247)
+    assert lut[0] == lut[1] == lut[8] == 0 and lut[247] == lut[254] == lut[255] == 255
+    assert (np.diff(lut.astype(int)) >= 0).all() and 120 <= lut[128] <= 135     # smooth, monotonic
+    assert clean_lut(0, 255) is None
+    d = tmp_path / "m"
+    d.mkdir()
+    a = np.full((H, W), 1, np.uint8)          # "nothing" stored as 1, as a model often does
+    a[:, W // 2:] = 254
+    a[0, 0] = 128
+    Image.fromarray(np.dstack([np.zeros((H, W, 3), np.uint8), a]), "RGBA").save(d / "m0.png")
+    assert junk([d / "m0.png"], 8, 247)["low_pct"] > 40
+    raw, cleaned = matte_alpha(d / "m0.png"), matte_alpha(d / "m0.png", (8, 247))
+    assert raw[1, 0] == 1 and cleaned[1, 0] == 0 and cleaned[1, -1] == 255 and 0 < cleaned[0, 0] < 255
+    t = _targets(tmp_path / "t", ".png")
+    k, c = cut(t / "f3.png", cleaned)
+    assert (k[1:, : W // 2, :3] == 0).all() and (k[1:, : W // 2, 3] == 0).all()   # nothing left behind
+    with pytest.raises(ValueError):
+        plan(str(d), str(tmp_path), clean=(200, 100))
+
+
+def test_job_uses_the_checked_cleaning(tmp_path):
+    m = tmp_path / "matte"
+    m.mkdir()
+    for i in range(3):
+        a = np.full((H, W), 2, np.uint8)
+        a[:, :4] = 253
+        Image.fromarray(a, "L").save(m / f"m{i}.png")
+    parent = tmp_path / "tp"
+    _targets(parent / "a", ".png", n=3)
+    for clean, inside, outside in (((8, 247), 255, 0), ((0, 255), 253, 2)):
+        job = MatteJob(plan(str(m), str(parent), clean=clean), skip_done=False, fmt="png").start()
+        job.thread.join(30)
+        k = np.asarray(Image.open(out_dir(parent, Path("a"), "float") / "f1.png"))
+        assert k[0, 0, 3] == inside and k[0, -1, 3] == outside
+
+
 def test_cut_values(tmp_path):
     m = _mattes(tmp_path / "m", alpha=False)
     t = _targets(tmp_path / "t", ".png")
@@ -139,9 +204,13 @@ def test_job_pairs_naturally_and_resumes(tree):
             c = np.asarray(Image.open(out_dir(parent, Path(rel), "face") / f"f{i}.webp"))
             assert (k[..., 3] > 0).sum(axis=1)[0] == i + 1       # f{i} got matt{i}
             assert (k[..., 3].astype(int) + c[..., 3] == 255).all()
+    st = job.status()
+    assert st["cut"] == st["done"] == 3 * N and st["mattes_done"] == st["mattes_total"] == N and st["eta"] is None
+    assert st["folders"] == [["a", N, N], ["b", N, N], ["c/deep", N, N]] and job.bytes > 0 and st["speed"] > 0
     again = MatteJob(plan(str(m), str(parent))).start()
     again.thread.join(30)
     assert again.state == "done" and again.skipped == 3 * N
+    assert again.status()["cut"] == 0 and again.status()["mattes_done"] == N
 
 
 def test_webp95_keeps_the_matte_exact(tree):
@@ -186,7 +255,10 @@ def test_gui_routes(tree, tmp_path):
     try:
         body = {"matte": str(m), "parent": str(parent)}
         assert call("/api/matte/status")["state"] == "idle"
-        assert call("/api/matte/check", body)["ok"]
+        chk = call("/api/matte/check", body)
+        assert chk["ok"] and chk["matte"]["clean"] == [8, 247] and "low_pct" in chk["matte"]["junk"]
+        assert call("/api/matte/check", {**body, "clean": [0, 255]})["matte"]["clean"] == [0, 255]
+        assert call("/api/matte/recheck", {**body, "folders": ["a", "c/deep"]})["folders"][1]["problem"] == ""
         assert call("/api/settings")["matte"]["parent"] == str(parent)
         call("/api/matte/start", body)
         t = time.time()

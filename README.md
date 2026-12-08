@@ -53,8 +53,14 @@ itself, not from other devices.
 **Mattes tab:** double-click `mattes.command` (or run
 `.venv/bin/python -m faceloop mattes`) to open the GUI straight on it; if
 faceloop is running already, that just opens the tab. Pick a matte folder (e.g. `matt0.png` … `matt255.png`) and a
-target parent (`a/`, `b/`, `c/` …). **Check** confirms every folder has as
-many frames as the matte at the matte's size; **Cut** writes
+target parent (`a/`, `b/`, `c/` …). **Clean matte** (on by default: at or
+under 8 → 0, at or over 247 → 255) removes the faint values model mattes
+leave, which otherwise keep the picture hidden in the "transparent" part;
+Check says how much of the matte is like that. **Check** confirms every folder has as
+many frames as the matte at the matte's size (after adding or fixing
+frames, **Check again** looks only at the folders that didn't match);
+**Cut** (with progress: percent, time left, frames a second, the
+matte frame it's on and a bar for each folder) writes
 `<parent>float/afloat …` (alpha = matte) and `<parent>face/aface …` (alpha =
 matte inverted) next to the parent, as WebP at 95% (the default; **effort** 0 is fastest,
 1 the default), lossless WebP or PNG. It uses every core unless Queue's
