@@ -1645,8 +1645,8 @@ function bind() {
   };
   $("#src").onchange = () => loadSource();
   $("#out").onchange = () => changed();
-  $("#pickSrc").onclick = async () => { const r = await api("/api/pick_folder", {prompt: "Source frames"}).catch(e => say(e.message)); if (r && r.path) { $("#src").value = r.path; loadSource(); } };
-  $("#pickOut").onclick = async () => { const r = await api("/api/pick_folder", {prompt: "Output folder"}).catch(e => say(e.message)); if (r && r.path) { $("#out").value = r.path; changed(); } };
+  $("#pickSrc").onclick = async () => { const p = await pickFolder("Source frames", $("#src").value.trim()); if (p) { $("#src").value = p; loadSource(); } };
+  $("#pickOut").onclick = async () => { const p = await pickFolder("Output folder", $("#out").value.trim()); if (p) { $("#out").value = p; changed(); } };
   $("#estimate").onclick = estimateAndQueue;
   $("#presetNew").onclick = async () => {
     const r = await saveNewPreset(recipe(), state.name || (preview && preview.slug ? preview.slug.slice(0, 60) : ""), preview && preview.ident);
@@ -1668,7 +1668,7 @@ function bind() {
   $("#recentList").onfocus = loadRecent;
   document.querySelectorAll("header nav button").forEach(b => b.onclick = () => showTab(b.dataset.tab));
   $("#resLoad").onclick = loadResults;
-  $("#resPick").onclick = async () => { const r = await api("/api/pick_folder", {prompt: "Output folder"}).catch(e => say(e.message)); if (r && r.path) { $("#resOut").value = r.path; loadResults(); } };
+  $("#resPick").onclick = async () => { const p = await pickFolder("Output folder", $("#resOut").value.trim()); if (p) { $("#resOut").value = p; loadResults(); } };
   $("#resFilter").oninput = renderResults;
   $("#resSize").onchange = e => $("#cards").style.setProperty("--cardw", e.target.value);
 }
@@ -1914,6 +1914,54 @@ async function askText(msg, value = "", okText = "Save") {
   const inp = $("#dlgIn"); inp.value = value; inp.focus(); inp.select();
   inp.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); $("#dlgOk").click(); } };
   return (await go) ? inp.value : null;
+}
+
+// a folder of the Mac running faceloop: browsed in the page, so it works from a phone or
+// another computer too; the path can be typed or pasted. Finder only when the page is on the Mac.
+async function pickFolder(prompt, start = "") {
+  let cur = null;
+  const finderHere = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+  const go = dialog(prompt, `<div style="width:min(680px,86vw)"><div class="row" style="gap:6px;flex-wrap:nowrap">
+      <input id="pfPath" class="path" style="flex:1;font-family:var(--mono)" placeholder="type or paste a path, then Enter">
+      <button id="pfUp" title="the folder above">↑</button></div>
+    <div class="row muted" id="pfPlaces" style="gap:6px;margin:6px 0;flex-wrap:wrap"></div>
+    <div id="pfList" style="height:min(46vh,420px);overflow:auto;border:1px solid var(--line,#333);border-radius:6px;padding:4px 0;font-family:var(--mono);font-size:13px"></div>
+    <div class="muted" id="pfInfo" style="margin-top:6px;min-height:1.2em"></div></div>`, "Use this folder");
+  const show = async path => {
+    let r;
+    try { r = await api("/api/dirs?path=" + encodeURIComponent(path)); }
+    catch (e) { $("#pfInfo").textContent = e.message; $("#pfInfo").className = "err"; return; }
+    cur = r.path; $("#pfPath").value = r.path; $("#pfPath").scrollLeft = 1e6; $("#pfUp").disabled = !r.parent;
+    $("#pfList").innerHTML = r.dirs.map(n => `<div class="pfDir" data-n="${esc(n)}" style="padding:3px 10px;cursor:pointer">📁 ${esc(n)}</div>`).join("")
+      + (r.more ? `<div class="muted" style="padding:3px 10px">… and ${r.more} more: type the path</div>` : "")
+      || `<div class="muted" style="padding:3px 10px">no folders in here</div>`;
+    $("#pfList").scrollTop = 0;
+    $("#pfList").querySelectorAll(".pfDir").forEach(el => {
+      el.onclick = () => show(cur.replace(/\/$/, "") + "/" + el.dataset.n);
+      el.onmouseenter = () => el.style.background = "rgba(127,127,127,.18)";
+      el.onmouseleave = () => el.style.background = "";
+    });
+    $("#pfUp").onclick = () => r.parent && show(r.parent);
+    $("#pfPlaces").innerHTML = r.places.map((p, i) => `<button class="small" data-p="${esc(p)}" title="${esc(p)}">${esc(i === 0 ? "Home" : p === "/" ? "/" : p.split("/").pop() || p)}</button>`).join("")
+      + (finderHere && r.finder ? ` <button class="small" id="pfFinder" title="Finder's own window, on the Mac's screen">Finder…</button>` : "");
+    $("#pfPlaces").querySelectorAll("[data-p]").forEach(b => b.onclick = () => show(b.dataset.p));
+    if ($("#pfFinder")) $("#pfFinder").onclick = async () => {
+      const f = await api("/api/pick_folder", {prompt}).catch(e => { $("#pfInfo").textContent = e.message; });
+      if (f && f.path) show(f.path);
+    };
+    $("#pfInfo").className = "muted";
+    $("#pfInfo").textContent = r.frames ? `${r.frames} frame${r.frames > 1 ? "s" : ""} in this folder` : "";
+  };
+  $("#pfPath").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); show($("#pfPath").value.trim()); } };
+  show(start || "");
+  if (!await go) return null;
+  // typed but not yet opened with Enter: that folder, if it is one
+  const typed = $("#pfPath").value.trim();
+  if (typed && typed !== cur) {
+    try { cur = (await api("/api/dirs?exact=1&path=" + encodeURIComponent(typed))).path; }
+    catch (e) { say(e.message); return null; }
+  }
+  return cur;
 }
 
 // two choices and Escape (null), on the page's own dialog
@@ -2560,7 +2608,7 @@ function mtDestFill() {   // next to the parent, the last few destinations, or a
   if (MT_DEST && !dests.includes(MT_DEST)) dests.unshift(MT_DEST);
   sel.innerHTML = `<option value="">next to the target parent</option>`
     + dests.map(d => `<option value="${esc(d)}">${esc(d)}</option>`).join("")
-    + `<option value=":pick:">Choose another folder…</option>`;
+    + `<option value=":pick:">Choose or type another folder…</option>`;
   sel.value = MT_DEST;
   const par = $("#mtParent").value.trim().replace(/\/+$/, ""), name = par.split("/").pop() || "parent";
   const where = MT_DEST || (par.includes("/") ? par.slice(0, par.lastIndexOf("/")) || "/" : "…");
@@ -2684,8 +2732,8 @@ async function mtPoll() {
 }
 function bindMattes() {
   const pick = (id, prompt) => async () => {
-    const r = await api("/api/pick_folder", {prompt}).catch(e => say(e.message));
-    if (r && r.path) { $(id).value = r.path; mtStale(); mtDestFill(); }
+    const p = await pickFolder(prompt, $(id).value.trim());
+    if (p) { $(id).value = p; mtStale(); mtDestFill(); }
   };
   $("#mtPickMatte").onclick = pick("#mtMatte", "Matte frames");
   $("#mtPickParent").onclick = pick("#mtParent", "Target parent folder");
@@ -2693,8 +2741,8 @@ function bindMattes() {
   $("#mtDest").onchange = async () => {
     const v = $("#mtDest").value;
     if (v === ":pick:") {
-      const r = await api("/api/pick_folder", {prompt: "Destination for the matted folders"}).catch(e => say(e.message));
-      if (r && r.path) MT_DEST = r.path;
+      const p = await pickFolder("Destination for the matted folders", MT_DEST || $("#mtParent").value.trim());
+      if (p) MT_DEST = p;
     } else MT_DEST = v;
     mtDestFill(); mtStale();
   };
