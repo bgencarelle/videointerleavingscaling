@@ -499,7 +499,7 @@ const KERNEL_GROUPS = [
   ["clean, no halos", ["hermite"]],
   ["crisp, light halos", ["wavelet53", "ewa_robidoux", "bicubic", "ewa_robidouxsharp", "magic"]],
   ["sharpening, strong halos", ["lanczos", "ewa_lanczos", "dct", "fft", "wavelet97"]],
-  ["shrinking only, keeps detail", ["dpid", "perceptual"]],
+  ["shrinking only, keeps detail", ["fit_bicubic", "fit_lanczos", "dpid", "perceptual"]],
 ];
 const KERNELS = KERNEL_GROUPS.flatMap(g => g[1]);
 const LANCZOS = {2: "lanczos2", 3: "lanczos", 4: "lanczos4", 8: "lanczos8"};
@@ -510,12 +510,12 @@ const KERNEL_LABEL = {nearest: "Nearest", area: "Area (box average)", bilinear: 
   magic: "Magic Kernel Sharp", ewa_lanczos: "EWA Lanczos (jinc)",
   ewa_robidoux: "EWA Robidoux (ImageMagick)", ewa_robidouxsharp: "EWA Robidoux sharp", dpid: "DPID",
   dct: "DCT (spectral)", fft: "FFT (wraps around)", wavelet53: "wavelet 5/3 (JPEG 2000)", wavelet97: "wavelet 9/7 (JPEG 2000)",
-  perceptual: "perceptual (Öztireli)"};
-const NO_AA = ["nearest", "area", "dpid", "perceptual", "wavelet53", "wavelet97"];
+  perceptual: "perceptual (Öztireli)", fit_bicubic: "sharpest faithful, for bicubic", fit_lanczos: "sharpest faithful, for Lanczos"};
+const NO_AA = ["nearest", "area", "dpid", "perceptual", "wavelet53", "wavelet97", "fit_bicubic", "fit_lanczos"];
 const keepBlur = s => { if (s.op === "resize" && !BLURRABLE.includes(s.method)) delete s.blur;
   if (s.op === "resize" && !RINGING.includes(s.method)) delete s.antiring; };
 const dropFP = s => { delete s.fixed_point; delete s.phase_bits; delete s.coef_bits; };   // the bit depths go with it
-const NO_FP = m => m.startsWith("ewa_") || ["dct", "fft", "wavelet53", "wavelet97", "nearest", "dpid", "perceptual"].includes(m);   // fixed-point changes nothing there
+const NO_FP = m => m.startsWith("ewa_") || m.startsWith("fit_") || ["dct", "fft", "wavelet53", "wavelet97", "nearest", "dpid", "perceptual"].includes(m);   // fixed-point changes nothing there
 // the "edge & pixel-art upscaler" step type; xBR is its own op underneath
 // (recipes: {"op": "xbr"}), NNEDI3 (a small neural net) is listed under AI
 // grouped by how they look, measured the same way as the resize filters
@@ -534,7 +534,7 @@ const ENHANCE = [["unsharp", "unsharp mask (ffmpeg unsharp)"], ["gblur", "soften
 // ffmpeg's own settings and defaults (cas: ffmpeg's 0 does next to nothing, so 0.5 here)
 const ENH_DEF = {unsharp: {lx: 5, ly: 5, la: 1, cx: 5, cy: 5, ca: 0}, gblur: {sigma: 0.5, sigmaV: -1, steps: 1}, cas: {strength: 0.5}, grain: {amount: 4, size: 0, colour: 0, midtones: 0.5}};
 const ENH_RANGE = {lx: [3, 23], ly: [3, 23], cx: [3, 23], cy: [3, 23], la: [-2, 5], ca: [-2, 5], sigma: [0, 1024], sigmaV: [-1, 1024], steps: [1, 6], strength: [0, 1], amount: [0, 64], size: [0, 8], colour: [0, 1], midtones: [0, 1]};
-const RINGING = ["bicubic", "lanczos", "lanczos2", "lanczos4", "lanczos8", "mitchell", "magic", "ewa_lanczos", "ewa_robidoux", "ewa_robidouxsharp", "dct", "fft", "wavelet97"];
+const RINGING = ["bicubic", "lanczos", "lanczos2", "lanczos4", "lanczos8", "mitchell", "magic", "ewa_lanczos", "ewa_robidoux", "ewa_robidouxsharp", "dct", "fft", "wavelet97", "fit_bicubic", "fit_lanczos"];
 const RAMPS = {compress: ["quality"], enhance: ["la", "ca", "sigma", "strength", "amount", "size", "colour", "midtones"], resize: ["blur", "antiring"]};
 const RAMP_NAME = {quality: "quality", la: "brightness amount", ca: "colour amount", sigma: "sigma", strength: "strength", amount: "grain amount",
   size: "grain size", colour: "grain colour", midtones: "midtones", blur: "sharper/softer", antiring: "anti-ringing"};
@@ -705,6 +705,8 @@ const HINT = {
     wavelet97: "JPEG 2000's lossy 9/7 wavelet: like 5/3, smoother.",
     dpid: "DPID: shrinks while keeping small details that stand out (highlights, thin lines). λ sets how much.",
     perceptual: "Öztireli & Gross perceptual downscaling: keeps local contrast and texture the eye notices. Shrinking only.",
+    fit_bicubic: "The sharpest faithful shrink: the small picture that bicubic enlarges back closest to the original (least squares). As sharp as the small size allows, exactly on the source's grid, flat areas kept exactly. Paired with a bicubic enlarge in a loop, it undoes the enlarge exactly, so the loop stops wearing the picture down after the first cycle (tested: none lost over 30). Enlarging with it is plain bicubic.",
+    fit_lanczos: "The sharpest faithful shrink for a Lanczos enlarge: the small picture that Lanczos-3 enlarges back closest to the original. Paired with a Lanczos enlarge in a loop, nothing is lost after the first cycle. Enlarging with it is plain Lanczos.",
   },
   edi: {
     dcci: "DCCI: fills new pixels along the stronger edge direction; smooth, clean edges.",

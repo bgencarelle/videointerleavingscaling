@@ -85,14 +85,15 @@ ENGINE_PIXELS_VERSION = 5
 
 # resizes that overshoot at edges (negative lobes): anti-ringing is offered for these
 RINGING = ("bicubic", "lanczos", "lanczos2", "lanczos4", "lanczos8", "mitchell", "magic",
-           "ewa_lanczos", "ewa_robidoux", "ewa_robidouxsharp", "dct", "fft", "wavelet97")
+           "ewa_lanczos", "ewa_robidoux", "ewa_robidouxsharp", "dct", "fft", "wavelet97", "fit_bicubic", "fit_lanczos")
 BLURRABLE = ("bilinear", "bicubic", "lanczos", "lanczos2", "lanczos4", "lanczos8", "mitchell", "bspline", "hermite", "magic")
 KERNEL_SHORT = {"nearest": "near", "area": "area", "bilinear": "bil",
                 "bicubic": "bic", "lanczos": "lanc", "dpid": "dpid", "perceptual": "perc",
                 "lanczos2": "lanc2", "lanczos4": "lanc4", "lanczos8": "lanc8", "mitchell": "mitch",
                 "bspline": "bspl", "hermite": "herm", "gaussian": "gauss", "magic": "mks", "ewa_lanczos": "ewaL",
                 "ewa_robidoux": "ewaR", "ewa_robidouxsharp": "ewaRS",
-                "dct": "dct", "fft": "fft", "wavelet53": "wav53", "wavelet97": "wav97"}
+                "dct": "dct", "fft": "fft", "wavelet53": "wav53", "wavelet97": "wav97",
+                "fit_bicubic": "fitbic", "fit_lanczos": "fitlanc"}
 CONTENT_AWARE = ("perceptual",)
 # resize filters dropped as twins of another; a recipe naming one gets its twin.
 # Catmull-Rom is Bicubic exactly; the others are within about 0.1-0.3 of 255
@@ -477,6 +478,8 @@ class Recipe:
                     raise RecipeError(f"{where}: fixed-point isn't available for EWA filters")
                 if s.get("method") in ("dct", "fft", "wavelet53", "wavelet97") and s.get("fixed_point"):
                     raise RecipeError(f"{where}: fixed-point isn't available for the frequency methods")
+                if s.get("method", "").startswith("fit_") and (s.get("fixed_point") or s.get("antialias") is False):
+                    raise RecipeError(f"{where}: the fitted shrinks take no fixed-point or antialias setting")
                 for k, lo, hi in (("phase_bits", 1, 8), ("coef_bits", 2, 12)):
                     if k in s:
                         v = s[k]
