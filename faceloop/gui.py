@@ -31,6 +31,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from .engine import Controls, describe_recipe, Progress, StopRequested, pick_device, plan_sizes, run_pass, save_dirs, source_identity
+from .drift import read as drift_read
 from .imageio import _natural_key, list_frames, probe
 from .matte import CLEAN as MATTE_CLEAN, NUMBER_FROM as MATTE_NUMBER_FROM, MatteJob, plan as matte_plan, recheck as matte_recheck
 from .models import ModelManager
@@ -1350,6 +1351,7 @@ class App:
                 **_doing(p),
                 "seconds": t.get("seconds", round(time.time() - t["started"], 1)),
                 "saves": saved_loops(Path(folder)) if folder else [],
+                "drift": drift_read(Path(folder)) if folder else {},
                 "before": str(self.state_dir / "try" / t["id"] / "src")}   # the frames as they were
 
     def api_try_cancel(self, body):
@@ -1562,6 +1564,7 @@ class App:
                 "source_folder": info.get("source", {}).get("folder"),   # the frames the pass was made from
                 "contact": [str(p) for p in sorted(folder.glob("contact_*.png"))],   # passes before sheets per save
                 "sheets": _sheets_by_save(folder),
+                "drift": drift_read(folder),
                 "sample": sample, "recipe": _saved_recipe(info), "ident": _ident_of(folder),
                 "mtime": rec.stat().st_mtime,
                 **_read_notes(folder),
@@ -1908,6 +1911,11 @@ def serve(port: int = 8765, open_browser: bool = True, app: App | None = None, l
     browser opens on (e.g. "mattes")."""
     app = app or App()
     import sys
+    try:   # a crash inside native code (ffmpeg, torch) still leaves every thread's Python stack in the log
+        import faulthandler
+        faulthandler.enable(file=sys.__stderr__, all_threads=True)
+    except (AttributeError, OSError, ValueError):   # no real stderr (io.UnsupportedOperation is both)
+        pass
     if not app.tee:  # terminal output (warnings, errors) also goes to the Log tab
         sys.stdout = _Tee(sys.stdout, app.logbook, "terminal")
         sys.stderr = _Tee(sys.stderr, app.logbook, "terminal")

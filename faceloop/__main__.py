@@ -213,7 +213,9 @@ def _bench(recipe, source: Path, frames: int | None = None, cycles: int | None =
     ctx = StepContext(src=src, transfer=Transfer(curves_from_icc(icc)[0]), light=recipe.light,
                       rounding=recipe.rounding, resizer=KernelResizer(), models=models,
                       precision=recipe.precision, colour_hold=recipe.colour_hold,
-                      hold_method=recipe.hold_method, check=check)
+                      hold_method=recipe.hold_method, check=check,
+                      hold_space=recipe.hold_space, hold_strength=recipe.hold_strength, hold_block=recipe.hold_block, hold_detail=recipe.hold_detail,
+                      hold_ramp=recipe.hold_ramp, soft_clip=recipe.soft_clip)
     from .nesteps import for_device
     ctx.ne = for_device(device, getattr(models, "weights_dir", None))
     plen = len(recipe.pattern)

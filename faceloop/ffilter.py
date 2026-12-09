@@ -35,9 +35,34 @@ def run(a: np.ndarray, chain: list[tuple[str, dict]], second: np.ndarray | None 
                            f"({e})") from e
 
 
+_UNFREED = 0   # graphs run since the last collection (PyAVs without Graph.threads)
+
+
+def _new_graph():
+    """A filter graph that filters on the calling thread only. Left to itself
+    ffmpeg gives every graph a pool of one thread per core, and Python only
+    frees a graph (its nodes point back at it) when its cycle collector next
+    runs: frames filtered 8 at a time piled up thousands of idle threads, past
+    macOS's limit for one process, which killed it. We already filter frames
+    side by side, so one thread a graph loses nothing. A PyAV too old to set
+    that gets its graphs collected every few frames instead."""
+    import av
+    global _UNFREED
+    g = av.filter.Graph()
+    try:
+        g.threads = 1
+    except AttributeError:
+        _UNFREED += 1
+        if _UNFREED >= 16:
+            import gc
+            _UNFREED = 0
+            gc.collect()
+    return g
+
+
 def _run_once(a, chain, second):
     import av
-    g = av.filter.Graph()
+    g = _new_graph()
     h, w = a.shape[:2]
     tb = Fraction(1, 25)
     src = g.add_buffer(width=w, height=h, format="rgb24", time_base=tb)

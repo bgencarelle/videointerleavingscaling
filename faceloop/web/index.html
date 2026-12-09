@@ -228,6 +228,11 @@
     <div class="hint"><b>Stored values</b> blend the file's numbers directly, like most apps: fine bright detail darkens a little when it's shrunk.
       <b>Linear light</b> blends like real light: bright edges and highlights stay bright. In a loop it slowly brightens textured areas; the source-colours hold pulls that back after every step, the other holds only partly or not at all.</div>
     <div class="row">
+      <label class="f">Past black and white</label>
+      <select id="softClip" data-def="0"><option value="0">cut flat (as always)</option><option value="2">rolled off over 2 levels</option>
+        <option value="4">rolled off over 4 levels</option><option value="8">rolled off over 8 levels</option><option value="16">rolled off over 16 levels</option></select></div>
+    <div class="hint">What a resize sends past black or white (the halo of a sharp filter on a dark or bright edge) is normally cut flat. <b>Rolled off</b> bends the last few levels smoothly toward the end instead, so the halo keeps a gentle shoulder rather than a flat plateau. It gives up a little range: over a loop, black and white settle at 1 and 254 with 4 levels, 4 and 251 with 8, about 10 and 246 with 16. Only resizes; other steps are unchanged.</div>
+    <div class="row">
       <label class="f">Colour</label>
       <label>hold <select id="holdMethod" data-def="source">
         <option value="source">source colours (every step, toward the scaled source)</option>
@@ -237,8 +242,20 @@
         <option value="grayworld">ffmpeg grayworld, each cycle</option>
         <option value="off">off (let the colours drift)</option></select></label>
       <label id="holdWin">within <input type="number" id="hold" min="1" max="32" step="1" style="width:56px" value="3"> levels <span class="muted">(default 3)</span></label></div>
+    <div class="row" id="holdOpts">
+      <label class="f"></label>
+      <label>holds <select id="holdSpace" data-def="rgb">
+        <option value="rgb">all of it (colour and lightness)</option>
+        <option value="colour">the colour only (hue, saturation)</option>
+        <option value="lightness">the lightness only</option></select></label>
+      <label>strength <input type="number" id="holdStrength" class="num" min="0" max="100" step="1" style="width:60px" data-def="100">%</label>
+      <label title="Move the strength over the run: in a straight line from the strength set here (the lead-in and cycle 1) to this, reached by that cycle and kept after. Empty: no ramp.">→ <input type="number" id="holdRampTo" class="num" min="0" max="100" step="1" style="width:56px" placeholder="–">% by cycle
+        <input type="number" id="holdRampBy" class="num" min="1" step="1" style="width:60px" placeholder="–"></label>
+      <label id="holdDetailL" title="source colours only: how much of the finest detail is put back toward the source's amount">detail <input type="number" id="holdDetail" class="num" min="0" max="100" step="5" style="width:60px" data-def="0">%</label>
+      <label>blocks <select id="holdBlock" data-def="8"><option value="4">4 px (finer)</option><option value="8">8 px</option><option value="16">16 px</option><option value="32">32 px (coarser)</option></select></label></div>
     <div class="hint">Every kind of step shifts colour a little on each pass, and a loop piles that up (AI models: waifu2x darkens, IRN turns pink; old video codecs: Cinepak turns green, MPEG-1 darkens; classic filters in combination: nearest shrink then bicubic grow lifts the darks, Super Eagle and hq2x darken). The hold pulls it back. The steps whose point is the colour are left alone: GIF, 16-bit colour, fixed palettes and fax.
-      <ul><li><b>source colours</b> (default): after every step, in the lead-in and finish too, the frame's coarse colour (averages over blocks about 1/8 of the smaller of the step's input and output widths, in the stored values) is put back to the frame's own source, scaled to that size, as whole levels on a share of the pixels; detail, edges and noise stay the step's. Against a fixed reference no shift in that coarse colour can pile up, not even one from what steps do to each other. On the GPU.</li>
+      <ul><li><b>source colours</b> (default): after every step, in the lead-in and finish too, the frame's coarse colour (averages over blocks of 8 pixels, or the size set under Blocks, at the smaller of the step's input and output sizes, in the stored values) is put back to the frame's own source, scaled to that size, as whole levels on a share of the pixels; detail, edges and noise stay the step's. Against a fixed reference no shift in that coarse colour can pile up, not even one from what steps do to each other. On the GPU.</li>
+        <li>For these two: <b>holds</b> what is put back: <b>all of it</b> (as always), <b>the colour only</b> (hue and saturation, in OKLab, a perceptual colour space; light and dark areas are free to move, so contrast and tone changes get through) or <b>the lightness only</b> (colours are free to drift). On strongly saturated pictures that the loop also pales a lot, holding the colour alone can let the lightness run off: hold all of it there. <b>Strength</b>: the share of each step's drift taken back; it works every step, so even 50% stays close (10% takes back about half over a long loop). With <b>→ % by cycle</b> it moves over the run, e.g. 100 → 0 by cycle 40 lets the drift in slowly. <b>Detail</b> (source colours only, off by default): the colour hold keeps each area's average, so contrast between areas stays, but the finest detail still wears away; this puts back how much of it each area had in the source (at the step's size), up to the source's own amount, never sharper. It puts back the amount, not the detail itself: what is left is sharpened, and on fine grain it makes new grain. A loop smaller than the source can't hold detail finer than its own pixels. <b>Blocks</b>: the size of the areas whose average is held, in pixels at the smaller size a step meets; smaller holds finer colour areas but fights the steps more.</li>
         <li><b>old style</b>: after every step in the cycles, the frame's coarse colour is put back to the step's input the same way. What each step leaves behind, and what steps do to each other, still piles up slowly; the lead-in and finish are left alone. On the GPU.</li>
         <li><b>curves</b>: at the end of each cycle, ffmpeg's curves pull each colour's shadows, darks, mids and highlights back toward the frame as the lead-in left it, by at most the levels set beside it. Drift stays pinned; what a tool really does, usually far more, gets through. On the CPU (ffmpeg).</li>
         <li><b>grey balance</b>: at the end of each cycle, one gain per colour (ffmpeg's colorchannelmixer) brings each colour's average back to the frame's as the lead-in left it, like a white balance off a grey card. On the CPU (ffmpeg).</li>
@@ -495,7 +512,8 @@ const KERNEL_LABEL = {nearest: "Nearest", area: "Area (box average)", bilinear: 
   dct: "DCT (spectral)", fft: "FFT (wraps around)", wavelet53: "wavelet 5/3 (JPEG 2000)", wavelet97: "wavelet 9/7 (JPEG 2000)",
   perceptual: "perceptual (Öztireli)"};
 const NO_AA = ["nearest", "area", "dpid", "perceptual", "wavelet53", "wavelet97"];
-const keepBlur = s => { if (s.op === "resize" && !BLURRABLE.includes(s.method)) delete s.blur; };
+const keepBlur = s => { if (s.op === "resize" && !BLURRABLE.includes(s.method)) delete s.blur;
+  if (s.op === "resize" && !RINGING.includes(s.method)) delete s.antiring; };
 const dropFP = s => { delete s.fixed_point; delete s.phase_bits; delete s.coef_bits; };   // the bit depths go with it
 const NO_FP = m => m.startsWith("ewa_") || ["dct", "fft", "wavelet53", "wavelet97", "nearest", "dpid", "perceptual"].includes(m);   // fixed-point changes nothing there
 // the "edge & pixel-art upscaler" step type; xBR is its own op underneath
@@ -512,10 +530,49 @@ const EDI_GROUPS = [
 const AI_EDI = ["nnedi3", "vt-fast", "vt-best"];
 // the four step types, and which one a step belongs to
 const KINDS = [["resize", "resize"], ["edge", "edge & pixel-art upscaler"], ["ai", "AI"], ["fx", "colour & video effect"], ["colour", "colour conversion"], ["enhance", "sharpen / soften (ffmpeg)"], ["orient", "turn / mirror"]];
-const ENHANCE = [["unsharp", "unsharp mask (ffmpeg unsharp)"], ["gblur", "soften: Gaussian blur (ffmpeg gblur)"], ["cas", "contrast-adaptive sharpen (ffmpeg cas, AMD's)"]];
+const ENHANCE = [["unsharp", "unsharp mask (ffmpeg unsharp)"], ["gblur", "soften: Gaussian blur (ffmpeg gblur)"], ["cas", "contrast-adaptive sharpen (ffmpeg cas, AMD's)"], ["grain", "film grain (new every frame and cycle)"]];
 // ffmpeg's own settings and defaults (cas: ffmpeg's 0 does next to nothing, so 0.5 here)
-const ENH_DEF = {unsharp: {lx: 5, ly: 5, la: 1, cx: 5, cy: 5, ca: 0}, gblur: {sigma: 0.5, sigmaV: -1, steps: 1}, cas: {strength: 0.5}};
-const ENH_RANGE = {lx: [3, 23], ly: [3, 23], cx: [3, 23], cy: [3, 23], la: [-2, 5], ca: [-2, 5], sigma: [0, 1024], sigmaV: [-1, 1024], steps: [1, 6], strength: [0, 1]};
+const ENH_DEF = {unsharp: {lx: 5, ly: 5, la: 1, cx: 5, cy: 5, ca: 0}, gblur: {sigma: 0.5, sigmaV: -1, steps: 1}, cas: {strength: 0.5}, grain: {amount: 4, size: 0, colour: 0, midtones: 0.5}};
+const ENH_RANGE = {lx: [3, 23], ly: [3, 23], cx: [3, 23], cy: [3, 23], la: [-2, 5], ca: [-2, 5], sigma: [0, 1024], sigmaV: [-1, 1024], steps: [1, 6], strength: [0, 1], amount: [0, 64], size: [0, 8], colour: [0, 1], midtones: [0, 1]};
+const RINGING = ["bicubic", "lanczos", "lanczos2", "lanczos4", "lanczos8", "mitchell", "magic", "ewa_lanczos", "ewa_robidoux", "ewa_robidouxsharp", "dct", "fft", "wavelet97"];
+const RAMPS = {compress: ["quality"], enhance: ["la", "ca", "sigma", "strength", "amount", "size", "colour", "midtones"], resize: ["blur", "antiring"]};
+const RAMP_NAME = {quality: "quality", la: "brightness amount", ca: "colour amount", sigma: "sigma", strength: "strength", amount: "grain amount",
+  size: "grain size", colour: "grain colour", midtones: "midtones", blur: "sharper/softer", antiring: "anti-ringing"};
+function rampKeys(s) {   // what this step can move over the run (ramp.py)
+  if (s.op === "compress") return ["jpeg", "webp", "avif", ...COMPRESS_Q].includes(s.format) || s.quality != null ? ["quality"] : [];
+  if (s.op === "enhance") return RAMPS.enhance.filter(k => k in ENH_DEF[s.mode || "unsharp"]);
+  if (s.op === "resize") return [...(BLURRABLE.includes(s.method) ? ["blur"] : []), ...(RINGING.includes(s.method) ? ["antiring"] : [])];
+  return [];
+}
+function rampStart(s, k) {   // the value the ramp starts from: the step's own, or its default
+  if (s[k] != null) return +s[k];
+  if (k === "quality") return s.format === "avif" ? 75 : s.format === "webp" ? 80 : 50;
+  if (k === "blur") return 1;
+  if (k === "antiring") return 0;
+  return ENH_DEF[s.mode || "unsharp"][k];
+}
+function rampHTML(s) {
+  const ks = rampKeys(s);
+  if (!ks.length) return "";
+  if (!s.ramp) return ` <button class="small" data-rampon title="move one of this step's settings over the run: from its value here, in a straight line, to another, reached by the cycle you choose and kept after">ramp…</button>`;
+  const [k, r] = Object.entries(s.ramp)[0];
+  return `<div class="muted" title="From the value set on this step (the lead-in and cycle 1) in a straight line to this, reached by that cycle and kept after; the finish at a save uses that cycle's value. Making the pass longer later doesn't change earlier cycles.">ramp
+    <select data-k="rampkey">${ks.map(v => `<option value="${v}" ${v === k ? "selected" : ""}>${RAMP_NAME[v] || v}</option>`).join("")}</select>
+    from ${rampStart(s, k)} to <input data-k="rampto" type="number" step="any" style="width:64px" value="${r.to}">
+    by cycle <input data-k="rampby" type="number" min="1" step="1" style="width:60px" value="${r.cycles}">
+    <button class="small" data-rampoff title="no ramp">✕</button></div>`;
+}
+function withRampStarts(steps) {   // a ramp starts from the value on the step: write it there even when it's the default
+  return (steps || []).map(st => {
+    if (!st.ramp) return st;
+    const ks = rampKeys(st), ramp = Object.fromEntries(Object.entries(st.ramp).filter(([k]) => ks.includes(k)));
+    const out = {...st};
+    if (!Object.keys(ramp).length) { delete out.ramp; return out; }
+    out.ramp = ramp;
+    for (const k in ramp) if (out[k] == null) out[k] = rampStart(st, k);
+    return out;
+  });
+}
 const BLURRABLE = ["bilinear", "bicubic", "lanczos", "lanczos2", "lanczos4", "lanczos8", "mitchell", "bspline", "hermite", "magic"];
 // colour conversions (recolour.py): the steps after work on the converted picture; the part converts it back at its end
 const COLOURS = [["inverted", [["negative", "negative (every channel)"], ["invert_luma", "invert brightness, keep colour"], ["invert_channel", "invert one channel"]]],
@@ -598,7 +655,8 @@ const EDI_CENTRABLE = ["dcci", "nedi", "icbi", "eedi2", "nnedi3", "2xsai", "supe
 const HINT = {
   enh: {unsharp: "ffmpeg's unsharp filter: adds back the difference from a blurred copy, over a matrix of lx × ly pixels (wider: broader halos). Amount above 0 sharpens, below 0 blurs; brightness and colour each have their own (colour is left alone by default). A wide, short matrix sharpens mostly across.",
     gblur: "ffmpeg's gblur: a Gaussian blur, sigma in pixels; sigmaV sets up-and-down on its own (−1: the same). More steps: a closer Gaussian.",
-    cas: "ffmpeg's cas, its port of AMD's contrast-adaptive sharpening (from games, 2019): sharpens soft areas more and strong edges less, so it halos less than an unsharp mask."},
+    cas: "ffmpeg's cas, its port of AMD's contrast-adaptive sharpening (from games, 2019): sharpens soft areas more and strong edges less, so it halos less than an unsharp mask.",
+    grain: "Film grain, added here (not by ffmpeg): new grain on every frame in every cycle (drawn from the frame's place and the cycle, so a rerun gives the same picture). With the source hold, the hold doesn't take it away: it only evens out block averages."},
   op: {
     resize: "Changes the size with the filter you pick. The only step that resizes to a size you choose.",
     model: "AI: an image upscaler at its fixed factor; keeps its own output size (add a resize after it to change that).",
@@ -839,6 +897,7 @@ function defOf(k, s) {
   if (s.op === "colour") return {cundo: true, channel: "r", order: "bgr", angle: 180}[k];
   if (s.op === "enhance" && k.startsWith("e_")) return ENH_DEF[s.mode || "unsharp"][k.slice(2)];
   if (k === "blur") return "1";
+  if (k === "antiring") return "0";
   const SELD = {pset: "websafe", pdither: "floyd_steinberg", fres: "standard", fmode: "photo", ratio: 20, rthreshold: 1, fpage: 0.25};
   if (SELD[k] !== undefined) return SELD[k];
   if (k === "cq") return s.format === "avif" ? 75 : s.format === "webp" ? 80 : COMPRESS_FQ.includes(s.format) ? "own" : 50;
@@ -940,14 +999,16 @@ let state = {
   pattern: ["A"], iterations: 200, save_every: 25,
   finish: [{op: "resize", method: "bicubic", width: "source"}],
   land_on_source: true,
-  rounding: "srgb", light: "encoded", colour_hold: 3, hold_method: "source", precision: "fp16", output: {format: "webp", quality: 95, sharp_yuv: true},
+  rounding: "srgb", light: "encoded", colour_hold: 3, hold_method: "source", hold_space: "rgb", hold_strength: 100, hold_block: 8, hold_detail: 0, hold_ramp: null, soft_clip: 0, precision: "fp16", output: {format: "webp", quality: 95, sharp_yuv: true},
 };
 let preview = null;
 
 function recipe() {
-  return {name: state.name, lead_in: state.lead_in, cycles: state.cycles, pattern: state.pattern,
-          iterations: state.iterations, save_every: state.save_every, finish: state.finish,
-          land_on_source: state.land_on_source, rounding: state.rounding, light: state.light, hold_method: state.hold_method, colour_hold: state.colour_hold, precision: "fp16", output: state.output};
+  return {name: state.name, lead_in: withRampStarts(state.lead_in),
+          cycles: Object.fromEntries(Object.entries(state.cycles).map(([k, v]) => [k, withRampStarts(v)])), pattern: state.pattern,
+          iterations: state.iterations, save_every: state.save_every, finish: withRampStarts(state.finish),
+          land_on_source: state.land_on_source, rounding: state.rounding, light: state.light, hold_method: state.hold_method, colour_hold: state.colour_hold,
+          hold_space: state.hold_space, hold_strength: state.hold_strength, hold_block: state.hold_block, hold_detail: state.hold_detail, hold_ramp: state.hold_ramp, soft_clip: state.soft_clip, precision: "fp16", output: state.output};
 }
 
 function defaultStep(op) {
@@ -1047,6 +1108,8 @@ function stepHTML(s, i, n) {
         <input data-k="lambda" type="number" min="0" max="10" step="0.1" style="width:64px" value="${s.lambda ?? 1}"></label>`;
     if (BLURRABLE.includes(s.method)) f += `
       <select data-k="blur" title="stretches the filter: narrower is sharper with tighter, stronger halos; wider is softer (ImageMagick's filter:blur)">${[[0.6, "much sharper (×0.6)"], [0.75, "sharper (×0.75)"], [0.9, "a bit sharper (×0.9)"], [1, "as designed"], [1.15, "a bit softer (×1.15)"], [1.35, "softer (×1.35)"], [1.7, "much softer (×1.7)"]].map(([b, t]) => opt(String(b), t, String(s.blur ?? 1) === String(b))).join("")}</select>`;
+    if (RINGING.includes(s.method)) f += `
+      <select data-k="antiring" title="anti-ringing: clamps each new pixel between the darkest and brightest source pixels it comes from, so the filter can't overshoot at edges (halos, dark rims). In a loop those compound into harsh, over-contrasty edges; 0.75 keeps the contrast and stops the build-up">${[[0, "rings (as designed)"], [0.5, "anti-ring ½"], [0.75, "anti-ring ¾"], [1, "anti-ring full"]].map(([v, t]) => opt(String(v), t, String(s.antiring ?? 0) === String(v))).join("")}</select>`;
     const g = s.gradual;
     f += `
       <select data-k="gby" title="get to the size in many small resizes with this same filter: its character builds up like copies of copies">${[["", "in one go"], ["px", "in steps of … px"], ["pct", "in steps of … %"], ["steps", "in … steps"]].map(([v, t]) => opt(v, t, (g ? g.by : "") === v)).join("")}</select>`;
@@ -1187,6 +1250,10 @@ function stepHTML(s, i, n) {
       + num("ca", "px, amount", 0.1, "ca: 0 leaves the colour alone");
     else if (m === "gblur") f = num("sigma", "sigma", 0.1, "how wide the blur is, in pixels", 64) + num("sigmaV", "up and down", 0.1, "sigmaV: −1 = the same as sigma", 64)
       + num("steps", "steps", 1, "more steps: a closer Gaussian (1–6)", 48);
+    else if (m === "grain") f = num("amount", "amount", 0.5, "how strong: the grain's spread in 8-bit levels (0–64)", 56)
+      + num("size", "size", 0.25, "how wide a grain is, in pixels (0: a pixel each)", 52)
+      + num("colour", "colour", 0.1, "0: grain in the brightness only (black-and-white film); up to 1: as much again in each colour on its own", 52)
+      + num("midtones", "midtones", 0.1, "how much less grain near black and white, as on film (0: the same everywhere)", 52);
     else f = num("strength", "strength", 0.05, "0 = none (ffmpeg's default), 1 = strongest", 60);
   } else if (s.op === "colour") {
     if (s.mode === "invert_channel") f += `<select data-k="channel">${[["r", "red"], ["g", "green"], ["b", "blue"]].map(([v, t]) => opt(v, t, (s.channel || "r") === v)).join("")}</select>`;
@@ -1196,8 +1263,11 @@ function stepHTML(s, i, n) {
     f += `<label class="muted" title="On (default): the steps after this one work on the converted picture, and this part (lead-in, cycle or finish) converts it back at its end, before handing the frames on. Off: it stays converted."><input type="checkbox" data-k="cundo" ${s.undo === false ? "" : "checked"}> convert back at the end of this part</label>`;
   } else if (s.op === "chroma") {
     f = `<select data-k="mode">${CHROMA.map(([v, t]) => `<option ${s.mode === v ? "selected" : ""} value="${v}">${t}</option>`).join("")}</select>
-      <select data-k="matrix"><option value="601" ${(s.matrix || "601") === "601" ? "selected" : ""}>BT.601</option><option value="709" ${s.matrix === "709" ? "selected" : ""}>BT.709</option></select>`;
+      <select data-k="matrix"><option value="601" ${(s.matrix || "601") === "601" ? "selected" : ""}>BT.601</option><option value="709" ${s.matrix === "709" ? "selected" : ""}>BT.709</option></select>
+      <label class="muted" title="How the colour comes back to full size. Blocks: each block repeats its colour (blocky colour edges, as before). Smooth: blended between block centres, as players and JPEG decoders do. Co-sited: MPEG-2 / H.264's siting, the colour samples on each block's first column, blended between.">back as
+      <select data-k="up">${[["nearest", "blocks"], ["bilinear", "smooth"], ["cosited", "smooth, co-sited (MPEG-2/H.264)"]].map(([v, t]) => `<option ${(s.up || "nearest") === v ? "selected" : ""} value="${v}">${t}</option>`).join("")}</select></label>`;
   }
+  f += rampHTML(s);
   return `<div class="step${kind === "orient" ? " orient" : ""}" data-i="${i}"><span class="n">${i + 1}</span><div class="ctl">${opSel}${f}</div>
     <span class="size" data-size></span>
     <span class="btns"><button class="small" data-mv="-1" ${i === 0 ? "disabled" : ""}>↑</button>
@@ -1224,6 +1294,14 @@ function renderSteps(el, list, empty = "no steps") {
       const k = inp.dataset.k, s = list[i];
       if (s !== drawn || REDRAWING) return;   // a late change (a number box losing focus) as its row is redrawn
       if (k === "kind") { list[i] = forList(list, defaultForKind(inp.value), i); render(); return; }
+      if (k === "rampkey") { const [was, r] = Object.entries(s.ramp)[0], v = inp.value;
+        if (s[was] === rampStart({...s, [was]: undefined}, was)) delete s[was];   // left at its default: not written
+        s[v] = rampStart(s, v); s.ramp = {[v]: {to: v === "quality" ? Math.round(r.to) : rampStart(s, v), cycles: r.cycles}}; changed(); render(); return; }
+      if (k === "rampto" || k === "rampby") { const [rk, r] = Object.entries(s.ramp)[0];
+        let v = parseFloat(inp.value);
+        if (k === "rampby") r.cycles = isNaN(v) ? r.cycles : Math.max(1, Math.round(v));
+        else r.to = isNaN(v) ? r.to : (rk === "quality" ? Math.round(v) : v);
+        inp.value = k === "rampby" ? r.cycles : r.to; changed(); return; }
       if (k === "edge") {
         const v = inp.value;
         if (v === "xbr") list[i] = {op: "xbr", scale: [2, 3, 4].includes(s.scale) ? s.scale : 2};
@@ -1281,6 +1359,7 @@ function renderSteps(el, list, empty = "no steps") {
         changed(); return;
       }
       if (k === "blur") { if (inp.value === "1") delete s.blur; else s.blur = +inp.value; changed(); return; }
+      if (k === "antiring") { if (inp.value === "0") delete s.antiring; else s.antiring = +inp.value; changed(); return; }
       if (k === "orient") { list[i] = {...ORIENTS.find(o => o[0] === inp.value)[2]}; render(); return; }
       if (k === "lobes") { s.method = LANCZOS[+inp.value]; render(); return; }
       if (k === "wmode") {
@@ -1413,6 +1492,7 @@ function renderSteps(el, list, empty = "no steps") {
       if (k === "method") { render(); return; }
       if (s.width === null && s.op !== "resize") delete s.width;
       if (s.matrix === "601") delete s.matrix;
+      if (s.up === "nearest") delete s.up;
       const hint = row.querySelector(".hint");   // model, chroma mode ... change without a redraw
       if (hint) hint.innerHTML = stepHint(s);
       changed();
@@ -1421,6 +1501,9 @@ function renderSteps(el, list, empty = "no steps") {
       const j = i + +b.dataset.mv; [list[i], list[j]] = [list[j], list[i]]; render();
     }));
     row.querySelector("[data-del]").addEventListener("click", () => { list.splice(i, 1); render(); });
+    row.querySelector("[data-rampon]")?.addEventListener("click", () => { const s = list[i], k = rampKeys(s)[0];
+      s[k] = rampStart(s, k); s.ramp = {[k]: {to: s[k], cycles: 40}}; changed(); render(); });
+    row.querySelector("[data-rampoff]")?.addEventListener("click", () => { delete list[i].ramp; changed(); render(); });
     row.querySelector("[data-dup]").addEventListener("click", () => { list.splice(i + 1, 0, JSON.parse(JSON.stringify(list[i]))); render(); });
     const ea = row.querySelector("[data-eafter]");
     if (ea) ea.addEventListener("click", () => { list.splice(i + 1, 0, {op: "enhance", mode: "unsharp"}); render(); });
@@ -1475,6 +1558,11 @@ function render() {
   $("#hold").value = state.colour_hold;
   $("#holdMethod").value = state.hold_method;
   $("#holdWin").style.display = state.hold_method === "curves" ? "" : "none";
+  $("#holdOpts").style.display = ["source", "classic"].includes(state.hold_method) ? "" : "none";
+  $("#holdSpace").value = state.hold_space; $("#holdStrength").value = state.hold_strength; $("#holdBlock").value = state.hold_block;
+  $("#softClip").value = state.soft_clip;
+  $("#holdRampTo").value = state.hold_ramp ? state.hold_ramp.to : ""; $("#holdRampBy").value = state.hold_ramp ? state.hold_ramp.cycles : "";
+  $("#holdDetail").value = state.hold_detail; $("#holdDetailL").style.display = state.hold_method === "source" ? "" : "none";
   $("#format").value = state.output.format;
   $("#outQ").value = state.output.quality ?? 95; $("#outSharp").checked = state.output.sharp_yuv !== false;
   $("#webpOpts").style.display = state.output.format === "png" ? "none" : "";
@@ -1628,7 +1716,28 @@ function bind() {
   };
   $("#holdMethod").onchange = e => {
     state.hold_method = e.target.value;
-    $("#holdWin").style.display = state.hold_method === "curves" ? "" : "none"; changed();
+    $("#holdWin").style.display = state.hold_method === "curves" ? "" : "none";
+    $("#holdOpts").style.display = ["source", "classic"].includes(state.hold_method) ? "" : "none";
+    $("#holdDetailL").style.display = state.hold_method === "source" ? "" : "none"; changed();
+  };
+  $("#holdSpace").onchange = e => { state.hold_space = e.target.value; changed(); };
+  $("#softClip").onchange = e => { state.soft_clip = +e.target.value; changed(); };
+  const holdRamp = () => {   // both set: a ramp; either empty: none
+    const to = parseInt($("#holdRampTo").value), by = parseInt($("#holdRampBy").value);
+    if (isNaN(to)) { state.hold_ramp = null; $("#holdRampBy").value = ""; }
+    else state.hold_ramp = {to: Math.max(0, Math.min(100, to)), cycles: Math.max(1, isNaN(by) ? 40 : by)};
+    if (state.hold_ramp) { $("#holdRampTo").value = state.hold_ramp.to; $("#holdRampBy").value = state.hold_ramp.cycles; }
+    changed();
+  };
+  $("#holdRampTo").onchange = holdRamp; $("#holdRampBy").onchange = holdRamp;
+  $("#holdBlock").onchange = e => { state.hold_block = +e.target.value; changed(); };
+  $("#holdDetail").onchange = e => {
+    let v = Math.round(parseFloat(e.target.value)); if (isNaN(v)) v = 0;
+    state.hold_detail = Math.max(0, Math.min(100, v)); e.target.value = state.hold_detail; changed();
+  };
+  $("#holdStrength").onchange = e => {
+    let v = Math.round(parseFloat(e.target.value)); if (isNaN(v)) v = 100;
+    state.hold_strength = Math.max(0, Math.min(100, v)); e.target.value = state.hold_strength; changed();
   };
   $("#land").onchange = e => { state.land_on_source = e.target.value === "1"; changed(); };
   $("#format").onchange = e => { state.output = e.target.value === "png" ? {format: "png"} : {format: "webp", quality: 95, sharp_yuv: true};
@@ -1710,7 +1819,7 @@ function toTools(steps) {
     if (["levels", "composite", "sensor"].includes(st.op)) continue;
     if (st.op === "enhance") {
       const mode = st.mode || "unsharp";
-      if (["edge", "soften"].includes(mode) || ["amount", "radius", "threshold", "axis", "channels"].some(k => k in st)) {
+      if (mode !== "grain" && (["edge", "soften"].includes(mode) || ["amount", "radius", "threshold", "axis", "channels"].some(k => k in st))) {
         const edge = mode === "edge", amount = +(st.amount ?? ({edge: 1, soften: 1, cas: 0.5}[mode] ?? 0.5));
         const radius = +(st.radius ?? (edge ? 1.5 : 1)), axis = st.axis ?? (edge ? "x" : "both");
         const rgb = (st.channels ?? (edge ? "luma" : "rgb")) === "rgb";
@@ -1756,7 +1865,8 @@ function loadRecipe(r) {
     say("This recipe was set to full precision for its AI steps. faceloop now always runs AI at its native precision (the fastest, with the Neural Engine where it's faster), so its passes go to a new folder.");
   state = {name: r.name || "", lead_in: r.lead_in, cycles: r.cycles, pattern: r.pattern,
            iterations: r.iterations, save_every: r.save_every, finish: r.finish || [],
-           land_on_source: r.land_on_source !== false, rounding: r.rounding || "srgb", light: r.light || "linear", ...holdAsSaved(r), precision: "fp16",
+           land_on_source: r.land_on_source !== false, rounding: r.rounding || "srgb", light: r.light || "linear", ...holdAsSaved(r),
+           hold_space: r.hold_space || "rgb", hold_strength: r.hold_strength ?? 100, hold_block: r.hold_block || 8, hold_detail: r.hold_detail || 0, hold_ramp: r.hold_ramp || null, soft_clip: r.soft_clip || 0, precision: "fp16",
            output: r.output || {format: "webp", quality: 95, sharp_yuv: true}};
   render();
 }
@@ -2201,6 +2311,31 @@ function sheetsHTML(p) {
       ${saves.map(n => `<button class="small" data-sheet="${esc(p.folder)}" data-n="${n}" ${n === sel ? 'style="border-color:var(--accent);color:var(--accent)"' : ""}>c${n}</button>`).join(" ")}</div>` +
     p.sheets[String(sel)].map(img).join("");
 }
+// drift readings (drift.py): how far each save moved from the source; {cycle: summary}
+const DRIFT_COLS = [
+  ["colour", "colour ΔE", v => v.toFixed(1), v => v >= 2, "how far the coarse colour (hue and saturation) moved: OKLab a, b ×100, average over blocks; under 1 can't be seen, about 2 shows side by side"],
+  ["colour_worst", "worst areas", v => v.toFixed(1), v => v >= 4, "colour of the worst areas (95th percentile, worst frame)"],
+  ["tone", "tone", v => v.toFixed(1), v => v >= 2, "how far light and dark areas moved (block lightness, OKLab L ×100, either way)"],
+  ["lightness", "lightness", v => { const t = (Math.abs(v) < 0.05 ? 0 : v).toFixed(1); return (t[0] === "-" ? "" : "+") + t; }, v => Math.abs(v) >= 2, "average lightness change (OKLab L ×100): + brighter, − darker"],
+  ["saturation", "saturation", v => v.toFixed(0) + "%", v => Math.abs(v - 100) >= 10, "average colourfulness, % of the source's: under 100 paler"],
+  ["contrast", "contrast", v => v.toFixed(0) + "%", v => Math.abs(v - 100) >= 10, "spread of lightness over the frame, % of the source's"],
+  ["texture", "texture", v => v.toFixed(0) + "%", v => Math.abs(v - 100) >= 15, "mid-sized detail (local contrast), % of the source's: under 100 flatter"],
+  ["detail", "detail", v => v.toFixed(0) + "%", v => Math.abs(v - 100) >= 15, "the finest detail, % of the source's: under 100 softer, over 100 sharper or noisier (a loop smaller than the source can't keep detail finer than its own pixels)"],
+  ["ssim", "SSIM", v => v.toFixed(3), v => v < 0.9, "structural similarity of the lightness to the source (1 = the same)"],
+  ["shift", "shift", v => v.toFixed(2) + " px", v => v >= 0.5, "how far the picture moved, in source pixels"]];
+function driftLine(s) {
+  return DRIFT_COLS.filter(c => c[0] !== "colour_worst").map(([k, lab, f, warn, tip]) =>
+    s[k] === undefined ? "" : `<span title="${esc(tip)}"${warn(s[k]) ? ' style="color:var(--gan)"' : ""}>${lab} ${f(s[k])}</span>`).filter(Boolean).join(" · ");
+}
+function driftHTML(d) {
+  const cs = Object.keys(d || {}).map(Number).sort((a, b) => a - b);
+  if (!cs.length) return "";
+  const last = d[cs[cs.length - 1]];
+  return `<details class="desc" style="margin-top:6px"><summary style="cursor:pointer">drift from the source at c${cs[cs.length - 1]}: ${driftLine(last)}</summary>
+    <table style="margin-top:4px;font-size:11px;font-variant-numeric:tabular-nums"><tr><th>cycle</th>${DRIFT_COLS.map(c => `<th title="${esc(c[4])}">${c[1]}</th>`).join("")}</tr>
+    ${cs.map(c => `<tr><td>c${c}</td>${DRIFT_COLS.map(([k, , f, warn]) => d[c][k] === undefined ? "<td></td>" : `<td${warn(d[c][k]) ? ' style="color:var(--gan)"' : ""}>${f(d[c][k])}</td>`).join("")}</tr>`).join("")}</table>
+    <div class="muted" style="font-size:11px">${last.frames} frames spread through the sequence, each against its source frame; hover a heading for what it means</div></details>`;
+}
 function renderResults() {
   const f = $("#resFilter").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   let list = RESULTS.filter(p => f.every(t => (p.slug + " " + p.name + " " + p.source + " " + p.description + " " + (p.note || "") + (p.gan === "yes" ? " gan" : "")).toLowerCase().includes(t)));
@@ -2232,6 +2367,7 @@ function renderResults() {
           ${p.source_folder ? `<option value="${esc(p.source_folder)}">the frames it was made from</option>` : ""}</select>
         <button class="small" data-insrc="${RESULTS.indexOf(p)}">Load</button></div>` : ""}
       ${sheetsHTML(p)}
+      ${driftHTML(p.drift)}
       ${p.sample ? `<div class="desc" style="margin-top:6px">last saved frame:</div><a href="${fileUrl(p.sample)}" target="_blank"><img class="sample" loading="lazy" src="${thumbUrl(p.sample, 640)}"></a>` : ""}
     </div>`).join("") || `<div class="muted">No passes here yet.</div>`;
   document.querySelectorAll("[data-use]").forEach(b => b.onclick = () => { PRESET_LOADED = ""; loadRecipe(RESULTS[+b.dataset.use].recipe); showTab("build"); });
@@ -2419,6 +2555,9 @@ async function pollTry() {
     $("#tryAfter").innerHTML = `<span class="muted">after: cycle ${last.cycle}</span>` + t.frames.map((n, k) => `<img src="${thumbUrl(joinPath(last.dir, n.replace(/\.[^.]+$/, "") + "." + (state.output.format || "webp")), 320)}"
       data-k="${k}" title="${esc(n)} at c${last.cycle}" onerror="this.style.visibility='hidden'">`).join("");
   }
+  const dk = Object.keys(t.drift || {}).map(Number).sort((a, b) => a - b).pop();
+  if (!$("#tryDrift")) $("#tryStrip").insertAdjacentHTML("beforeend", `<div class="desc" id="tryDrift" style="width:100%;margin:2px 0 0"></div>`);
+  $("#tryDrift").innerHTML = dk !== undefined ? `drift at c${dk}: ${driftLine(t.drift[dk])}` : "";
   // a frame opens the viewer: the latest cycle, against the frame before
   document.querySelectorAll("#tryAfter img").forEach(im => im.onclick = () => openViewer("quick try", sets, null, +im.dataset.k, 0));
   document.querySelectorAll("#tryBefore img").forEach(im => im.onclick = () => openViewer("quick try", sets, sets.length > 1 ? null : 0, +im.dataset.k, sets.length > 1 ? 0 : -1));
