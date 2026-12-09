@@ -149,6 +149,7 @@
     <button data-tab="log">Log</button>
   </nav>
   <span class="dev" id="dev"></span>
+  <button class="small badge slow" id="setupWarn" style="display:none" title="click for the setup check (Models tab)"></button>
   <span class="muted" id="updNote" style="font-size:12px;max-width:40ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></span>
   <button class="small" id="hintBtn" title="show or hide the explanations under each step and setting">Hints: on</button>
   <button class="small" id="updBtn" title="get the latest code from GitHub on the Mac running faceloop, then restart it; a running pass stops at a resume point and continues afterwards">Update + restart</button>
@@ -321,6 +322,15 @@
 
 <!-- ============================================================ LOG -->
 <div class="tab" id="tab-models">
+  <section>
+   <h2>Setup <small class="muted">checks that this Mac runs faceloop as it should</small></h2>
+   <div class="row"><button id="chkBtn">Check setup</button>
+     <span class="muted" id="chkNote">Python, the GPU, the WebP writer, Xcode's command line tools, and every downloaded model (a minute or two)</span></div>
+   <table id="chkTable" style="display:none"><tbody id="chkBody"></tbody></table>
+   <div class="row" style="margin-top:14px"><button id="spdBtn">Run speed tests</button>
+     <span class="muted" id="spdNote">Times every downloaded model and tool on the GPU and the Neural Engine, so passes use the faster one from the start. Takes from several minutes to an hour; the queue waits until it's done.</span></div>
+   <pre id="spdLog" style="display:none;font-family:var(--mono);font-size:11px;line-height:1.35;background:#0b0b0b;border:1px solid var(--line);border-radius:6px;padding:8px;max-height:220px;overflow:auto;white-space:pre-wrap;margin:6px 0 0"></pre>
+  </section>
   <section>
    <h2>Models <small class="muted">click a group to fold it · weights in <span id="mWeights" style="font-family:var(--mono)"></span></small></h2>
    <div class="row"><input id="mFilter" placeholder="filter" style="width:220px"><select id="mShow"><option value="all">all models</option><option value="have">downloaded</option><option value="missing">not downloaded</option><option value="new">new</option></select>
@@ -2623,34 +2633,79 @@ async function loadModels() {
     if (w.g !== grp) {
       grp = w.g;
       const inG = list.filter(y => where(y).g === grp), got = inG.filter(y => y.downloaded).length;
+      const want = inG.filter(y => !y.downloaded && !y.manual && !(y.download && ["queued", "running"].includes(y.download.status)));
+      const wantB = want.every(y => y.download_bytes) ? want.reduce((a, y) => a + y.download_bytes, 0) : 0;
       rows += `<tr class="mgroup" data-mg="${esc(grp)}"><td colspan="5" style="color:var(--accent);font-size:13px;padding-top:18px">${open(grp) ? "▾" : "▸"} ${esc(grp)}
-        <span class="muted" style="margin-left:8px">${got} of ${inG.length} downloaded</span></td></tr>`;
+        <span class="muted" style="margin-left:8px">${got} of ${inG.length} downloaded</span>
+        ${want.length ? `<button class="small" style="margin-left:10px" data-mgdl="${esc(want.map(y => y.id).join(","))}">Download ${want.length === 1 ? "it" : "all " + want.length}${wantB ? " · " + fmtBytes(wantB) : ""}</button>` : ""}</td></tr>`;
     }
     if (!open(grp)) continue;
     if (w.k !== net) { net = w.k; rows += `<tr><td colspan="5" style="font-size:12px;padding-top:8px"><b>${esc(w.t)}</b></td></tr>`; }
     const d = x.download;
     let act;
-    if (d && d.status === "running") act = `<div class="bar"><i style="width:${d.total ? (d.got / d.total * 100).toFixed(0) : 2}%"></i></div><span class="muted">${fmtBytes(d.got)}${d.total ? " of " + fmtBytes(d.total) : ""}</span>`;
+    if (d && d.status === "queued") act = `<span class="muted">queued</span>`;
+    else if (d && d.status === "running") act = `<div class="bar"><i style="width:${d.total ? (d.got / d.total * 100).toFixed(0) : 2}%"></i></div><span class="muted">${fmtBytes(d.got)}${d.total ? " of " + fmtBytes(d.total) : ""}</span>`;
     else if (x.downloaded) act = `<span class="badge ok">downloaded</span> <button class="small" data-mdel="${esc(x.id)}">Delete</button>`;
     else if (x.manual) act = `<a class="muted" href="${esc(x.manual)}" target="_blank">get it by hand ↗</a>`;
     else act = `<button class="small" data-mdl="${esc(x.id)}">Download</button>`;
     if (d && d.status === "failed") act += ` <span class="err">${esc(d.error)}</span>`;
     rows += `<tr><td><b style="font-family:var(--mono);font-size:12px">${esc(x.id)}</b>${isNew(x) ? ` <span class="badge ok" title="added ${esc(x.added)}">new</span>` : ""}<div class="muted">${esc(x.description)}</div></td>
       <td>${x.scale ? "×" + x.scale : ""}</td><td>${x.label === "GAN" ? `<span class="badge gan">GAN</span>` : `<span class="muted">${esc(x.label)}</span>`}</td>
-      <td class="muted" style="white-space:nowrap">${fmtBytes(x.bytes)}</td><td style="white-space:nowrap">${act}</td></tr>`;
+      <td class="muted" style="white-space:nowrap" title="${x.downloaded ? "on disk" : "to download"}">${x.downloaded ? fmtBytes(x.bytes) : x.download_bytes ? "↓ " + fmtBytes(x.download_bytes) : x.manual || !m.sizing ? "" : "…"}</td><td style="white-space:nowrap">${act}</td></tr>`;
   }
   $("#mBody").innerHTML = rows || `<tr><td class="muted" colspan="5">nothing matches</td></tr>`;
   document.querySelectorAll("[data-mg]").forEach(r => r.onclick = () => {
     const g = r.dataset.mg; if (MFOLD.has(g)) MFOLD.delete(g); else MFOLD.add(g);
     try { localStorage.setItem("faceloop.mfold", JSON.stringify([...MFOLD])); } catch (e) {}
     loadModels(); });
+  document.querySelectorAll("[data-mgdl]").forEach(b => b.onclick = async e => {
+    e.stopPropagation();   // not a fold
+    try { await api("/api/models/download_many", {ids: b.dataset.mgdl.split(",")}); } catch (err) { say(err.message); } loadModels(); });
   document.querySelectorAll("[data-mdl]").forEach(b => b.onclick = async () => {
     try { await api("/api/models/download", {id: b.dataset.mdl}); } catch (e) { say(e.message); } loadModels(); });
   document.querySelectorAll("[data-mdel]").forEach(b => b.onclick = async () => {
     if (!await ask(`Delete the weights of ${b.dataset.mdel}?`, "Delete", true)) return;
     try { await api("/api/models/delete", {id: b.dataset.mdel}); } catch (e) { say(e.message); } loadModels(); });
-  const busy = MODELS.some(x => x.download && x.download.status === "running");
+  showSetupWarning(m.setup_warning);
+  const busy = m.sizing || MODELS.some(x => x.download && ["running", "queued"].includes(x.download.status));
   clearTimeout(mTimer); if (busy && $("#tab-models").classList.contains("on")) mTimer = setTimeout(loadModels, 1000);
+}
+function showSetupWarning(w) {
+  const b = $("#setupWarn");
+  b.style.display = w ? "" : "none"; b.textContent = w ? "⚠ setup" : ""; b.title = w ? w + " (click for the setup check)" : "";
+}
+let chkTimer = null;
+function renderChecks(c) {
+  const rows = c.rows || [];
+  $("#chkTable").style.display = rows.length ? "" : "none";
+  const mark = {ok: `<span class="badge ok">ok</span>`, warn: `<span class="badge preset">warning</span>`, fail: `<span class="badge bad">failed</span>`};
+  $("#chkBody").innerHTML = rows.map(r => `<tr><td style="white-space:nowrap">${mark[r.status]}</td><td style="white-space:nowrap">${esc(r.name)}</td>
+    <td class="muted">${esc(r.detail || "")}${r.fix ? `<div class="err">fix: ${esc(r.fix)}</div>` : ""}</td></tr>`).join("");
+  const bad = rows.filter(r => r.status === "fail").length, warn = rows.filter(r => r.status === "warn").length;
+  $("#chkNote").textContent = c.state === "running" ? "checking…" : c.state === "never" ? $("#chkNote").textContent
+    : `checked ${c.when || ""}: ` + (bad ? `${bad} failed` : "all ok") + (warn ? `, ${warn} warning${warn > 1 ? "s" : ""}` : "");
+  $("#chkBtn").disabled = c.state === "running";
+}
+async function loadChecks() {
+  clearTimeout(chkTimer);
+  let c; try { c = await api("/api/check/status"); } catch (e) { return; }
+  renderChecks(c);
+  if (c.state === "running") chkTimer = setTimeout(loadChecks, 1000);
+  else { try { showSetupWarning((await api("/api/models")).setup_warning); } catch (e) {} }
+}
+let spdTimer = null;
+async function loadSpeed() {
+  clearTimeout(spdTimer);
+  let sp; try { sp = await api("/api/speedtest/status"); } catch (e) { return; }
+  const run = sp.state === "running", mm = Math.floor(sp.seconds / 60), ss = sp.seconds % 60;
+  $("#spdBtn").textContent = run ? "Stop speed tests" : "Run speed tests";
+  $("#spdLog").style.display = sp.lines.length ? "" : "none";
+  $("#spdLog").textContent = sp.lines.join("\n");
+  if (run) $("#spdNote").textContent = `running ${mm}m ${String(ss).padStart(2, "0")}s; the queue waits until it's done`;
+  else if (sp.state !== "idle") $("#spdNote").textContent = {done: "speed tests done: passes now follow their choices",
+    stopped: "speed tests stopped", failed: "the speed tests stopped with an error (see above)"}[sp.state] || sp.state;
+  if (run) spdTimer = setTimeout(loadSpeed, 2000);
+  else if (sp.state === "done") loadEngines();
 }
 async function loadEngines() {
   let e; try { e = await api("/api/models/engines"); } catch (err) { return; }
@@ -2663,6 +2718,12 @@ async function loadEngines() {
     try { await api("/api/models/engines/reset", {id: b.dataset.ereset}); } catch (err) { say(err.message); } loadEngines(); });
 }
 function bindModels() {
+  $("#chkBtn").onclick = async () => { try { renderChecks(await api("/api/check/start", {})); } catch (e) { say(e.message); } loadChecks(); };
+  $("#spdBtn").onclick = async () => {
+    const running = $("#spdBtn").textContent.startsWith("Stop");
+    if (!running && !await ask("Run the speed tests now? They take from several minutes to an hour and use the whole machine; queued passes wait until they finish.", "Run them")) return;
+    try { await api(running ? "/api/speedtest/cancel" : "/api/speedtest/start", {}); } catch (e) { say(e.message); } loadSpeed(); };
+  $("#setupWarn").onclick = () => { document.querySelector('button[data-tab="models"]').click(); };
   $("#mFilter").oninput = loadModels; $("#mShow").onchange = loadModels;
   $("#eResetAll").onclick = async () => {
     if (!await ask("Forget every engine choice and delete the converted networks? They're converted and timed again when next used.", "Clear all")) return;
@@ -2993,7 +3054,7 @@ function showTab(t) {
   if (t === "queue") { loadQueue(); qTimer = setInterval(loadQueue, 1500); }
   if (t === "log") { loadLog().then(() => { const p = $("#logText"); p.scrollTop = p.scrollHeight; }); logTimer = setInterval(loadLog, 2000); }
   if (t === "results") { if (!$("#resOut").value) $("#resOut").value = $("#out").value; loadResults(); }
-  if (t === "models") { loadModels(); loadEngines(); }
+  if (t === "models") { loadModels(); loadEngines(); loadChecks(); loadSpeed(); }
   if (t === "mattes") mtShow();
 }
 
@@ -3005,7 +3066,7 @@ function showTab(t) {
       $("#updNote").title = "a patch was applied here but couldn't be pushed; push it from Terminal in the faceloop folder: git push";
     }
     if (["updating", "stopping", "restarting"].includes(st.state)) { $("#updBtn").disabled = $("#patchBtn").disabled = true; watchUpdate(); } });
-  const m = await api("/api/models"); MODELS = m.models; $("#dev").textContent = "device: " + m.device;
+  const m = await api("/api/models"); MODELS = m.models; $("#dev").textContent = "device: " + m.device; showSetupWarning(m.setup_warning);
   const s = await api("/api/settings");
   $("#src").value = s.source || ""; $("#out").value = s.out || ""; $("#resOut").value = s.out || ""; MT_SAVED = s.matte || null;
   render(); loadPresets(); loadRecent();

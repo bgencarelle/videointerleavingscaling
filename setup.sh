@@ -26,7 +26,13 @@ PYCHECK
 .venv/bin/python -m pip install --upgrade pip
 .venv/bin/python -m pip install -r requirements.txt
 
+if ! xcode-select -p >/dev/null 2>&1; then
+  echo
+  echo "note: Xcode's command line tools aren't installed. EEDI2, NNEDI3, MetalFX and Apple's"
+  echo "upscalers need them; everything else works without. To add them: xcode-select --install"
+fi
+
 echo
-echo "Setup done. Next:"
-echo "  .venv/bin/python -m faceloop models fetch --all"
-echo "  .venv/bin/python -m faceloop selftest"
+echo "Setup done. Next: double-click faceloop.command (or run .venv/bin/python -m faceloop gui)."
+echo "Download AI models when you want them: the Models tab, or the Download button on a step."
+echo "The Models tab's Check setup tests this Mac; Run speed tests times the models you have."

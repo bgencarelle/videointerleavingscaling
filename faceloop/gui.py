@@ -537,6 +537,8 @@ class Queue:
 
 # ----------------------------------------------------------------- app
 class App:
+    LOOK_UP_SIZES = True   # download sizes from the hosts (tests turn it off: no network)
+
     def __init__(self, state_dir: Path | None = None, device=None, presets_dir: Path | None = None):
         self.state_dir = Path(state_dir or REPO / "state")
         self.presets_dir = Path(presets_dir or REPO / "presets")
@@ -560,6 +562,14 @@ class App:
         self.tries: dict = {}
         self._try_lock = threading.Lock()
         self.downloads: dict = {}
+        self._dl_queue: list = []          # group downloads, one after another
+        self._dl_lock = threading.Lock()
+        self.sizes = JsonFile(self.state_dir / "download_sizes.json", {})   # url -> bytes, looked up once
+        self._sizing = False
+        self.checks = JsonFile(self.state_dir / "checks.json", {"state": "never", "rows": []})
+        self._check_lock = threading.Lock()
+        self.speed = {"state": "idle", "lines": [], "code": None, "proc": None}
+        self._speed_lock = threading.Lock()
         self.matte_job: MatteJob | None = None
         self._matte_lock = threading.Lock()
         self.restart = {"state": "idle", "message": "", "boot": BOOT_ID}
@@ -607,9 +617,15 @@ class App:
             rows.append({"id": v.id, "family": v.family, "label": v.label, "scale": v.scale,
                          "description": v.description, "downloaded": self.models.is_downloaded(v.id),
                          "bytes": self.models.disk_bytes(v.id), "manual": manual,
-                         "download": self.downloads.get(v.id), "added": v.added})
+                         "download": self.downloads.get(v.id), "added": v.added,
+                         "download_bytes": None if self.models.is_downloaded(v.id) else self.download_bytes(v.id)})
         from .compress import available, takes_quality, webp_filter_ok
+        if self.LOOK_UP_SIZES and not self._sizing and any(r["download_bytes"] is None and not r["downloaded"] and not r["manual"]
+                                    for r in rows):
+            self._sizing = True
+            threading.Thread(target=self._look_up_sizes, daemon=True, name="sizes").start()
         return {"models": rows, "device": str(self.device), "weights": str(self.models.weights_dir),
+                "setup_warning": self.setup_warning(), "sizing": self._sizing,
                 "compress": list(available()), "compress_quality": [f for f in available() if takes_quality(f)],
                 "webp_filter": webp_filter_ok()}
 
@@ -621,6 +637,8 @@ class App:
             return "a quick try is running"
         if any(e["status"] in ("waiting", "running") for e in self.estimates.values()):
             return "an estimate is running"
+        if self.speed["state"] == "running":
+            return "the speed tests are running"
         return None
 
     # ------------------------------------------------------------- update + restart
@@ -835,9 +853,14 @@ class App:
         if not any("url" in f for f in info.files):
             raise ValueError("this model's weights aren't downloadable here; see its description")
         d = self.downloads.get(mid)
-        if d and d["status"] == "running":
+        if d and d["status"] in ("running", "queued"):
             return d
         d = self.downloads[mid] = {"status": "running", "got": 0, "total": 0, "file": "", "error": None}
+        threading.Thread(target=self._download_one, args=(mid, d), daemon=True, name=f"download-{mid}").start()
+        return d
+
+    def _download_one(self, mid: str, d: dict):
+        d["status"] = "running"
         done_files: dict = {}
 
         def progress(_mid, path, got, total):
@@ -854,8 +877,189 @@ class App:
             except Exception as e:  # noqa: BLE001
                 d["status"], d["error"] = "failed", f"{type(e).__name__}: {e}"
                 self.logbook.add(f"download of {mid} FAILED: {e}", "models")
-        threading.Thread(target=work, daemon=True, name=f"download-{mid}").start()
-        return d
+        work()
+
+    def api_model_download_many(self, body):
+        """Several models (a group on the Models tab), one after another."""
+        ids = [m for m in body["ids"] if m in self.models.catalog and not self.models.is_downloaded(m)
+               and any("url" in f for f in self.models.catalog[m].files)]
+        with self._dl_lock:
+            for mid in ids:
+                d = self.downloads.get(mid)
+                if d and d["status"] in ("running", "queued"):
+                    continue
+                self.downloads[mid] = {"status": "queued", "got": 0, "total": 0, "file": "", "error": None}
+                self._dl_queue.append(mid)
+            start = bool(self._dl_queue) and not any(t.name == "download-group" for t in threading.enumerate())
+        if start:
+            threading.Thread(target=self._download_group, daemon=True, name="download-group").start()
+        return {"queued": ids}
+
+    def _download_group(self):
+        while True:
+            with self._dl_lock:
+                if not self._dl_queue:
+                    return
+                mid = self._dl_queue.pop(0)
+            d = self.downloads.get(mid)
+            if d is not None and d["status"] == "queued":
+                self._download_one(mid, d)
+
+    # ---------------------------------------------------------- download sizes
+    def download_bytes(self, mid: str):
+        """Bytes still to download for a model (None while not looked up yet)."""
+        known = self.sizes.read()
+        total = 0
+        for f in self.models.catalog[mid].files:
+            if "url" not in f or (self.models.weights_dir / f["path"]).exists():
+                continue
+            b = known.get(f["url"])
+            if not b:
+                return None
+            total += b
+        return total
+
+    def _look_up_sizes(self):
+        """Each model file's size from its host (HEAD, or the first byte), once."""
+        import urllib.request
+        try:
+            urls = {f["url"] for v in self.models.catalog.values() for f in v.files if "url" in f}
+            for u in sorted(urls - set(self.sizes.read())):
+                size = None
+                for how in ("HEAD", "RANGE"):
+                    try:
+                        req = urllib.request.Request(u, method="HEAD" if how == "HEAD" else "GET",
+                                                     headers={"User-Agent": "faceloop",
+                                                              **({"Range": "bytes=0-0"} if how == "RANGE" else {})})
+                        with urllib.request.urlopen(req, timeout=20) as r:
+                            if how == "HEAD":
+                                size = int(r.headers.get("Content-Length") or 0) or None
+                            else:
+                                cr = r.headers.get("Content-Range") or ""
+                                size = int(cr.rsplit("/", 1)[1]) if "/" in cr and cr.rsplit("/", 1)[1].isdigit() else None
+                    except Exception:  # noqa: BLE001
+                        size = None
+                    if size and size > 1000:
+                        break
+                    size = None
+                if size:
+                    known = self.sizes.read()
+                    known[u] = size
+                    self.sizes.write(known)
+        finally:
+            self._sizing = False
+
+    # ---------------------------------------------------------- check setup
+    def api_check_start(self, _body):
+        busy = self._busy()
+        if busy:
+            raise ValueError(f"{busy}; check the setup when it's finished")
+        with self._check_lock:
+            if self.checks.read().get("state") == "running" and getattr(self, "_checking", False):
+                return self.checks.read()
+            self._checking = True
+            self.checks.write({"state": "running", "rows": [], "when": time.strftime("%Y-%m-%d %H:%M")})
+
+        def work():
+            from .checks import run_checks
+            rows = []
+
+            def say(r):
+                rows.append(r)
+                self.checks.write({"state": "running", "rows": rows, "when": time.strftime("%Y-%m-%d %H:%M")})
+            try:
+                run_checks(self.device, self.models, say)
+                state = "done"
+            except Exception as e:  # noqa: BLE001
+                rows.append({"name": "the checks themselves", "status": "fail", "detail": f"{type(e).__name__}: {e}",
+                             "fix": "see the log"})
+                state = "done"
+            self.checks.write({"state": state, "rows": rows, "when": time.strftime("%Y-%m-%d %H:%M")})
+            bad = [r["name"] for r in rows if r["status"] == "fail"]
+            self.logbook.add("setup check: " + ("all ok" if not bad else "FAILED " + ", ".join(bad)), "models")
+            self._checking = False
+        threading.Thread(target=work, daemon=True, name="check-setup").start()
+        return self.checks.read()
+
+    def api_check_status(self, _q):
+        c = self.checks.read()
+        if c.get("state") == "running" and not getattr(self, "_checking", False):
+            c = {**c, "state": "stopped"}   # faceloop restarted during it
+        return c
+
+    def setup_warning(self) -> str | None:
+        """For the header: the GPU isn't in use, or the last check failed."""
+        from .checks import gpu_problem
+        why = gpu_problem(self.device)
+        if why:
+            return why
+        c = self.checks.read()
+        bad = [r["name"] for r in c.get("rows", []) if r["status"] == "fail"]
+        if c.get("state") == "done" and bad:
+            return "the last setup check failed: " + ", ".join(bad)
+        return None
+
+    # ---------------------------------------------------------- speed tests
+    def api_speedtest_start(self, _body):
+        busy = self._busy()
+        if busy:
+            raise ValueError(f"{busy}; run the speed tests when it's finished (they need the whole machine)")
+        import sys
+        with self._speed_lock:
+            if self.speed["state"] == "running":
+                return self.speed_status()
+            with self.queue.lock:
+                self.queue.hold = True   # no pass starts while timing
+            log = self.state_dir / "speedtest-gui.log"
+            env = {**os.environ, "FACELOOP_WEIGHTS": str(self.models.weights_dir), "PYTHONUNBUFFERED": "1"}
+            try:
+                log.parent.mkdir(parents=True, exist_ok=True)
+                out = open(log, "w")
+                proc = subprocess.Popen([sys.executable, "-m", "faceloop", "speedtest", "--configure"], cwd=str(REPO),
+                                        env=env, stdout=out, stderr=subprocess.STDOUT)
+            except Exception:
+                with self.queue.lock:
+                    self.queue.hold = False
+                self.queue.wake.set()
+                raise
+            self.speed = {"state": "running", "lines": [], "code": None, "proc": proc, "log": log,
+                          "started": time.time()}
+            self.logbook.add("speed tests started (the queue waits until they finish)", "models")
+
+        def wait():
+            code = proc.wait()
+            out.close()
+            with self._speed_lock:
+                self.speed.update(state="done" if code == 0 else ("stopped" if self.speed.get("cancel") else "failed"),
+                                  code=code, proc=None)
+            with self.queue.lock:
+                self.queue.hold = False
+            self.queue.wake.set()
+            self.logbook.add(f"speed tests {self.speed['state']}", "models")
+        threading.Thread(target=wait, daemon=True, name="speedtest").start()
+        return self.speed_status()
+
+    def speed_status(self) -> dict:
+        sp = self.speed
+        lines = []
+        if sp.get("log"):
+            try:
+                lines = Path(sp["log"]).read_text(errors="replace").splitlines()[-12:]
+            except OSError:
+                pass
+        return {"state": sp["state"], "code": sp.get("code"), "lines": lines,
+                "seconds": round(time.time() - sp["started"]) if sp.get("started") else 0}
+
+    def api_speedtest_status(self, _q):
+        return self.speed_status()
+
+    def api_speedtest_cancel(self, _body):
+        with self._speed_lock:
+            p = self.speed.get("proc")
+            if p is not None:
+                self.speed["cancel"] = True
+                p.terminate()
+        return self.speed_status()
 
     def api_model_delete(self, body):
         mid = body["id"]
@@ -1109,6 +1313,8 @@ class App:
     ESTIMATE_LIMIT = 90.0  # seconds; an estimate is cancelled after this
 
     def api_estimate_start(self, body):
+        if self.speed["state"] == "running":
+            raise ValueError("the speed tests are running; try again when they finish (Models tab)")
         """Start an estimate in the background; poll /api/estimate/status."""
         from .__main__ import EstimateCancelled, bench
         r = Recipe.from_dict(body["recipe"])
@@ -1277,6 +1483,8 @@ class App:
         return {"dir": str(d), "frames": names}
 
     def api_try_start(self, body):
+        if self.speed["state"] == "running":
+            raise ValueError("the speed tests are running; try again when they finish (Models tab)")
         """Run the recipe on a few frames for a few cycles, in the background,
         saving a handful of cycles to look at (state/try/<id>/)."""
         rec = dict(body["recipe"])
@@ -1690,7 +1898,8 @@ GET_ROUTES = {"/api/models": "api_models", "/api/settings": "api_settings", "/ap
               "/api/log": "api_log", "/api/frames": "api_frames", "/api/try/status": "api_try_status",
               "/api/models/engines": "api_model_engines", "/api/results/size": "api_results_size",
               "/api/update/status": "api_update_status", "/api/matte/status": "api_matte_status",
-              "/api/dirs": "api_dirs"}
+              "/api/dirs": "api_dirs", "/api/check/status": "api_check_status",
+              "/api/speedtest/status": "api_speedtest_status"}
 POST_ROUTES = {"/api/pick_folder": "api_pick_folder", "/api/source": "api_source", "/api/session": "api_session",
                "/api/preview": "api_preview", "/api/estimate/start": "api_estimate_start",
                "/api/estimate/cancel": "api_estimate_cancel", "/api/recent/load": "api_recent_load",
@@ -1702,6 +1911,8 @@ POST_ROUTES = {"/api/pick_folder": "api_pick_folder", "/api/source": "api_source
                "/api/try/start": "api_try_start", "/api/try/cancel": "api_try_cancel",
                "/api/models/download": "api_model_download", "/api/models/delete": "api_model_delete",
                "/api/models/engines/reset": "api_model_engines_reset",
+               "/api/models/download_many": "api_model_download_many", "/api/check/start": "api_check_start",
+               "/api/speedtest/start": "api_speedtest_start", "/api/speedtest/cancel": "api_speedtest_cancel",
                "/api/results/note": "api_results_note", "/api/results/delete": "api_results_delete",
                "/api/reveal": "api_reveal", "/api/update": "api_update", "/api/patch": "api_patch",
                "/api/quit": "api_quit",
