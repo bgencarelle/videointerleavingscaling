@@ -1022,7 +1022,7 @@ function recipe() {
 }
 
 function defaultStep(op) {
-  if (op === "model") { const m = MODELS.find(m => m.downloaded && !["dropin", "irn"].includes(m.family)) || MODELS[0]; return {op, model: m ? m.id : ""}; }
+  if (op === "model") { const m = MODELS.find(m => m.downloaded && !["dropin", "irn", "vsr", "face"].includes(m.family)) || MODELS.find(m => !["irn", "vsr", "face"].includes(m.family)); return {op, model: m ? m.id : ""}; }
   if (op === "xbr") return {op, scale: 2};
   if (op === "edi") return {op, method: "dcci", scale: 2};
   if (op === "chroma") return {op, mode: "420"};
@@ -1841,6 +1841,7 @@ function toTools(steps) {
   for (let st of steps || []) {
     st = {...st};
     if (["levels", "composite", "sensor"].includes(st.op)) continue;
+    if (st.op === "model" && ["gfpgan-1.4", "codeformer"].includes(st.model)) st = {op: "face", model: st.model === "codeformer" ? "codeformer" : "gfpgan"};
     if (st.op === "enhance") {
       const mode = st.mode || "unsharp";
       if (mode !== "grain" && (["edge", "soften"].includes(mode) || ["amount", "radius", "threshold", "axis", "channels"].some(k => k in st))) {

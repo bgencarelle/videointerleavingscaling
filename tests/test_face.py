@@ -143,3 +143,17 @@ def test_real_weights_sharpen_a_soft_face(mid):
     assert detail(out) > detail(soft) * 1.15                 # sharper
     assert err(out) < err(soft) * 1.6                         # still the same picture
     assert torch.equal(out[..., :, :20], soft[..., :, :20].mul(255).round().div(255))  # away from the face: untouched
+
+
+def test_face_model_in_an_upscale_step_becomes_a_face_step():
+    """An AI step the page once defaulted to a face model runs as the face step."""
+    r = _rec({"op": "model", "model": "gfpgan-1.4"})
+    assert r.cycles["A"] == [{"op": "face", "model": "gfpgan"}]
+    r = _rec({"op": "model", "model": "codeformer", "width": "loop"})
+    assert r.cycles["A"][0] == {"op": "face", "model": "codeformer"}
+
+
+def test_models_check_runs_a_face_model():
+    mm = _real("codeformer")
+    ok, msg = mm.check("codeformer", torch.device("cpu"))
+    assert ok, msg
