@@ -4,6 +4,7 @@ import re
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -325,6 +326,16 @@ def test_gui_routes(tree, tmp_path):
         with pytest.raises(urllib.error.HTTPError):
             call("/api/matte/check", {**body, "dest": str(tmp_path / "nope")})
         assert len(call("/api/settings")["matte"]["dests"]) == 3
+        # the page's own folder browser (works from other devices, where Finder can't)
+        (parent / "b10").mkdir(); (parent / "b2").mkdir(); (parent / ".hidden").mkdir()
+        r = call("/api/dirs?path=" + urllib.parse.quote(str(parent)))
+        assert r["dirs"] == ["a", "b", "b2", "b10", "c"] and r["parent"] == str(parent.parent) and r["frames"] == 0
+        assert call("/api/dirs?path=" + urllib.parse.quote(str(parent / "a")))["frames"] == N
+        assert call("/api/dirs?path=" + urllib.parse.quote(str(parent / "gone" / "x")))["path"] == str(parent)
+        with pytest.raises(urllib.error.HTTPError):
+            call("/api/dirs?exact=1&path=" + urllib.parse.quote(str(parent / "gone")))
+        with pytest.raises(urllib.error.HTTPError):
+            call("/api/dirs?path=relative")
     finally:
         httpd.shutdown()
 

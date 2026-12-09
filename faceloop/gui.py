@@ -31,7 +31,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from .engine import Controls, describe_recipe, Progress, StopRequested, pick_device, plan_sizes, run_pass, source_identity
-from .imageio import list_frames, probe
+from .imageio import _natural_key, list_frames, probe
 from .matte import CLEAN as MATTE_CLEAN, NUMBER_FROM as MATTE_NUMBER_FROM, MatteJob, plan as matte_plan, recheck as matte_recheck
 from .models import ModelManager
 from .recipe import Recipe, RecipeError
@@ -958,6 +958,32 @@ class App:
             return {"path": None}
         return {"path": r.stdout.strip().rstrip("/")}
 
+    def api_dirs(self, q):
+        """The folders in a folder of this Mac, for the page's own folder
+        browser (which works from other devices too, where Finder can't)."""
+        raw = (q.get("path", [""])[0] or "").strip()
+        d = Path(raw or "~").expanduser()
+        if not d.is_absolute():
+            raise ValueError("type a whole path (starting with / or ~)")
+        d = d.resolve()
+        if q.get("exact") and not d.is_dir():
+            raise ValueError(f"{d} isn't a folder")
+        while not d.is_dir() and d != d.parent:   # a typo or a folder that went: its nearest existing parent
+            d = d.parent
+        try:
+            names = [e.name for e in os.scandir(d) if not e.name.startswith(".") and e.is_dir()]
+        except OSError as e:
+            raise ValueError(f"can't read {d}: {e.strerror or e}")
+        names.sort(key=lambda n: _natural_key(Path(n)))
+        places = [str(Path.home())]
+        vols = Path("/Volumes")
+        if vols.is_dir():
+            places += [str(v) for v in sorted(vols.iterdir()) if v.is_dir() and not v.name.startswith(".")]
+        places.append("/")
+        return {"path": str(d), "parent": str(d.parent) if d != d.parent else None, "dirs": names[:2000],
+                "more": max(0, len(names) - 2000), "frames": len(list_frames(d)), "places": places,
+                "finder": platform.system() == "Darwin"}
+
     # ---------------------------------------------------------- mattes
     @staticmethod
     def _matte_clean(body) -> tuple[int, int]:
@@ -1657,7 +1683,8 @@ GET_ROUTES = {"/api/models": "api_models", "/api/settings": "api_settings", "/ap
               "/api/estimate/status": "api_estimate_status", "/api/recent": "api_recent",
               "/api/log": "api_log", "/api/frames": "api_frames", "/api/try/status": "api_try_status",
               "/api/models/engines": "api_model_engines", "/api/results/size": "api_results_size",
-              "/api/update/status": "api_update_status", "/api/matte/status": "api_matte_status"}
+              "/api/update/status": "api_update_status", "/api/matte/status": "api_matte_status",
+              "/api/dirs": "api_dirs"}
 POST_ROUTES = {"/api/pick_folder": "api_pick_folder", "/api/source": "api_source", "/api/session": "api_session",
                "/api/preview": "api_preview", "/api/estimate/start": "api_estimate_start",
                "/api/estimate/cancel": "api_estimate_cancel", "/api/recent/load": "api_recent_load",

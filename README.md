@@ -105,6 +105,10 @@ just `faceloop status`, `faceloop update`, `faceloop link`, from any folder.
 - `log`: follows the log (Ctrl-C stops following, not faceloop)
 - `link`: the links with the access key, again
 
+**Choose…** buttons open the page's own folder browser, which shows the Mac's
+folders from any device; type or paste a path at its top (Enter opens it), or
+jump to Home or a drive under /Volumes. On the Mac itself it also has **Finder…**.
+
 `./faceloop.sh start --local` serves this Mac only. Its terminal output
 goes to `state/gui-terminal.txt`. The same steps without the script:
 `.venv/bin/python -m faceloop stop`, `status` and `update` (`--no-pull` just
