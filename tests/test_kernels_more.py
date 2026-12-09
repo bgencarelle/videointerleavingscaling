@@ -101,3 +101,11 @@ def test_fit_in_a_recipe():
     assert _step_slug({"op": "resize", "method": "fit_lanczos", "width": 32}).startswith("fitlanc")
     with pytest.raises(RecipeError):
         Recipe.from_dict({**base, "lead_in": [{"op": "resize", "method": "fit_bicubic", "width": 64, "fixed_point": True}]})
+
+
+def test_removed_face_step_is_dropped():
+    from faceloop.recipe import Recipe
+    r = Recipe.from_dict({"lead_in": [{"op": "resize", "method": "area", "width": 32}], "pattern": ["A"],
+                          "iterations": 2, "save_every": 2, "finish": [],
+                          "cycles": {"A": [{"op": "face", "model": "gfpgan"}, {"op": "resize", "method": "area", "width": 16}]}})
+    assert [s["op"] for s in r.cycles["A"]] == ["resize"]

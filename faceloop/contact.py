@@ -85,9 +85,6 @@ def step_label(s: dict) -> str:
     if op == "enhance":
         from .enhance import describe as enhance_describe
         return enhance_describe(s)
-    if op == "face":
-        from .face import describe as face_describe
-        return face_describe(s)
     if op == "vsr":
         mem = s.get("memory", 1)
         return f"{s.get('model', 'basicvsr-reds4')} x4{' mem ' + str(mem) if mem != 1 else ''}->{ws or 'native'}"

@@ -607,7 +607,7 @@ def _configure(args) -> int:
     signal.signal(signal.SIGINT, signal.SIG_DFL)   # Ctrl-C stops it, even inside Core ML
     mm = ModelManager()
     have = sorted(m for m in mm.catalog if mm.is_downloaded(m))
-    image = [m for m in have if mm.catalog[m].family not in ("irn", "vsr", "face")]
+    image = [m for m in have if mm.catalog[m].family not in ("irn", "vsr")]
     sizes = ([Size(*map(int, z.lower().split("x"))) for z in args.sizes.split(",")] if args.sizes
              else [Size(1080, 1440), Size(1616, 2160)])
     t0 = time.time()
