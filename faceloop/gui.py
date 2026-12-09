@@ -32,7 +32,7 @@ from urllib.parse import parse_qs, urlparse
 
 from .engine import Controls, describe_recipe, Progress, StopRequested, pick_device, plan_sizes, run_pass, source_identity
 from .imageio import list_frames, probe
-from .matte import CLEAN as MATTE_CLEAN, MatteJob, plan as matte_plan, recheck as matte_recheck
+from .matte import CLEAN as MATTE_CLEAN, NUMBER_FROM as MATTE_NUMBER_FROM, MatteJob, plan as matte_plan, recheck as matte_recheck
 from .models import ModelManager
 from .recipe import Recipe, RecipeError
 from .sizes import Size
@@ -964,12 +964,20 @@ class App:
         c = body.get("clean")
         return (int(c[0]), int(c[1])) if isinstance(c, list) and len(c) == 2 else MATTE_CLEAN
 
+    @staticmethod
+    def _matte_number(body) -> int | None:
+        if body.get("number") is False:
+            return None
+        n = body.get("number_from")
+        return MATTE_NUMBER_FROM if n in (None, "") else int(n)
+
     def _matte_plan(self, body) -> dict:
         return matte_plan(body.get("matte", ""), body.get("parent", ""),
                           body.get("keep_suffix") or "float", body.get("cut_suffix") or "face",
-                          self._matte_clean(body))
+                          self._matte_clean(body), self._matte_number(body))
 
-    MATTE_KEYS = ("matte", "parent", "keep_suffix", "cut_suffix", "format", "effort", "clean", "recover", "skip_done", "test")
+    MATTE_KEYS = ("matte", "parent", "keep_suffix", "cut_suffix", "format", "effort", "clean", "number", "number_from",
+                  "recover", "skip_done", "test")
 
     def api_matte_check(self, body):
         """What a run would make, and whatever stops it (counts, sizes)."""
@@ -985,7 +993,7 @@ class App:
             raise ValueError("folders must be a list of folder names")
         return matte_recheck(body.get("matte", ""), body.get("parent", ""), rels,
                              body.get("keep_suffix") or "float", body.get("cut_suffix") or "face",
-                             self._matte_clean(body))
+                             self._matte_clean(body), self._matte_number(body))
 
     def api_matte_start(self, body):
         with self._matte_lock:

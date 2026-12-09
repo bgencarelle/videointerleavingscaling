@@ -7,3 +7,4 @@ runs/
 *.part
 .DS_Store
 state/
+number-folders-undo-*.sh

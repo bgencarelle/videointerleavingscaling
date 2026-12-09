@@ -61,10 +61,19 @@ many frames as the matte at the matte's size (after adding or fixing
 frames, **Check again** looks only at the folders that didn't match);
 **Cut** (with progress: percent, time left, frames a second, the
 matte frame it's on and a bar for each folder) writes
-`<parent>float/afloat …` (alpha = matte) and `<parent>face/aface …` (alpha =
-matte inverted) next to the parent, as WebP at 95% (the default; **effort** 0 is fastest,
+`<parent>float/255_24_a, 255_25_b …` (alpha = matte) and `<parent>face/24_a,
+25_b …` (alpha = matte inverted) next to the parent, the folders numbered by
+creation date, oldest first, from 24 (the start and on/off are in the tab), as WebP at 95% (the default; **effort** 0 is fastest,
 1 the default), lossless WebP or PNG. It uses every core unless Queue's
 "Spare for other apps" is set.
+
+**Numbering folders cut before the numbering existed:** double-click
+`number-folders.command` (or run `./number-folders.command`). It asks for
+the source folder (the originals), the float and face folders and the first
+number (24), numbers the source's subfolders by creation date exactly as
+the Mattes tab does, shows every rename (`b` → `255_24_b` in float, `24_b`
+in face), lets you leave folders out, and renames only when you say y. It
+writes an undo script next to itself.
 
 **Over ssh:** `faceloop.sh` in the faceloop folder runs it as a background
 service that keeps running after you log out:
