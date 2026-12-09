@@ -423,6 +423,11 @@ A recipe is a JSON file with three parts:
   JPEG-robust).
 - `{"op": "chroma", "mode": "420"}`: colour resolution reduced like a video
   codec: `422`, `420`, `411` (DV), `410` (YUV9). Optional `"matrix": "709"`.
+  `"up"` is how the colour comes back to full size: `"nearest"` (the
+  default: each block repeats its colour, blocky colour edges), `"bilinear"`
+  (blended between block centres, as players and JPEG decoders do) or
+  `"cosited"` (MPEG-2 / H.264's siting: the colour samples on each block's
+  first column, made with a tent filter as encoders do, blended between).
   The size doesn't change, so there's no width.
 - `{"op": "colour", "mode": "negative"}`: a colour conversion. The steps after
   it work on the converted picture, and the part (lead-in, cycle, finish)
@@ -491,7 +496,13 @@ A recipe is a JSON file with three parts:
   (Gaussian blur: `sigma` 0.5, `sigmaV` -1 = the same, `steps` 1-6) and
   `cas` (ffmpeg's port of AMD's contrast-adaptive sharpening: `strength`
   0-1, 0.5 here; ffmpeg's own 0 changes almost nothing). In a loop it
-  compounds. Recipes saved with the earlier edge, unsharp or soften modes
+  compounds. `"mode": "grain"` adds film grain (made here, not by ffmpeg):
+  `amount` (its spread in 8-bit levels, 0-64, 4), `size` (grain width in
+  pixels, 0-8, 0 = one pixel), `colour` (0 = brightness only, up to 1 = as
+  much again in each channel on its own), `midtones` (0-1, 0.5: less grain
+  near black and white, as on film). Each frame gets new grain in every
+  cycle and at every save's finish, drawn from its place in the sequence
+  and the cycle, so a rerun gives the same picture. Recipes saved with the earlier edge, unsharp or soften modes
   load as the nearest ffmpeg filter (the matrix sized from the old radius,
   along the old direction); levels, composite and camera sensor steps,
   taken out for being emulations rather than existing tools, are dropped.
@@ -499,6 +510,34 @@ A recipe is a JSON file with three parts:
   Kernel take `"blur"`: 0.5-2, 1 by default; below 1 the filter is narrower
   (sharper, tighter and stronger halos), above 1 wider (softer). The page's
   "+ sharpen" button on a resize adds an unsharp step right after it.
+- The resizes that overshoot at edges (bicubic, the Lanczos family,
+  Mitchell, Magic Kernel, the EWA filters, DCT, FFT, wavelet 9/7) take
+  `"antiring"`: 0 (off, the default) to 1. Each new pixel is clamped between
+  the darkest and brightest input pixels it comes from (the two around it
+  each way when enlarging, the ones it covers when shrinking), as mpv and
+  libplacebo do. In a loop, overshoot compounds into halos and harsh edges:
+  40 cycles of Lanczos down and up on hard-edged shapes went to 118% of the
+  source's contrast and 146% of its fine detail; 0.75 kept the contrast at
+  100% with no build-up; 1 is the most faithful but slowly softens.
+- Ramps: a step's setting can move over the run. `"ramp": {"quality":
+  {"to": 20, "cycles": 40}}` on a JPEG step written with `"quality": 80`
+  runs cycle 1 (and the lead-in) at 80, moves in a straight line, reaches 20
+  at cycle 40 and keeps it after; the finish at a save uses the value of the
+  cycle it saves. Because the value is tied to the cycle, not to how many
+  cycles the pass has, making a pass longer later never changes what an
+  earlier cycle made. What can ramp: compression `quality`; enhance `la`,
+  `ca`, `sigma`, `strength` and grain's `amount`, `size`, `colour`,
+  `midtones`; resize `blur` and `antiring`. The start value must be written
+  on the step, and both ends are checked like any setting. The hold
+  strength ramps the same way with `"hold_ramp"`. The page's "ramp…" button
+  on a step sets one.
+- `"soft_clip"` (recipe-wide, 0 to 16 levels; 0, cut flat, by default):
+  what a resize sends past black or white is rolled off smoothly over the
+  last few levels (tanh) instead of cut flat, so a halo keeps a gentle
+  shoulder rather than a flat plateau. It gives up a little range: over a
+  loop black and white settle at 1 and 254 with 4 levels, 4 and 251 with 8,
+  about 10 and 246 with 16. In linear light the knees sit where those
+  stored levels fall. Only resizes; other steps are cut flat as before.
 - Fixed-point resizes take `"phase_bits"` (1-8, 4 by default) and
   `"coef_bits"` (2-12, 6 by default). The saved frames' WebP quality
   (`"output": {"quality": 95, "sharp_yuv": true}`) is set under Finish.
@@ -555,8 +594,8 @@ A recipe is a JSON file with three parts:
   step whose point is the colour (GIF, 16-bit colour, fixed palettes, fax)
   or one that only turns or mirrors.
   - `"source"`: after every step, in the lead-in and finish too, the
-    frame's coarse colour (averages over blocks about 1/8 of the smallest
-    width the step meets, in the stored values) is put back to the frame's
+    frame's coarse colour (averages over blocks of 8 pixels at the smaller
+    size the step meets, in the stored values) is put back to the frame's
     own source, area-scaled to the step's size (and turned or mirrored as
     the frame is), as whole levels on a share of the pixels; detail, edges
     and noise stay the step's. The reference is read once at the start of
@@ -568,11 +607,32 @@ A recipe is a JSON file with three parts:
     name.
   - `"classic"` (the old style): after every step in the cycles (the
     lead-in and finish run once, so they're left alone), the frame's coarse
-    colour (averages over blocks about 1/8 of its width, in the light the
+    colour (averages over blocks of 8 pixels, in the light the
     resizes blend in; the stored values for codecs and filters) is put back
     to the step's input, as whole levels on a share of the pixels (an 8×8
     ordered dither, shifted each cycle); detail, edges and noise stay the
     step's.
+  - With `"source"` or `"classic"`: `hold_space` is what is put back:
+    `"rgb"` (all of it, the default), `"colour"` (hue and saturation only, in
+    OKLab: light and dark areas move freely, so contrast and tone changes get
+    through; on strongly saturated pictures the loop also pales a lot, the
+    lightness can run off: hold all of it there) or `"lightness"` (OKLab L
+    only: the colours drift). `hold_strength` (0-100, 100 by default) is the
+    share of each step's drift taken back; it works every step, so even 50
+    stays close and 10 takes back about half over a long loop;
+    `"hold_ramp": {"to": 0, "cycles": 40}` moves it (see ramps). `hold_block`
+    (4, 8, 16 or 32 pixels, 8 by default) is the size of the blocks whose
+    averages are held; smaller holds finer colour areas but fights the steps
+    more. `hold_detail` (0-100, 0 = off; the source hold only): the colour
+    hold keeps each block's average, so contrast between areas stays, but the
+    finest detail (the frame minus a slight blur) still wears away; this
+    scales it back, block by block, toward how much of it the source has at
+    the step's size, never past the source's own amount. It puts back the
+    amount, not the detail itself: what's left is sharpened, and on fine
+    grain it makes new grain. A loop smaller than the source can't hold
+    detail finer than its own pixels. The source's lightness is read once at
+    up to 512 px wide for it (in `.work/`). Each adds to the name when it
+    isn't the default (`holdC`, `h50`, `b4`, `d50`).
   - `"curves"`: at the end of each cycle, ffmpeg's curves filter pulls each
     channel's tones (the levels below which 1, 10, 25, 50, 75, 90 and 99% of
     the pixels sit) back toward the frame's as the lead-in left it, by at
@@ -664,8 +724,27 @@ runs/
                             (its name and code, or just the code) and the cycle, so a copied loop still says what made it
                             (passes begun before this keep plain c0025/)
       recipe.json           every setting + versions + model checksums
+      drift.json            drift readings: each save against its source (below)
       log.txt
 ```
+
+**Drift readings:** at every save, up to 16 frames spread through the
+sequence are compared with their own source frame (both scaled to 512 px
+wide), in OKLab, a perceptual colour space. Results shows them per pass (the
+latest save on one line, every save in a table), Quick try under its strip,
+and the log after each save:
+
+- **colour**: how far the coarse colour (hue and saturation) moved, ×100,
+  averaged over blocks about 1/16 of the width; **worst areas** the 95th
+  percentile. Under 1 can't be seen; about 2 shows side by side.
+- **tone**: the same for the blocks' lightness (light and dark areas moving).
+- **lightness**: the average change, + brighter, − darker.
+- **saturation**, **contrast** (the spread of lightness), **texture**
+  (mid-sized detail, local contrast) and **detail** (the finest): % of the
+  source's. A loop smaller than the source can't keep detail finer than its
+  own pixels, so detail reads low there whatever holds it.
+- **SSIM**: structural similarity of the lightness (1 = the same).
+- **shift**: how far the picture moved, in source pixels (to about a tenth).
 
 ## Tests
 

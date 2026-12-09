@@ -472,3 +472,47 @@ def _ewa(self, x: torch.Tensor, width: int, height: int, method: str, antialias:
 
 KernelResizer._ewa = _ewa
 KernelResizer.EWA_BYTES = 256 * 1024 ** 2
+
+
+# ------------------------------------------------------------- anti-ringing
+def _axis_ranges(n_in: int, n_out: int, device) -> tuple[torch.Tensor, torch.Tensor]:
+    """For each output position along one axis, the first and last input
+    positions it draws on: shrinking, the input pixels it covers; enlarging,
+    the two around it."""
+    o = torch.arange(n_out, device=device, dtype=torch.float64)
+    s = n_in / n_out
+    if n_out < n_in:
+        a = torch.floor(o * s)
+        b = torch.ceil((o + 1) * s) - 1
+    else:
+        u = (o + 0.5) * s - 0.5
+        a = torch.floor(u)
+        b = a + 1
+    return a.clamp(0, n_in - 1).long(), b.clamp(0, n_in - 1).long()
+
+
+def _axis_minmax(lo: torch.Tensor, hi: torch.Tensor, n_out: int, dim: int) -> tuple[torch.Tensor, torch.Tensor]:
+    a, b = _axis_ranges(lo.shape[dim], n_out, lo.device)
+    span = int((b - a).max()) + 1
+    mn = mx = None
+    for k in range(span):
+        idx = torch.minimum(a + k, b)
+        l, h = lo.index_select(dim, idx), hi.index_select(dim, idx)
+        mn = l if mn is None else torch.minimum(mn, l)
+        mx = h if mx is None else torch.maximum(mx, h)
+    return mn, mx
+
+
+def antiring(y: torch.Tensor, x: torch.Tensor, strength: float) -> torch.Tensor:
+    """y (a resize of x) with its overshoot taken back: each output pixel
+    clamped between the darkest and brightest input pixels it draws on (the
+    two around it each way when enlarging, the ones it covers when
+    shrinking), by `strength` (0..1), as mpv / libplacebo's antiringing.
+    Halos and dark rims at edges come from sharp filters (Lanczos, the
+    cubics, EWA) overshooting; in a loop they compound and eat contrast."""
+    if strength <= 0:
+        return y
+    lo, hi = _axis_minmax(x, x, y.shape[-1], -1)
+    lo, hi = _axis_minmax(lo, hi, y.shape[-2], -2)
+    c = torch.minimum(torch.maximum(y, lo), hi)
+    return c if strength >= 1 else y + (c - y) * strength

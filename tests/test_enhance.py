@@ -147,3 +147,67 @@ def test_filters_in_ffmpegs_order():
         assert run(a, chain).shape == a.shape, chain
     pal = np.random.default_rng(2).integers(0, 255, (16, 16, 3), dtype=np.uint8)
     assert run(a, [("paletteuse", {})], second=pal).shape == a.shape
+
+
+def test_filter_graphs_leave_no_threads_behind():
+    """Each graph filters on its own thread: ffmpeg's default (a pool of a
+    thread per core, freed only when Python's cycle collector next ran) piled
+    up thousands of idle threads over a pass and killed the process on macOS."""
+    import os
+    import numpy as np
+    import pytest
+    from faceloop import ffilter
+    if not os.path.isdir("/proc/self/task"):
+        pytest.skip("counts threads through /proc")
+    a = (np.random.default_rng(0).random((64, 96, 3)) * 255).astype(np.uint8)
+    ffilter.run(a, [("unsharp", {})])
+    before = len(os.listdir("/proc/self/task"))
+    for _ in range(40):
+        for f in (("unsharp", {}), ("gblur", {"sigma": 2}), ("cas", {"strength": 0.5})):
+            ffilter.run(a, [f])
+    assert len(os.listdir("/proc/self/task")) <= before + 2
+
+
+def test_grain_is_fresh_each_frame_and_cycle_and_repeatable():
+    import torch
+    from faceloop.enhance import grain, describe
+    from faceloop.recipe import Recipe
+    x = torch.full((3, 3, 32, 40), 0.5)
+    st = {"op": "enhance", "mode": "grain", "amount": 8}
+    a = grain(x, st, cycle=1, frame0=0)
+    d = a - x
+    assert abs(d.std().item() * 255 - 8) < 1.0                         # the spread asked for, mid-grey
+    assert not torch.equal(d[0], d[1])                                 # each frame its own
+    assert torch.equal(a, grain(x, st, cycle=1, frame0=0))             # a rerun: the same
+    assert not torch.equal(a, grain(x, st, cycle=2, frame0=0))         # the next cycle: new
+    assert torch.equal(a[1:], grain(x[1:], st, cycle=1, frame0=1))     # by place, whatever the batch
+    assert (d[:, 0] - d[:, 1]).abs().max() < 1e-6                      # colour 0: grey grain
+    c = grain(x, {**st, "colour": 1}, 1, 0) - x
+    assert (c[:, 0] - c[:, 1]).abs().max() > 0.01
+    wide = grain(x, {**st, "size": 3}, 1, 0) - x
+    nb = lambda t: (t[..., 1:] * t[..., :-1]).mean() / (t * t).mean()   # noqa: E731
+    assert nb(wide) > 0.5 > abs(nb(d))                                  # wider grains: neighbours alike
+    dark = grain(torch.full((1, 3, 32, 40), 0.03), st, 1, 0) - 0.03
+    assert dark.abs().mean() < d.abs().mean() * 0.6                    # midtones: less near black
+    assert describe(st) == "grain 8"
+    r = Recipe.from_dict({"lead_in": [], "cycles": {"A": [{"op": "resize", "method": "area", "width": 32}, st]},
+                          "pattern": ["A"], "iterations": 2, "save_every": 2, "finish": []})
+    assert "grain" in r.slug()
+
+
+def test_grain_in_a_pass_reruns_the_same(tmp_path):
+    import numpy as np
+    import torch
+    from PIL import Image
+    from faceloop.engine import run_pass, save_dir
+    from tests.test_core import _make_source, _recipe
+    src, _ = _make_source(tmp_path, n=6)
+    g = {"op": "enhance", "mode": "grain", "amount": 6, "size": 1}
+    r = _recipe(cycles={"A": [{"op": "resize", "method": "area", "width": 16},
+                              {"op": "resize", "method": "lanczos", "width": "loop"}, g]},
+                pattern=["A"], iterations=4, save_every=2, finish=[g])
+    one = run_pass(r, src, tmp_path / "a", device=torch.device("cpu"), batch_size=4)
+    two = run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), batch_size=3)
+    load = lambda f: [np.asarray(Image.open(p)) for p in sorted(save_dir(f, 4).iterdir())]   # noqa: E731
+    a, b = load(one.folder), load(two.folder)
+    assert len(a) == 6 and all(np.array_equal(x, y) for x, y in zip(a, b))   # however it's batched

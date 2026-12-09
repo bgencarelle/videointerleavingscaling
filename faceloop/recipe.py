@@ -83,6 +83,9 @@ from typing import Any
 # Bump when pixel output for the same recipe would change.
 ENGINE_PIXELS_VERSION = 5
 
+# resizes that overshoot at edges (negative lobes): anti-ringing is offered for these
+RINGING = ("bicubic", "lanczos", "lanczos2", "lanczos4", "lanczos8", "mitchell", "magic",
+           "ewa_lanczos", "ewa_robidoux", "ewa_robidouxsharp", "dct", "fft", "wavelet97")
 BLURRABLE = ("bilinear", "bicubic", "lanczos", "lanczos2", "lanczos4", "lanczos8", "mitchell", "bspline", "hermite", "magic")
 KERNEL_SHORT = {"nearest": "near", "area": "area", "bilinear": "bil",
                 "bicubic": "bic", "lanczos": "lanc", "dpid": "dpid", "perceptual": "perc",
@@ -108,6 +111,11 @@ def use_twins(steps) -> list[dict]:
         out.append(st)
     return out
 HOLD_METHODS = ("source", "classic", "curves", "grey", "grayworld", "off")
+# the source and old-style holds (engine.hold_colour) also take:
+HOLD_SPACES = ("rgb", "colour", "lightness")   # what is held: all of it, the colour only (OKLab a, b), the lightness only (OKLab L)
+HOLD_BLOCKS = (4, 8, 16, 32)                    # block size, in pixels at the smaller size the step meets: smaller holds finer
+SOFT_CLIP_MAX = 16
+HOLD_DEFAULTS = {"hold_space": "rgb", "hold_strength": 100, "hold_block": 8, "hold_detail": 0, "hold_ramp": None}   # hold_detail: the source hold only
 
 
 def _hold_as_saved(d: dict) -> tuple[str, object]:
@@ -148,7 +156,8 @@ def to_existing_tools(steps) -> list[dict]:
             continue
         if op == "enhance":
             mode = st.get("mode", "unsharp")
-            old = mode in ("edge", "soften") or bool({"amount", "radius", "threshold", "axis", "channels"} & set(st))
+            old = mode != "grain" and (mode in ("edge", "soften")
+                                       or bool({"amount", "radius", "threshold", "axis", "channels"} & set(st)))
             if old:
                 edge = mode == "edge"
                 amount = float(st.get("amount", {"edge": 1.0, "soften": 1.0, "cas": 0.5}.get(mode, 0.5)))
@@ -279,6 +288,12 @@ class Recipe:
     land_on_source: bool = True     # finish ends with an area resize to the source size
     colour_hold: int = 3            # curves: levels each cycle's tones may be pulled back toward where the loop starts (hold.py)
     hold_method: str = "source"     # the colour hold: source | classic | curves | grey | grayworld | off (engine.py, hold.py)
+    hold_space: str = "rgb"         # source / old-style hold: what it holds (HOLD_SPACES)
+    hold_strength: int = 100        # source / old-style hold: how much of the drift it takes back, %
+    hold_block: int = 8             # source / old-style hold: block size, pixels at the smaller size a step meets
+    hold_detail: int = 0            # source hold: % of each block's detail put back toward the source's (0: off)
+    hold_ramp: dict | None = None   # source / old-style hold: {"to": %, "cycles": n}, the strength reaching that by cycle n
+    soft_clip: int = 0              # resizes: overshoot past black and white rolled off over this many levels (0: cut flat)
 
     # ------------------------------------------------------------------ io
     @classmethod
@@ -293,7 +308,7 @@ class Recipe:
             d["cycles"] = {k: tools(use_twins(split_landing(v))) for k, v in d["cycles"].items()}
         known = {"lead_in", "cycles", "pattern", "iterations", "save_every", "finish",
                  "rounding", "light", "precision", "output", "name", "land_on_source",
-                 "colour_hold", "hold_method"}
+                 "colour_hold", "hold_method", "soft_clip", *HOLD_DEFAULTS}
         extra = set(d) - known - {"version", "code", "slug", "engine", "source"}
         if extra:
             raise RecipeError(f"unknown recipe keys: {sorted(extra)}")
@@ -314,8 +329,11 @@ class Recipe:
             output=dict(d.get("output") or {"format": "webp", "quality": 95, "sharp_yuv": True}),
             name=d.get("name", ""),
             land_on_source=bool(d.get("land_on_source", True)),
+            soft_clip=d.get("soft_clip", 0),
         )
         r.hold_method, r.colour_hold = _hold_as_saved(d)
+        for k, v in HOLD_DEFAULTS.items():
+            setattr(r, k, d.get(k, v))
         r.validate()
         return r
 
@@ -337,6 +355,8 @@ class Recipe:
             "land_on_source": self.land_on_source,
             "hold_method": self.hold_method,
             "colour_hold": self.colour_hold,
+            **{k: getattr(self, k) for k in HOLD_DEFAULTS},
+            "soft_clip": self.soft_clip,
             "rounding": self.rounding,
             "light": self.light,
             "precision": self.precision,
@@ -398,6 +418,20 @@ class Recipe:
         from .hold import WINDOW_MAX
         if self.hold_method not in HOLD_METHODS:
             raise RecipeError(f"hold_method must be one of {', '.join(HOLD_METHODS)}")
+        if self.hold_space not in HOLD_SPACES:
+            raise RecipeError(f"hold_space must be one of {', '.join(HOLD_SPACES)}")
+        if not isinstance(self.hold_strength, int) or isinstance(self.hold_strength, bool) or not 0 <= self.hold_strength <= 100:
+            raise RecipeError("hold_strength is how much of the drift the hold takes back: 0 to 100 (%)")
+        if not isinstance(self.hold_detail, int) or isinstance(self.hold_detail, bool) or not 0 <= self.hold_detail <= 100:
+            raise RecipeError("hold_detail is how much of each block's detail is put back toward the source's: 0 (off) to 100 (%)")
+        if not isinstance(self.soft_clip, int) or isinstance(self.soft_clip, bool) or not 0 <= self.soft_clip <= SOFT_CLIP_MAX:
+            raise RecipeError(f"soft_clip is how many levels from black and white overshoot is rolled off over: "
+                              f"0 (cut flat) to {SOFT_CLIP_MAX}")
+        if self.hold_ramp is not None:
+            from .ramp import check_hold
+            check_hold(self.hold_ramp)
+        if self.hold_block not in HOLD_BLOCKS:
+            raise RecipeError(f"hold_block must be one of {', '.join(map(str, HOLD_BLOCKS))}")
         if not isinstance(self.colour_hold, int) or isinstance(self.colour_hold, bool) or not 1 <= self.colour_hold <= WINDOW_MAX:
             raise RecipeError(f"colour_hold is the levels the curves hold may pull a cycle back: 1 to {WINDOW_MAX}")
         if not isinstance(self.finish, list):
@@ -412,7 +446,15 @@ class Recipe:
             if not isinstance(self.output.get("sharp_yuv", True), bool):
                 raise RecipeError("output sharp_yuv is true or false")
         from .kernels import METHODS
+        from .ramp import check as ramp_check, ends as ramp_ends
+        checks = []
         for where, s in self.all_steps():
+            if "ramp" in s:
+                ramp_check(s, where)
+                checks += [(where + (" (at the ramp's end)" if k else ""), e) for k, e in enumerate(ramp_ends(s))]
+            else:
+                checks.append((where, s))
+        for where, s in checks:
             for key in ("method", "model", "down"):
                 if s.get(key) in REMOVED:
                     raise RecipeError(f"{where}: {REMOVED[s[key]]}")
@@ -448,6 +490,12 @@ class Recipe:
                         raise RecipeError(f"{where}: sharper/softer (blur) is only for {', '.join(BLURRABLE)}")
                     if not isinstance(b, (int, float)) or isinstance(b, bool) or not 0.5 <= b <= 2.0:
                         raise RecipeError(f"{where}: blur must be 0.5 (sharper) to 2 (softer)")
+                if "antiring" in s:
+                    a = s["antiring"]
+                    if s.get("method") not in RINGING:
+                        raise RecipeError(f"{where}: anti-ringing is only for {', '.join(RINGING)}")
+                    if not isinstance(a, (int, float)) or isinstance(a, bool) or not 0 <= a <= 1:
+                        raise RecipeError(f"{where}: antiring must be 0 (off) to 1 (full)")
                 if s.get("method") == "perceptual" and s.get("patch", 2) not in (2, 3, 4):
                     raise RecipeError(f"{where}: perceptual patch must be 2, 3 or 4")
                 if s.get("method") == "dpid":
@@ -567,11 +615,13 @@ class Recipe:
                 if w is not None:
                     raise RecipeError(f"{where}: a colour step keeps the size, so it takes no width")
             elif op == "chroma":
-                from .chroma import MATRICES, MODES
+                from .chroma import MATRICES, MODES, UPS
                 if s.get("mode", "420") not in MODES:
                     raise RecipeError(f"{where}: chroma mode must be one of {sorted(MODES)}")
                 if s.get("matrix", "601") not in MATRICES:
                     raise RecipeError(f"{where}: chroma matrix must be one of {sorted(MATRICES)}")
+                if s.get("up", "nearest") not in UPS:
+                    raise RecipeError(f"{where}: chroma up must be one of {', '.join(UPS)}")
                 if w is not None:
                     raise RecipeError(f"{where}: a chroma step keeps the size, so it takes no width")
             else:
@@ -596,7 +646,16 @@ class Recipe:
             **({"precision": self.precision} if self.model_ids() else {}),
             # only matters with AI steps; recipes without any keep their old codes
             **({"colour_hold": self._hold_ident()} if self.holds_colour() else {}),
+            # absent when off (the default) so old codes stay
+            **({"soft_clip": self.soft_clip} if self.soft_clip else {}),
         }
+
+    def hold_strength_at(self, cycle: int) -> int:
+        """The hold strength in that cycle (hold_ramp moves it; 0: the lead-in)."""
+        if not self.hold_ramp:
+            return self.hold_strength
+        from .ramp import at
+        return int(round(at(self.hold_strength, self.hold_ramp["to"], self.hold_ramp["cycles"], cycle)))
 
     def uses_ai(self) -> bool:
         """Any AI model, IRN or video AI step."""
@@ -605,8 +664,17 @@ class Recipe:
     def _hold_ident(self):
         """The colour hold as it counts for the folder code. The old-style hold
         keeps the value it always had (true), so its passes keep their codes."""
-        return {"classic": True, "off": False, "source": "every step toward the source, scaled", "curves": f"per cycle toward lead-in, {self.colour_hold}",
+        base = {"classic": True, "off": False, "source": "every step toward the source, scaled, rounded", "curves": f"per cycle toward lead-in, {self.colour_hold}",
                 "grey": "grey balance per cycle toward lead-in", "grayworld": "ffmpeg grayworld per cycle"}[self.hold_method]
+        extra = self._hold_extras()
+        return {"method": base, **extra} if extra else base   # only what differs: old codes stay
+
+    def _hold_extras(self) -> dict:
+        """The source / old-style hold's settings that differ from the defaults."""
+        if self.hold_method not in ("source", "classic"):
+            return {}
+        return {k: getattr(self, k) for k, v in HOLD_DEFAULTS.items()
+                if getattr(self, k) != v and (k != "hold_detail" or self.hold_method == "source")}
 
     def holds_colour(self) -> bool:
         """Any step or cycle the colour hold runs on: the old-style hold runs
@@ -653,6 +721,13 @@ class Recipe:
         if self.holds_colour():
             flags += {"off": ["drift"], "classic": [], "source": ["src"], "grey": ["grey"], "grayworld": ["grayworld"],
                       "curves": [f"curves{self.colour_hold}"]}[self.hold_method]
+            ex = self._hold_extras()
+            flags += ([{"colour": "holdC", "lightness": "holdL"}[ex["hold_space"]]] if "hold_space" in ex else []) \
+                + ([f"h{ex['hold_strength']}"] if "hold_strength" in ex else []) + ([f"b{ex['hold_block']}"] if "hold_block" in ex else []) \
+                + ([f"d{ex['hold_detail']}"] if "hold_detail" in ex else []) \
+                + ([f"h{ex['hold_ramp']['to']}by{ex['hold_ramp']['cycles']}"] if "hold_ramp" in ex else [])
+        if self.soft_clip:
+            flags.append(f"sc{self.soft_clip}")
         prefix = _clean(self.name) + "_" if self.name else ""
         tail = ("_" + "_".join(flags)) if flags else ""
         fixed = len(prefix) + len(lead) + len(fin) + len(tail) + 2
@@ -719,10 +794,17 @@ def _ident_step(s: dict) -> dict:
         return {**s, "_v": v}
     if s.get("op") == "enhance":
         return {**s, "_v": 2}
+    if s.get("op") == "chroma" and s.get("up") == "nearest":   # the default, as before there was a choice
+        return {k: v for k, v in s.items() if k != "up"}
     return s
 
 
 def _step_slug(s: dict) -> str:
+    from .ramp import slug as ramp_slug
+    return _plain_step_slug(s) + ramp_slug(s)
+
+
+def _plain_step_slug(s: dict) -> str:
     ws = _width_slug(s.get("width"))
     if s.get("op") == "resize":
         m = KERNEL_SHORT.get(s["method"], s["method"])
@@ -734,6 +816,8 @@ def _step_slug(s: dict) -> str:
             m += f"p{s['patch']}"
         if s.get("blur", 1.0) != 1.0:
             m += f"b{s['blur']:g}".replace(".", "p")
+        if s.get("antiring"):
+            m += f"ar{s['antiring']:g}".replace(".", "p")
         if s.get("antialias") is False:
             m += "NA"
         if s.get("fixed_point"):
@@ -792,7 +876,8 @@ def _step_slug(s: dict) -> str:
         return colour_slug(s)
     if s.get("op") == "chroma":
         mx = "" if s.get("matrix", "601") == "601" else s["matrix"]
-        return f"c{s.get('mode', '420')}{mx}"
+        upm = {"nearest": "", "bilinear": "bl", "cosited": "cs"}.get(s.get("up", "nearest"), "")
+        return f"c{s.get('mode', '420')}{mx}{upm}"
     return f"{s.get('op')}{ws}"
 
 
@@ -850,7 +935,8 @@ def model_short(mid: str) -> str:
 # ------------------------------------------------------- comparing recipes
 _FIELD_LABEL = {"name": "name", "iterations": "cycles total", "save_every": "save every", "pattern": "pattern",
                 "land_on_source": "ends at the source size", "hold_method": "colour hold",
-                "colour_hold": "curves hold levels", "rounding": "rounding", "light": "plain resizes",
+                "colour_hold": "curves hold levels", "hold_space": "what the hold holds", "hold_strength": "hold strength",
+                "hold_block": "hold block size", "hold_detail": "detail hold", "hold_ramp": "hold strength ramp", "soft_clip": "soft clip", "rounding": "rounding", "light": "plain resizes",
                 "precision": "AI models", "output": "saved as"}
 _NO_PIXELS = {"name", "iterations", "save_every"}   # change how long and how often, not what a cycle makes
 
@@ -906,6 +992,8 @@ def recipe_differences(a: dict, b: dict) -> list[dict]:
     curves = "curves" in (ra["hold_method"], rb["hold_method"])
     for f, label in _FIELD_LABEL.items():
         if f == "colour_hold" and not curves:
+            continue
+        if f in HOLD_DEFAULTS and not {ra["hold_method"], rb["hold_method"]} & {"source", "classic"}:
             continue
         va, vb = ra[f], rb[f]
         if f == "pattern":

@@ -322,3 +322,32 @@ def quantize(x: torch.Tensor, mode: str, transfer: Transfer) -> torch.Tensor:
     if mode == "linear":
         return banded(lambda t: transfer.encode8(transfer.decode(t).clamp_(0, 1).mul_(255.0).round_()), x)
     raise ValueError(f"unknown rounding mode {mode!r}")
+
+
+# ------------------------------------------------------------------ OKLab
+# Björn Ottosson's OKLab: a perceptual colour space (L lightness 0..1, a and b
+# the colour), from linear RGB with sRGB/BT.709 primaries.
+_M1 = torch.tensor([[0.4122214708, 0.5363325363, 0.0514459929],
+                    [0.2119034982, 0.6806995451, 0.1073969566],
+                    [0.0883024619, 0.2817188376, 0.6299787005]])
+_M2 = torch.tensor([[0.2104542553, 0.7936177850, -0.0040720468],
+                    [1.9779984951, -2.4285922050, 0.4505937099],
+                    [0.0259040371, 0.7827717662, -0.8086757660]])
+_M1I = torch.linalg.inv(_M1.double()).float()
+_M2I = torch.linalg.inv(_M2.double()).float()
+
+
+def _mix(m: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+    """3x3 matrix m applied to the channels of (..., 3, h, w)."""
+    return torch.einsum("ij,...jhw->...ihw", m.to(x.device, x.dtype), x)
+
+
+def oklab_from_linear(x: torch.Tensor) -> torch.Tensor:
+    """(..., 3, h, w) linear RGB -> OKLab."""
+    lms = _mix(_M1, x).clamp_min(0)
+    return _mix(_M2, torch.pow(lms, 1 / 3))
+
+
+def linear_from_oklab(lab: torch.Tensor) -> torch.Tensor:
+    """OKLab -> (..., 3, h, w) linear RGB (may fall outside 0..1)."""
+    return _mix(_M1I, _mix(_M2I, lab) ** 3)
