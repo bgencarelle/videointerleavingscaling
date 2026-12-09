@@ -62,7 +62,8 @@ frames, **Check again** looks only at the folders that didn't match);
 **Cut** (with progress: percent, time left, frames a second, the
 matte frame it's on and a bar for each folder) writes
 `<parent>float/255_24_a, 255_25_b …` (alpha = matte) and `<parent>face/24_a,
-25_b …` (alpha = matte inverted) next to the parent, the folders numbered by
+25_b …` (alpha = matte inverted) next to the parent (or in the **Destination**
+you pick; the menu keeps the last three), the folders numbered by
 creation date, oldest first, from 24 (the start and on/off are in the tab), as WebP at 95% (the default; **effort** 0 is fastest,
 1 the default), lossless WebP or PNG. It uses every core unless Queue's
 "Spare for other apps" is set.
@@ -83,8 +84,21 @@ cd ~/videointerleavingscaling
 ./faceloop.sh start
 ```
 
+Easier still, make it a service once:
+
+```bash
+~/videointerleavingscaling/faceloop.sh install
+```
+
+From then on the Mac starts faceloop by itself when you log in, and starts it
+again if it ever crashes. A clean quit (`stop`, or Quit on the page) stays
+quit until `start`. Install also adds a `faceloop` command, so over ssh it's
+just `faceloop status`, `faceloop update`, `faceloop link`, from any folder.
+`./faceloop.sh uninstall` undoes it. `install --local` serves this Mac only.
+
+- `install` / `uninstall`: the service, as above
 - `start`: in the background, for other devices too; prints their link
-- `status`: running or not, and what it's doing
+- `status`: running or not, what it's doing, and whether it's a service
 - `stop`: quits cleanly; a running pass stops at a resume point and stays queued
 - `restart`: restarts in place; a running pass continues
 - `update`: gets the latest code from GitHub, then restarts in place
