@@ -418,6 +418,8 @@ class ModelManager:
             return self.get_irn(mid, device, precision).precision_label
         if self.catalog[mid].family == "vsr":
             return "float16 (flow in float32)" if device.type != "cpu" else "float32"
+        if self.catalog[mid].family == "face":
+            return "float32 (face finding and pasting on the CPU)"
         return self.get(mid, device, precision).precision_label
 
     def _load(self, mid: str, device: torch.device) -> ModelRunner:

@@ -157,3 +157,22 @@ def test_models_check_runs_a_face_model():
     mm = _real("codeformer")
     ok, msg = mm.check("codeformer", torch.device("cpu"))
     assert ok, msg
+
+
+def test_a_pass_with_the_real_model_manager(tmp_path):
+    """The whole pass with the real ModelManager (its log asks every model's
+    precision), on frames without faces: they come out unchanged."""
+    from PIL import Image
+    from faceloop.engine import run_pass
+    mm = _real("gfpgan-1.4")
+    assert mm.precision_of("gfpgan-1.4", torch.device("cpu"), "fp16").startswith("float32")
+    src = tmp_path / "src"
+    src.mkdir()
+    rng = np.random.default_rng(0)
+    for i in range(2):
+        Image.fromarray(rng.integers(0, 256, (40, 32, 3)).astype(np.uint8)).save(src / f"frame{i + 1}.png")
+    rec = Recipe.from_dict({**BASE, "cycles": {"A": [{"op": "face", "model": "gfpgan"}]}})
+    res = run_pass(rec, src, tmp_path / "out", models=mm, device=torch.device("cpu"), contact=False)
+    assert len(list(save_dir(res.folder, 2).glob("*.webp"))) == 2
+    notes = mm.get_face("gfpgan-1.4", torch.device("cpu")).notes
+    assert any("no face found in a 32×40 frame" in n for n in notes)

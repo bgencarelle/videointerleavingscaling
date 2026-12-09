@@ -1675,6 +1675,8 @@ function putSizes(el, rows, list, landLabel) {
       const grows = rows[i].width >= rows[i].from[0] && rows[i].height >= rows[i].from[1];
       na.style.opacity = grows ? ".45" : ""; na.title = grows ? "this step enlarges, so antialias makes no difference here" : "when shrinking, keep every input frequency (aliasing, moiré)";
     }
+    if (st.op === "face" && s && rows && rows[i] && Math.min(rows[i].width, rows[i].height) < 256)   // face.py MIN_SIDE
+      s.insertAdjacentHTML("beforeend", ` <span class="err" title="The face finder needs eyes at least 5 px apart; in frames this small it rarely finds a face, and a frame without one goes through unchanged.">too small for faces: put an enlarge before this (256 px or more)</span>`);
     const as = row.querySelector("[data-atsize]");   // the size a compression step runs at
     if (as && st.at && rows && rows[i] && rows[i].from) {
       const [w, h] = rows[i].from, k = st.at.percent ? st.at.percent / 100 : Math.min(...["width", "height"].filter(d => st.at[d]).map(d => st.at[d] / (d === "width" ? w : h)));

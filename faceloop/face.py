@@ -29,6 +29,7 @@ MODELS = ("gfpgan", "codeformer")
 MODEL_IDS = {"gfpgan": "gfpgan-1.4", "codeformer": "codeformer"}   # their ids in the catalog
 FACE_SIZE = 512
 DETECT_W = 640        # frames are searched for faces at about this width
+MIN_SIDE = 256        # the GUI warns below this (shorter side): faces are rarely found in smaller frames
 
 
 def _imports():
@@ -56,6 +57,8 @@ class FaceRestorer:
         self.kind, self.device = kind, device
         self._helper_cls, self._face_dir = helper, str(face_dir)
         self._helper = None
+        self.notes = []            # read into the pass log (ModelManager.take_notes)
+        self.last_found = 0        # faces found in the last frame
 
     def _help(self):
         if self._helper is None:
@@ -83,6 +86,7 @@ class FaceRestorer:
         bgr = np.ascontiguousarray(rgb[..., ::-1])
         h.read_image(bgr)
         n = h.get_face_landmarks_5(only_center_face=False, resize=DETECT_W, eye_dist_threshold=5)
+        self.last_found = n or 0
         if not n:
             return rgb
         h.align_warp_face()
@@ -100,7 +104,15 @@ class FaceRestorer:
 def restore_batch(x: torch.Tensor, restorer: FaceRestorer, strength: float, fidelity: float) -> torch.Tensor:
     """(N, 3, H, W) in 0..1 -> the same with faces rebuilt, frame by frame."""
     u8 = (x.detach().clamp(0, 1) * 255).round().to(torch.uint8).permute(0, 2, 3, 1).cpu().numpy()
-    outs = [restorer.restore(a, strength, fidelity) for a in u8]
+    outs = []
+    for a in u8:
+        outs.append(restorer.restore(a, strength, fidelity))
+        if not getattr(restorer, "last_found", 1):
+            note = (f"face step: no face found in a {a.shape[1]}×{a.shape[0]} frame, so it's unchanged. Faces need "
+                    f"eyes at least 5 px apart (in practice frames {MIN_SIDE} px or more): put the step after an enlarge")
+            notes = getattr(restorer, "notes", None)
+            if notes is not None and note not in notes:
+                notes.append(note)
     return torch.from_numpy(np.stack(outs)).permute(0, 3, 1, 2).to(x.device, torch.float32) / 255.0
 
 
