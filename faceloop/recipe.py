@@ -382,6 +382,7 @@ class Recipe:
         ids |= {BLENDS[s["model"]] for _, s in self.all_steps()
                 if s.get("op") == "model" and s.get("dn", 1) < 1 and s["model"] in BLENDS}
         ids |= {s.get("model", VSR_DEFAULT) for _, s in self.all_steps() if s.get("op") == "vsr"}
+        ids |= {_face_id(s) for _, s in self.all_steps() if s.get("op") == "face"}
         return ids | {irn_id(s) for _, s in self.all_steps() if s.get("op") == "irn"}
 
     def models_loaded(self) -> int:
@@ -391,6 +392,7 @@ class Recipe:
         keys |= {BLENDS[s["model"]] for _, s in self.all_steps()
                  if s.get("op") == "model" and s.get("dn", 1) < 1 and s["model"] in BLENDS}
         keys |= {s.get("model", VSR_DEFAULT) for _, s in self.all_steps() if s.get("op") == "vsr"}
+        keys |= {_face_id(s) for _, s in self.all_steps() if s.get("op") == "face"}
         return len(keys | {irn_id(s) for _, s in self.all_steps() if s.get("op") == "irn"})
 
     def validate(self, known_models: set[str] | None = None) -> None:
@@ -551,6 +553,11 @@ class Recipe:
                 fl = s.get("flow", 1.0)
                 if not isinstance(fl, (int, float)) or isinstance(fl, bool) or not 0 <= fl <= 3:
                     raise RecipeError(f"{where}: flow strength must be between 0 and 3")
+            elif op == "face":
+                from .face import validate as face_validate
+                face_validate(s, where)
+                if known_models is not None and _face_id(s) not in known_models:
+                    raise RecipeError(f"{where}: unknown face model {s['model']!r}")
             elif op == "xbr":
                 if s.get("scale") not in (2, 3, 4):
                     raise RecipeError(f"{where}: xBR scale must be 2, 3 or 4")
@@ -662,7 +669,7 @@ class Recipe:
 
     def uses_ai(self) -> bool:
         """Any AI model, IRN or video AI step."""
-        return any(st.get("op") in ("model", "irn", "vsr") for _, st in self.all_steps())
+        return any(st.get("op") in ("model", "irn", "vsr", "face") for _, st in self.all_steps())
 
     def _hold_ident(self):
         """The colour hold as it counts for the folder code. The old-style hold
@@ -773,6 +780,11 @@ def _width_slug(w) -> str:
 UNHELD_FORMATS = ("gif", "rgb16", "palette", "fax")
 
 
+def _face_id(s: dict) -> str:
+    from .face import MODEL_IDS
+    return MODEL_IDS.get(s.get("model"), str(s.get("model")))
+
+
 def unheld(s: dict) -> bool:
     """Steps the colour hold leaves alone: changing the colours is what they
     are for. Palettes and fax are made of a few exact colours, which the
@@ -849,6 +861,9 @@ def _plain_step_slug(s: dict) -> str:
         v = {"plus": "P", "finetune": "F", "sain": "S", "sain-webp": "SW"}.get(s.get("variant", "standard"), "")
         tag = f"irn{v}{'D' if s['direction'] == 'down' else 'U'}{s['scale']}"
         return f"{tag}@{ws}" if ws else tag
+    if s.get("op") == "face":
+        from .face import slug as face_slug
+        return face_slug(s)
     if s.get("op") == "vsr":
         m = s.get("model", VSR_DEFAULT).replace("basicvsr-", "bvsr")
         mem = s.get("memory", 1)
