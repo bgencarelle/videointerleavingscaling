@@ -1,6 +1,7 @@
 import numpy as np
 from PIL import Image
 
+from faceloop.engine import save_dir
 from faceloop.engine import plan_sizes, run_pass, width_choices
 from faceloop.recipe import Recipe
 from faceloop.sizes import Size
@@ -63,7 +64,7 @@ def test_run_saves_at_the_finish_size(tmp_path):
                             {"op": "resize", "method": "bicubic", "width": "loop"}]},
            "finish": [], "land_on_source": False}
     res = run_pass(Recipe.from_dict(rec), src, tmp_path / "out", device=None, contact=False)
-    files = sorted((res.folder / "c0002").iterdir())
+    files = sorted((save_dir(res.folder, 2)).iterdir())
     assert len(files) == 3
     assert Image.open(files[0]).size == (32, 24)
     cat = (tmp_path / "out" / "catalog.csv").read_text()

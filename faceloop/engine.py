@@ -1397,19 +1397,65 @@ def default_batch_size(src: Size, recipe: Recipe, ram: int | None = None, models
     return batch_sizes(src, recipe, ram, models)[0]
 
 
+SAVE_DIR = re.compile(r"(?:.+_)?c(\d{4})")   # a saved loop: <source>_<recipe>_c0024 (passes before: c0024)
+
+
+def save_dirs(folder: Path) -> dict[int, Path]:
+    """The saved loops of a pass folder: {cycle: folder}."""
+    out = {}
+    try:
+        it = list(os.scandir(folder))
+    except OSError:
+        return out
+    for e in it:
+        m = SAVE_DIR.fullmatch(e.name)
+        if m and e.is_dir():
+            out.setdefault(int(m.group(1)), Path(e.path))
+    return dict(sorted(out.items()))
+
+
+def save_stem(source_label: str, name: str, code: str) -> str:
+    """<source>_<recipe name>_<code>, or <source>_<code> for a recipe with no name."""
+    nm = "".join(ch if ch.isalnum() or ch in "-." else "-" for ch in (name or "").strip()).strip("-")[:30]
+    return "_".join(x for x in (source_label, nm, code) if x)
+
+
+def _stem_of(folder: Path) -> str:
+    try:
+        info = json.loads((folder / "recipe.json").read_text(encoding="utf-8"))
+        return save_stem(info.get("source", {}).get("label") or folder.parent.name, info.get("name", ""), info.get("code", ""))
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return folder.name
+
+
+def save_dir(folder: Path, cycle: int, stem: str | None = None) -> Path:
+    """Where cycle's loop is saved: <source>_<recipe>_c0024, so a saved loop
+    copied anywhere still says what it was made from, by which recipe and after
+    how many cycles. A pass begun before (with plain c0024 folders, or
+    <recipe folder>_c0024) keeps its own naming."""
+    have = save_dirs(folder)
+    if cycle in have:
+        return have[cycle]
+    if have:   # follow what the pass already has
+        d = next(iter(have.values()))
+        return folder / (d.name[:-4] + f"{cycle:04d}")
+    return folder / f"{stem or _stem_of(folder)}_c{cycle:04d}"
+
+
 def source_identity(source: Path) -> dict:
     """Name a source for output folders. A saved loop of an earlier pass
-    (a cXXXX folder next to a recipe.json) is named after its origin, e.g.
-    'BG_faceSource+8ba5c0200', and keeps the original source as its root."""
+    (a <recipe>_cXXXX or cXXXX folder next to a recipe.json) is named after its
+    origin, e.g. 'BG_faceSource+8ba5c0200', and keeps the original source as its root."""
     source = Path(source)
     parent_rec = source.parent / "recipe.json"
-    if re.fullmatch(r"c\d{4}", source.name) and parent_rec.exists():
+    m = SAVE_DIR.fullmatch(source.name)
+    if m and parent_rec.exists():
         try:
             info = json.loads(parent_rec.read_text(encoding="utf-8"))
             psrc = info.get("source", {})
             plabel = psrc.get("label") or source.parent.parent.name
             root = psrc.get("root") or plabel
-            return {"label": f"{plabel}+{info.get('code', '')}{source.name}", "root": root,
+            return {"label": f"{plabel}+{info.get('code', '')}c{m.group(1)}", "root": root,
                     "chained_from": str(source)}
         except (json.JSONDecodeError, OSError):
             pass
@@ -1464,6 +1510,7 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
 
     ident = source_identity(source)
     folder = out_root / ident["label"] / recipe.folder_name(gan)
+    stem = save_stem(ident["label"], recipe.name, recipe.code())   # names the saved loops
     if progress is not None:
         progress.folder = str(folder)
     recorder = None
@@ -1785,7 +1832,7 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
                 tm["write"] += time.time() - t1
                 futs = []
                 if ci in save_pts and write:
-                    cdir = folder / f"c{ci:04d}"
+                    cdir = save_dir(folder, ci, stem)
                     cdir.mkdir(exist_ok=True)
                     for c in range(0, x.shape[0], chunk):   # a chunk at a time: full-size frames stay few
                         t1 = time.time()
@@ -1836,7 +1883,7 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
             eta = progress.eta_seconds()
             what = "lead-in" if ci == 0 else f"cycle {ci}/{recipe.iterations} ({recipe.cycle_at(ci)})"
             _log(f"{what} done for {n} frames in {dt:.1f}s ({dt / max(1, done_now) * 1000:.2f} ms per frame)"
-                 + (f" · saved c{ci:04d} ({progress.images_saved - saved_before} images)" if ci in save_pts else "")
+                 + (f" · saved {save_dir(folder, ci).name} ({progress.images_saved - saved_before} images)" if ci in save_pts else "")
                  + f" · {_fmt_eta(time.time() - t0)} elapsed" + (f" · ~{_fmt_eta(eta)} left" if eta else "")
                  + " · " + _fmt_split(tm, dt))
             progress.split = _fmt_split(tm, dt)

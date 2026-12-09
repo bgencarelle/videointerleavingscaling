@@ -659,7 +659,10 @@ runs/
   catalog.csv
   <source folder>/
     demo_area162_near54-w2xcunetn1-area108-avv3-areaL+..._bicS_GAN_xxxx/
-      c0025/ c0050/ ...     frames, named like the sources, .webp
+      <source>_<recipe>_c0025/  …_c0050/ ...
+                            frames, named like the sources, .webp: the source, the recipe
+                            (its name and code, or just the code) and the cycle, so a copied loop still says what made it
+                            (passes begun before this keep plain c0025/)
       recipe.json           every setting + versions + model checksums
       log.txt
 ```

@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 import torch
 
+from faceloop.engine import save_dir
 from faceloop import contentaware as ca
 from faceloop import edi
 from faceloop.engine import plan_sizes, run_pass
@@ -164,7 +165,7 @@ def test_new_methods_in_a_pass(tmp_path, cycle):
     rec = Recipe.from_dict({"lead_in": [{"op": "resize", "method": "area", "width": 32}], "cycles": {"A": cycle},
                             "pattern": ["A"], "iterations": 2, "save_every": 2, "finish": []})
     res = run_pass(rec, src, tmp_path / "out", device=torch.device("cpu"), contact=False)
-    assert len(list((res.folder / "c0002").glob("*.webp"))) == 2
+    assert len(list((save_dir(res.folder, 2)).glob("*.webp"))) == 2
     assert rec.slug()
 
 

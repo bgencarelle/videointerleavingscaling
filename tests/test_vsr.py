@@ -3,6 +3,7 @@ import numpy as np
 import pytest
 import torch
 
+from faceloop.engine import save_dir
 from faceloop.models import ModelManager, default_weights_dir
 from faceloop.models.basicvsr import BasicVSRNet, plan_windows, run_vsr
 from faceloop.recipe import Recipe, RecipeError
@@ -164,7 +165,7 @@ def test_in_a_pass(tmp_path, net, memory):
     fm = _FakeModels(net)
     res = run_pass(rec, src, tmp_path / "out", models=fm, device=torch.device("cpu"), contact=False,
                    batch_size=4)
-    out = sorted(p.name for p in (res.folder / "c0002").glob("*.webp"))
+    out = sorted(p.name for p in (save_dir(res.folder, 2)).glob("*.webp"))
     assert out == [f"frame{i + 1}.webp" for i in range(5)]
     # batches of 4 then 1; windows of 3 cut at the batch edge: 3, 1 | 1
     want = [1] * 5 if memory == 1 else [3, 1, 1]
