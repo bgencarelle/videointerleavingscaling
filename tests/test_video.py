@@ -3,6 +3,7 @@ import numpy as np
 import pytest
 import torch
 
+from faceloop.engine import save_dir
 from faceloop.kernels import KernelResizer
 from faceloop.recipe import Recipe, RecipeError
 from faceloop.video import field_kept, fields, squash
@@ -108,4 +109,4 @@ def test_in_a_pass(tmp_path):
         "A": [{"op": "video", "mode": "fields", "field": "alternate", "rebuild": "cubic"}],
         "B": [{"op": "video", "mode": "squash", "axis": "y", "factor": 0.5, "down": "dpid", "up": "bicubic"}]}})
     res = run_pass(rec, src, tmp_path / "out", device=torch.device("cpu"), contact=False)
-    assert len(list((res.folder / "c0004").glob("*.webp"))) == 2
+    assert len(list((save_dir(res.folder, 4)).glob("*.webp"))) == 2

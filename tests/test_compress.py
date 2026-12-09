@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 import torch
 
+from faceloop.engine import save_dir
 from faceloop.compress import FORMATS, VIDEO, available, compress, compress_frame, grid_offset
 from faceloop.recipe import Recipe, RecipeError
 
@@ -83,7 +84,7 @@ def test_in_a_pass(tmp_path):
     fmt = "mpeg1" if "mpeg1" in available() else "jpeg"
     r = _recipe({"op": "compress", "format": fmt, "quality": 20})
     res = run_pass(r, src, tmp_path / "out", device=torch.device("cpu"))
-    assert len(list((res.folder / "c0002").glob("*.webp"))) == 4
+    assert len(list((save_dir(res.folder, 2)).glob("*.webp"))) == 4
 
 
 def test_video_formats_listed():

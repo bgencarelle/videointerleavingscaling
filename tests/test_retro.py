@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 import torch
 
+from faceloop.engine import save_dir
 from faceloop import retro
 from faceloop.edi import upscale
 from faceloop.recipe import Recipe, RecipeError
@@ -209,4 +210,4 @@ def test_in_a_pass(tmp_path, method):
                             "cycles": {"A": [{"op": "resize", "method": "area", "width": 16},
                                              {"op": "edi", "method": method, "scale": s, "width": 32}]}})
     res = run_pass(rec, src, tmp_path / "out", device=torch.device("cpu"), contact=False)
-    assert len(list((res.folder / "c0002").glob("*.webp"))) == 2
+    assert len(list((save_dir(res.folder, 2)).glob("*.webp"))) == 2

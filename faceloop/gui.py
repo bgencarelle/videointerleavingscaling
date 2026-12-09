@@ -30,7 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from .engine import Controls, describe_recipe, Progress, StopRequested, pick_device, plan_sizes, run_pass, source_identity
+from .engine import Controls, describe_recipe, Progress, StopRequested, pick_device, plan_sizes, run_pass, save_dirs, source_identity
 from .imageio import _natural_key, list_frames, probe
 from .matte import CLEAN as MATTE_CLEAN, NUMBER_FROM as MATTE_NUMBER_FROM, MatteJob, plan as matte_plan, recheck as matte_recheck
 from .models import ModelManager
@@ -1543,19 +1543,20 @@ class App:
                 info = json.loads(rec.read_text())
             except json.JSONDecodeError:
                 continue
-            saves = sorted(int(p.name[1:]) for p in folder.glob("c[0-9][0-9][0-9][0-9]") if p.is_dir())
+            sdirs = save_dirs(folder)
+            saves = list(sdirs)
             sample = None
             if saves:   # the first frame of the last save, without sorting the whole folder
-                with os.scandir(folder / f"c{saves[-1]:04d}") as it:
+                with os.scandir(sdirs[saves[-1]]) as it:
                     names = [e.name for e in it if e.is_file() and not e.name.startswith(".")]
-                sample = str(folder / f"c{saves[-1]:04d}" / min(names)) if names else None
+                sample = str(sdirs[saves[-1]] / min(names)) if names else None
             rows.append({
                 "folder": str(folder), "rel": rel, "source": folder.parent.name,
                 "name": info.get("name", ""), "slug": info.get("slug", ""), "code": info.get("code", ""),
                 "complete": rel in done, "date": done.get(rel, {}).get("date", ""),
                 "gan": done.get(rel, {}).get("gan", ""), "description": done.get(rel, {}).get("cycles") or _describe(info),
                 "iterations": info.get("iterations"), "saves": saves,
-                "save_dirs": [str(folder / f"c{n:04d}") for n in saves],
+                "save_dirs": [str(d) for d in sdirs.values()],
                 "chained_from": info.get("source", {}).get("chained_from"),
                 "source_folder": info.get("source", {}).get("folder"),   # the frames the pass was made from
                 "contact": [str(p) for p in sorted(folder.glob("contact_*.png"))],   # passes before sheets per save
@@ -1658,17 +1659,13 @@ def saved_loops(folder: Path) -> list[dict]:
     """The saved loops of a pass folder so far: [{cycle, dir, first}], in
     cycle order; first is the first frame written there (or None)."""
     out = []
-    try:
-        dirs = sorted(d for d in folder.glob("c[0-9][0-9][0-9][0-9]") if d.is_dir())
-    except OSError:
-        return out
-    for d in dirs:
+    for cycle, d in save_dirs(folder).items():
         try:
             with os.scandir(d) as it:
                 names = [e.name for e in it if e.is_file() and not e.name.startswith(".")]
         except OSError:
             names = []
-        out.append({"cycle": int(d.name[1:]), "dir": str(d), "first": str(d / min(names)) if names else None,
+        out.append({"cycle": cycle, "dir": str(d), "first": str(d / min(names)) if names else None,
                     "count": len(names)})
     return out
 

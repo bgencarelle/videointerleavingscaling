@@ -6,6 +6,7 @@ import pytest
 import torch
 from PIL import Image, ImageCms
 
+from faceloop.engine import save_dir
 from faceloop.colour import (GammaCurve, ParametricCurve, SRGBCurve, TableCurve, Transfer,
                              curves_from_icc, quantize)
 from faceloop.engine import run_pass, run_cycle, StepContext, Controls, Progress
@@ -210,13 +211,14 @@ def test_run_pass_end_to_end_and_resume(tmp_path):
     r = _recipe()
     res = run_pass(r, src, out, device=torch.device("cpu"), batch_size=3)
     folder = res.folder
-    for c in ("c0002", "c0004", "c0005"):
-        files = sorted((folder / c).glob("*.webp"))
+    for c in (2, 4, 5):
+        files = sorted(save_dir(folder, c).glob("*.webp"))
         assert len(files) == 8
         im = Image.open(files[0])
         assert im.size == (64, 48)
         assert im.info.get("icc_profile") == icc
-    assert not (folder / "c0003").exists()
+    assert not (save_dir(folder, 3)).exists()
+    assert save_dir(folder, 2).name == f"{src.name}_{r.code()}_c0002"   # the source, the recipe and the cycle
     rec = json.loads((folder / "recipe.json").read_text())
     assert rec["code"] == r.code()
     import csv
@@ -238,7 +240,8 @@ def test_cycle_ends_where_its_last_step_ends():
 def _frames(folder):
     import numpy as np
     from PIL import Image
-    return {p.relative_to(folder).as_posix(): np.asarray(Image.open(p)) for p in sorted(folder.glob("c*/*.webp"))}
+    from faceloop.engine import save_dirs
+    return {f"{c}/{p.name}": np.asarray(Image.open(p)) for c, d in save_dirs(folder).items() for p in sorted(d.glob("*.webp"))}
 
 
 def test_stop_and_resume(tmp_path, monkeypatch):
@@ -266,7 +269,7 @@ def test_stop_and_resume(tmp_path, monkeypatch):
     lines.clear()
     res2 = run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), batch_size=4, log=lines.append)
     assert not res2.stopped and any("resuming at cycle 2, frame 5 of 8" in l for l in lines)
-    assert len(list((res2.folder / "c0004").glob("*.webp"))) == 8
+    assert len(list((save_dir(res2.folder, 4)).glob("*.webp"))) == 8
     a, b = _frames(whole.folder), _frames(res2.folder)
     assert a.keys() == b.keys() and all((a[k] == b[k]).all() for k in a)
     # run again: nothing to do
@@ -360,8 +363,8 @@ def test_cycles_chain_and_saves_are_full_size(tmp_path):
     assert ("B", -1, (24, 32)) in sizes
     # B: nearest 8 -> 8x6, and the cycle ends there (no landing column)
     assert ("B", 0, (6, 8)) in sizes and not any(c == "B" and i == 1 for c, i, _ in sizes)
-    for c in ("c0001", "c0002", "c0003"):  # c0002 is finished straight from 8x6
-        im = Image.open(next((res.folder / c).glob("*.webp")))
+    for c in (1, 2, 3):  # c0002 is finished straight from 8x6
+        im = Image.open(next(save_dir(res.folder, c).glob("*.webp")))
         assert im.size == (64, 48)
 
 
@@ -396,7 +399,7 @@ def test_auto_lead_in_runs_and_is_labelled(tmp_path):
     lines = []
     res = run_pass(r, src, tmp_path / "out", device=torch.device("cpu"), batch_size=8, log=lines.append)
     assert any("start with the lead-in" in line for line in lines)
-    assert len(list((res.folder / "c0004").glob("*.webp"))) == 8
+    assert len(list((save_dir(res.folder, 4)).glob("*.webp"))) == 8
     from faceloop.contact import ContactRecorder
     rec = ContactRecorder(res.folder, r)
     rec.cycles, rec.auto, rec.n_lead = {"A": r.lead_in + r.cycles["A"]}, {"A"}, 1
@@ -421,7 +424,7 @@ def test_empty_lead_in_loops_at_the_source_size(tmp_path):
     p = plan_sizes(r, Size(64, 48))
     assert p["loop"] == [64, 48] if isinstance(p["loop"], list) else (p["loop"].width, p["loop"].height) == (64, 48)
     res = run_pass(r, src, tmp_path / "out", device=torch.device("cpu"), batch_size=3)
-    files = sorted((res.folder / "c0002").glob("*.webp"))
+    files = sorted((save_dir(res.folder, 2)).glob("*.webp"))
     assert len(files) == 8 and Image.open(files[0]).size == (64, 48)
 
 
@@ -442,19 +445,19 @@ def test_chained_pass_on_saved_output(tmp_path):
     out = tmp_path / "out"
     r = _recipe(iterations=2, save_every=2)
     first = run_pass(r, src, out, device=torch.device("cpu"), batch_size=8)
-    second = run_pass(r, first.folder / "c0002", out, device=torch.device("cpu"), batch_size=8)
+    second = run_pass(r, save_dir(first.folder, 2), out, device=torch.device("cpu"), batch_size=8)
     label = second.folder.parent.name
     assert label == f"faces_src+{r.code()}c0002"
     info = json.loads((second.folder / "recipe.json").read_text())
     assert info["source"]["root"] == "faces_src"
     assert info["source"]["chained_from"].endswith("c0002")
-    assert len(list((second.folder / "c0002").glob("*.webp"))) == 8
+    assert len(list((save_dir(second.folder, 2)).glob("*.webp"))) == 8
     # same contact frames as the original source
     a = sorted(p.name.split("__")[0] for p in first.folder.glob(".contact/r*_A/*__00.png"))
     b = sorted(p.name.split("__")[0].rsplit(".", 1)[0] for p in second.folder.glob(".contact/r*_A/*__00.png"))
     assert [x.rsplit(".", 1)[0] for x in a] == b
     # and a third link in the chain
-    third = run_pass(r, second.folder / "c0002", out, device=torch.device("cpu"), batch_size=8)
+    third = run_pass(r, save_dir(second.folder, 2), out, device=torch.device("cpu"), batch_size=8)
     assert third.folder.parent.name == f"faces_src+{r.code()}c0002+{r.code()}c0002"
 
 
@@ -475,8 +478,8 @@ def test_big_batch_matches_small_batches(tmp_path):
     r = _recipe(iterations=3, save_every=3)
     a = run_pass(r, src, tmp_path / "a", device=torch.device("cpu"), batch_size=1)
     b = run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), batch_size=8)
-    for f in sorted((a.folder / "c0003").glob("*.webp")):
-        assert f.read_bytes() == (b.folder / "c0003" / f.name).read_bytes()
+    for f in sorted((save_dir(a.folder, 3)).glob("*.webp")):
+        assert f.read_bytes() == (save_dir(b.folder, 3) / f.name).read_bytes()
 
 
 def test_reserve_slices_change_nothing_and_idle(tmp_path, monkeypatch):
@@ -493,8 +496,8 @@ def test_reserve_slices_change_nothing_and_idle(tmp_path, monkeypatch):
         res = run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), batch_size=8)
     finally:
         throttle.THROTTLE.set("off")
-    for f in sorted((full.folder / "c0003").glob("*.webp")):
-        assert f.read_bytes() == (res.folder / "c0003" / f.name).read_bytes()
+    for f in sorted((save_dir(full.folder, 3)).glob("*.webp")):
+        assert f.read_bytes() == (save_dir(res.folder, 3) / f.name).read_bytes()
     assert (res.folder / "contact" / "c0003_A.png").exists()
     assert slept and all(s >= 0 for s in slept)
     a = Image.open(full.folder / "contact" / "c0003_A.png")
@@ -524,7 +527,7 @@ def test_dpid_step_in_a_pass(tmp_path):
                 iterations=2, save_every=2)
     assert "dpid0.5" in r.slug()
     res = run_pass(r, src, tmp_path / "out", device=torch.device("cpu"), batch_size=8)
-    assert len(list((res.folder / "c0002").glob("*.webp"))) == 8
+    assert len(list((save_dir(res.folder, 2)).glob("*.webp"))) == 8
     with pytest.raises(RecipeError):
         _recipe(cycles={"A": [{"op": "resize", "method": "dpid", "width": 8, "lambda": -1}]}, pattern=["A"])
 
@@ -541,8 +544,8 @@ def test_turn_step_runs_turned_and_saves_upright(tmp_path, rot):
     plain = run_pass(_recipe(**base), src, tmp_path / "a", device=torch.device("cpu"))
     turned = run_pass(_recipe(**{**base, "cycles": turned_c}), src, tmp_path / "b", device=torch.device("cpu"))
     assert turned.folder.name != plain.folder.name and f"t{rot}" in turned.folder.name
-    fa = sorted((plain.folder / "c0002").glob("*.webp"))
-    fb = sorted((turned.folder / "c0002").glob("*.webp"))
+    fa = sorted((save_dir(plain.folder, 2)).glob("*.webp"))
+    fb = sorted((save_dir(turned.folder, 2)).glob("*.webp"))
     assert len(fa) == len(fb) and Image.open(fb[0]).size == Image.open(fa[0]).size
     if rot == 180:   # 180 keeps every size; xBR and area are symmetric: the same picture
         a = np.asarray(Image.open(fa[0]).convert("RGB"), np.float32)
@@ -637,7 +640,7 @@ def test_gradual_in_a_pass(tmp_path, light):
                               {"op": "resize", "method": "lanczos", "width": "loop", "gradual": {"by": "pct", "amount": 20}}]},
                 pattern=["A"], iterations=2, save_every=2, light=light)
     res = run_pass(r, src, tmp_path / "out", device=torch.device("cpu"))
-    assert len(list((res.folder / "c0002").glob("*.webp"))) == 8
+    assert len(list((save_dir(res.folder, 2)).glob("*.webp"))) == 8
 
 
 def test_mirror_step():
@@ -749,3 +752,24 @@ def test_colour_hold_reference_is_where_the_loop_starts(tmp_path):
     for hold in ("curves", "grey"):
         assert outs["off"].keys() == outs[hold].keys()
         assert all((outs["off"][k] == outs[hold][k]).all() for k in outs["off"]), hold
+
+
+def test_save_folder_names(tmp_path):
+    from faceloop.engine import save_dirs, save_stem, source_identity
+    new = tmp_path / "shots" / "myrec_lead_A_area_ab12"
+    new.mkdir(parents=True)
+    (new / "recipe.json").write_text(json.dumps({"name": "my rec", "code": "ab12", "source": {"label": "shots"}}))
+    assert save_dir(new, 4) == new / "shots_my-rec_ab12_c0004"
+    assert save_stem("shots", "", "ab12") == "shots_ab12"
+    (new / "shots_my-rec_ab12_c0010").mkdir()
+    (new / "contact").mkdir()
+    (new / ".work").mkdir()
+    (new / "shots_my-rec_ab12_c0002").mkdir()
+    assert list(save_dirs(new)) == [2, 10]
+    assert source_identity(new / "shots_my-rec_ab12_c0010")["label"] == "shots+ab12c0010"
+    old = tmp_path / "src" / "older_cd34"          # a pass begun before keeps its own naming
+    (old / "c0002").mkdir(parents=True)
+    assert save_dir(old, 4) == old / "c0004" and save_dir(old, 2) == old / "c0002"
+    mid = tmp_path / "src" / "lead_A_ef56"
+    (mid / "lead_A_ef56_c0002").mkdir(parents=True)
+    assert save_dir(mid, 4, "src_ef56") == mid / "lead_A_ef56_c0004"
