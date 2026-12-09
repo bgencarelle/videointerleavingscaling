@@ -148,3 +148,31 @@ def test_soft_clip_in_a_pass(tmp_path):
     flat, soft = run(0, "a"), run(8, "b")
     assert soft.min() > 0 and soft.max() < 255
     assert (flat == 0).sum() + (flat == 255).sum() > (soft <= 1).sum() + (soft >= 254).sum()
+
+
+def test_gpu_paths_use_no_float64():
+    """Apple's GPU (MPS) has no float64: anti-ringing, soft clip, smooth
+    chroma, grain and the OKLab holds must not make any off the CPU. Run on
+    the meta device under a check that refuses float64 there, as MPS does."""
+    from torch.utils._python_dispatch import TorchDispatchMode
+    from faceloop.chroma import subsample
+    from faceloop.colour import linear_from_oklab, oklab_from_linear
+    from faceloop.engine import soft_clip
+    from faceloop.kernels import antiring
+
+    class NoF64(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            out = func(*args, **(kwargs or {}))
+            for t in (out if isinstance(out, (tuple, list)) else [out]):
+                if isinstance(t, torch.Tensor) and t.device.type != "cpu" and t.dtype == torch.float64:
+                    raise TypeError(f"float64 on {t.device} from {func}")
+            return out
+
+    x = torch.rand(1, 3, 12, 16, device="meta")
+    with NoF64():
+        antiring(torch.rand(1, 3, 30, 40, device="meta"), x, 0.75)
+        antiring(torch.rand(1, 3, 5, 7, device="meta"), x, 1.0)
+        soft_clip(x, 8)
+        for up in ("nearest", "bilinear", "cosited"):
+            subsample(x, "420", up=up)
+        linear_from_oklab(oklab_from_linear(x))
