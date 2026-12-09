@@ -39,24 +39,28 @@
   .muted { color: var(--dim); font-size: 12px; }
   .err { color: var(--bad); font-size: 12px; }
   .steps { display: flex; flex-direction: column; gap: 6px; }
-  .step { display: grid; grid-template-columns: 20px minmax(0, 1fr) minmax(0, max-content) auto; gap: 8px; align-items: center; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+  .step { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 4px 8px; align-items: center; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
   .step .ctl { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; min-width: 0; }
   .step .n { color: var(--dim); width: 18px; font-size: 12px; text-align: right; }
-  .step .size { font-family: var(--mono); font-size: 12px; color: var(--accent); text-align: right; max-width: 300px; }
-  .step .btns { display: flex; gap: 4px; flex: none; min-width: 178px; justify-content: flex-end; }   /* same width on every row, so the sizes line up */
+  .step .size { grid-column: 2 / -1; grid-row: 2; font-family: var(--mono); font-size: 12px; color: var(--accent); }
+  .step .size:empty { display: none; }
+  .step .btns { grid-column: 3; grid-row: 1; align-self: start; display: flex; gap: 4px; flex: none; justify-content: flex-end; }
   .step .ctl > * { max-width: 100%; }
   .step .size .e { color: var(--dim); }
-  .step .hint { grid-column: 2 / -1; margin-top: -2px; }
+  .step .hint { grid-column: 2 / -1; grid-row: 3; }
   .dflt { font-size: 11px; color: var(--dim); border: 1px dashed var(--line); border-radius: 8px; padding: 0 6px; white-space: nowrap; }
   .step .atrow { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-  .step .onote { grid-column: 2 / -1; margin-top: -2px; font-size: 13px; line-height: 1.45; color: var(--dim); }
+  .step .onote { grid-column: 2 / -1; grid-row: 4; font-size: 13px; line-height: 1.45; color: var(--dim); }
   .step .onote.differs { color: var(--accent); }
   .step .onote b { font-weight: 600; }
   .step.orient { border-color: #5a4a2a; }
   .hint { color: #b8b8b8; font-size: 13px; line-height: 1.5; max-width: 110ch; }
   .hint b { color: var(--fg); font-weight: 600; }
   .hint ul { margin: 2px 0 0; padding-left: 18px; } .hint li { margin: 1px 0; }
-  body.nohints .hint { display: none; }
+  .hint:not(.open) { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
+  .hint.more { cursor: pointer; } .hint.more:not(.open):hover { color: var(--fg); }
+  .hint.more:not(.open)::before { content: "▸ "; color: var(--dim); } .hint.open::before { content: "▾ "; color: var(--dim); }
+  body.nohints .hint, body.nohints .hint:not(.open) { display: none; }
   #hintBtn.on { border-color: var(--accent); color: var(--fg); }
   .step.land { background: none; border-style: dashed; color: var(--dim); font-size: 12px; }
   .step select.model { max-width: 330px; }
@@ -129,11 +133,6 @@
     aside { position: static; order: -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 0 14px; }
   }
   @media (max-width: 900px) {
-    .step { grid-template-columns: 20px minmax(0, 1fr) auto; }
-    .step .btns { grid-column: 3; grid-row: 1; min-width: 0; }
-    .step .size { grid-column: 2 / -1; grid-row: 2; text-align: left; max-width: none; }
-    .step .hint { grid-row: 3; }
-    .step .onote { grid-row: 4; }
     input.path { min-width: 0; }
   }
 </style>
@@ -242,17 +241,18 @@
         <option value="grayworld">ffmpeg grayworld, each cycle</option>
         <option value="off">off (let the colours drift)</option></select></label>
       <label id="holdWin">within <input type="number" id="hold" min="1" max="32" step="1" style="width:56px" value="3"> levels <span class="muted">(default 3)</span></label></div>
-    <div class="row" id="holdOpts">
+    <div class="row" id="holdOpts" style="flex-wrap:nowrap;align-items:flex-start">
       <label class="f"></label>
+      <div class="row" style="margin:0;flex:1">
       <label>holds <select id="holdSpace" data-def="rgb">
         <option value="rgb">all of it (colour and lightness)</option>
         <option value="colour">the colour only (hue, saturation)</option>
         <option value="lightness">the lightness only</option></select></label>
       <label>strength <input type="number" id="holdStrength" class="num" min="0" max="100" step="1" style="width:60px" data-def="100">%</label>
-      <label title="Move the strength over the run: in a straight line from the strength set here (the lead-in and cycle 1) to this, reached by that cycle and kept after. Empty: no ramp.">→ <input type="number" id="holdRampTo" class="num" min="0" max="100" step="1" style="width:56px" placeholder="–">% by cycle
-        <input type="number" id="holdRampBy" class="num" min="1" step="1" style="width:60px" placeholder="–"></label>
+      <label title="Move the strength over the run: in a straight line from the strength set here (the lead-in and cycle 1) to this, reached by that cycle and kept after. Empty: no ramp.">→ <input type="number" id="holdRampTo" class="num" min="0" max="100" step="1" style="width:52px" placeholder="–">% by
+        <input type="number" id="holdRampBy" class="num" min="1" step="1" style="width:68px" placeholder="cycle"></label>
       <label id="holdDetailL" title="source colours only: how much of the finest detail is put back toward the source's amount">detail <input type="number" id="holdDetail" class="num" min="0" max="100" step="5" style="width:60px" data-def="0">%</label>
-      <label>blocks <select id="holdBlock" data-def="8"><option value="4">4 px (finer)</option><option value="8">8 px</option><option value="16">16 px</option><option value="32">32 px (coarser)</option></select></label></div>
+      <label>blocks <select id="holdBlock" data-def="8"><option value="4">4 px (finer)</option><option value="8">8 px</option><option value="16">16 px</option><option value="32">32 px (coarser)</option></select></label></div></div>
     <div class="hint">Every kind of step shifts colour a little on each pass, and a loop piles that up (AI models: waifu2x darkens, IRN turns pink; old video codecs: Cinepak turns green, MPEG-1 darkens; classic filters in combination: nearest shrink then bicubic grow lifts the darks, Super Eagle and hq2x darken). The hold pulls it back. The steps whose point is the colour are left alone: GIF, 16-bit colour, fixed palettes and fax.
       <ul><li><b>source colours</b> (default): after every step, in the lead-in and finish too, the frame's coarse colour (averages over blocks of 8 pixels, or the size set under Blocks, at the smaller of the step's input and output sizes, in the stored values) is put back to the frame's own source, scaled to that size, as whole levels on a share of the pixels; detail, edges and noise stay the step's. Against a fixed reference no shift in that coarse colour can pile up, not even one from what steps do to each other. On the GPU.</li>
         <li>For these two: <b>holds</b> what is put back: <b>all of it</b> (as always), <b>the colour only</b> (hue and saturation, in OKLab, a perceptual colour space; light and dark areas are free to move, so contrast and tone changes get through) or <b>the lightness only</b> (colours are free to drift). On strongly saturated pictures that the loop also pales a lot, holding the colour alone can let the lightness run off: hold all of it there. <b>Strength</b>: the share of each step's drift taken back; it works every step, so even 50% stays close (10% takes back about half over a long loop). With <b>→ % by cycle</b> it moves over the run, e.g. 100 → 0 by cycle 40 lets the drift in slowly. <b>Detail</b> (source colours only, off by default): the colour hold keeps each area's average, so contrast between areas stays, but the finest detail still wears away; this puts back how much of it each area had in the source (at the step's size), up to the source's own amount, never sharper. It puts back the amount, not the detail itself: what is left is sharpened, and on fine grain it makes new grain. A loop smaller than the source can't hold detail finer than its own pixels. <b>Blocks</b>: the size of the areas whose average is held, in pixels at the smaller size a step meets; smaller holds finer colour areas but fights the steps more.</li>
@@ -2718,6 +2718,26 @@ function watchUpdate() {
     }
   }, 1000);
 }
+// hints show their first line; a click opens the rest (and closes it again)
+function markLongHints() {
+  document.querySelectorAll(".hint:not(.open)").forEach(h => {
+    if (!h.offsetParent) return;
+    const more = h.scrollHeight > h.clientHeight + 2;
+    h.classList.toggle("more", more);
+    if (more) h.title = "click to read the rest"; else h.removeAttribute("title");
+  });
+}
+document.addEventListener("click", e => {
+  clearTimeout(markLongHints.t); markLongHints.t = setTimeout(markLongHints, 50);   // a tab just shown, say
+  const h = e.target.closest(".hint.more, .hint.open");
+  if (!h || e.target.closest("a, button, input, select, label")) return;
+  h.classList.toggle("open");
+  h.title = h.classList.contains("open") ? "" : "click to read the rest";
+});
+new MutationObserver(() => { clearTimeout(markLongHints.t); markLongHints.t = setTimeout(markLongHints, 50); })
+  .observe(document.body, {childList: true, subtree: true, characterData: true});
+window.addEventListener("resize", () => { clearTimeout(markLongHints.t); markLongHints.t = setTimeout(markLongHints, 100); });
+
 function bindHints() {
   const apply = on => { document.body.classList.toggle("nohints", !on); $("#hintBtn").classList.toggle("on", on); $("#hintBtn").textContent = on ? "Hints: on" : "Hints: off"; };
   let on = true;
