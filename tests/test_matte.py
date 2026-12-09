@@ -3,6 +3,7 @@ import os
 import re
 import threading
 import time
+import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -312,5 +313,44 @@ def test_gui_routes(tree, tmp_path):
             time.sleep(0.1)
         st = call("/api/matte/status")
         assert st["state"] == "done" and st["done"] == st["total"] == 3 * N
+        # destinations: the last three that checked out, newest first; the default isn't one
+        ds = [tmp_path / f"dest{i}" for i in range(4)]
+        for d in ds:
+            d.mkdir()
+            assert call("/api/matte/check", {**body, "dest": str(d)})["dest"] == str(d)
+        call("/api/matte/check", {**body, "dest": str(ds[2])})
+        call("/api/matte/check", body)
+        saved = call("/api/settings")["matte"]
+        assert saved["dests"] == [str(ds[2]), str(ds[3]), str(ds[1])] and not saved.get("dest")
+        with pytest.raises(urllib.error.HTTPError):
+            call("/api/matte/check", {**body, "dest": str(tmp_path / "nope")})
+        assert len(call("/api/settings")["matte"]["dests"]) == 3
     finally:
         httpd.shutdown()
+
+
+def test_destination(tree, tmp_path):
+    m, parent = tree
+    dest = tmp_path / "elsewhere"
+    dest.mkdir()
+    p = plan(str(m), str(parent), dest=str(dest))
+    assert p["outs"] == [str(dest / "targetparentfloat"), str(dest / "targetparentface")]
+    assert all(f["outs"][0].startswith(str(dest / "targetparentfloat") + "/") for f in p["folders"])
+    job = MatteJob(p, fmt="png", test=1).start()
+    t = time.time()
+    while job.state == "running" and time.time() - t < 30:
+        time.sleep(0.05)
+    assert job.state == "done"
+    assert (dest / "targetparentfloat").is_dir() and not (tmp_path / "targetparentfloat").exists()
+    r = matte_mod.recheck(str(m), str(parent), ["a"], dest=str(dest))
+    assert r["folders"][0]["outs"][1].startswith(str(dest / "targetparentface"))
+    # the parent's own folder is the default; empty is the default
+    assert plan(str(m), str(parent), dest=str(tmp_path))["outs"] == plan(str(m), str(parent), dest="")["outs"]
+    for bad in (tmp_path / "nope", parent / "a", "relative/path"):
+        with pytest.raises(ValueError):
+            plan(str(m), str(parent), dest=str(bad))
+    # a matte folder that sits where an output parent would go
+    (dest / "targetparentface").rename(dest / "x")
+    m2 = _mattes(dest / "targetparentface")
+    with pytest.raises(ValueError, match="matte folder is in an output folder"):
+        plan(str(m2), str(parent), dest=str(dest))

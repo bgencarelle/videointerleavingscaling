@@ -338,6 +338,9 @@
    <div class="row"><label class="f">Target parent</label>
      <input class="path" id="mtParent" placeholder="the folder holding a/, b/, c/ … (any image type)">
      <button id="mtPickParent">Choose…</button></div>
+   <div class="row"><label class="f">Destination</label>
+     <select id="mtDest" title="where parentfloat/ and parentface/ are made"></select>
+     <span class="muted" style="font-family:var(--mono)" id="mtDestEg"></span></div>
    <div class="row"><label class="f">Suffixes</label>
      <input id="mtKeep" value="float" style="width:110px" title="alpha = the matte">
      <span class="muted">alpha = the matte</span>
@@ -367,7 +370,7 @@
      Every folder that holds frames, at any depth, must have <b>as many frames as the matte, each the size of its matte</b>.
      The matte's alpha is used if it has one, otherwise its brightness (white = kept). Fully transparent pixels are saved black.
      <b>Recover over black</b>: for frames whose own alpha hid dark colour, composite them over black before cutting.
-     Output goes next to the parent; only the two output parents get the suffix: <span style="font-family:var(--mono)">parent/a</span> →
+     Output goes next to the parent, or in the destination you pick (the last three are kept in the menu); only the two output parents get the suffix: <span style="font-family:var(--mono)">parent/a</span> →
      <span style="font-family:var(--mono)">parent<i>float</i>/255_24_a</span> and <span style="font-family:var(--mono)">parent<i>face</i>/24_a</span>
      (without numbering: <span style="font-family:var(--mono)">parent<i>float</i>/a</span>). A folder added later is newer, so it gets the next number and the others keep theirs.</div>
    <div class="row"><button id="mtCheck">Check</button>
@@ -2551,9 +2554,20 @@ function bindUpdate() {
 }
 
 // ------------------------------------------------------------------ mattes tab
-let mtTimer = null, MT_OK = false, MT_SAVED = null, MT_PLAN = null;
+let mtTimer = null, MT_OK = false, MT_SAVED = null, MT_PLAN = null, MT_DEST = "", MT_DESTS = [];
+function mtDestFill() {   // next to the parent, the last few destinations, or another one
+  const sel = $("#mtDest"), dests = MT_DESTS.slice();
+  if (MT_DEST && !dests.includes(MT_DEST)) dests.unshift(MT_DEST);
+  sel.innerHTML = `<option value="">next to the target parent</option>`
+    + dests.map(d => `<option value="${esc(d)}">${esc(d)}</option>`).join("")
+    + `<option value=":pick:">Choose another folder…</option>`;
+  sel.value = MT_DEST;
+  const par = $("#mtParent").value.trim().replace(/\/+$/, ""), name = par.split("/").pop() || "parent";
+  const where = MT_DEST || (par.includes("/") ? par.slice(0, par.lastIndexOf("/")) || "/" : "…");
+  $("#mtDestEg").textContent = `→ ${where.replace(/\/$/, "")}/${name}${$("#mtKeep").value.trim() || "float"}, …/${name}${$("#mtCut").value.trim() || "face"}`;
+}
 function mtBody() {
-  return {matte: $("#mtMatte").value.trim(), parent: $("#mtParent").value.trim(),
+  return {matte: $("#mtMatte").value.trim(), parent: $("#mtParent").value.trim(), dest: MT_DEST,
           keep_suffix: $("#mtKeep").value.trim() || "float", cut_suffix: $("#mtCut").value.trim() || "face",
           number: $("#mtNumber").checked, number_from: Math.max(0, Math.floor(+$("#mtNumberFrom").value || 0)),
           format: $("#mtFormat").value, effort: +$("#mtEffort").value,
@@ -2570,6 +2584,7 @@ async function mtCheck() {
   let p;
   try { p = await api("/api/matte/check", b); }
   catch (e) { $("#mtNote").textContent = ""; $("#mtPlan").style.display = "none"; say(e.message); return; }
+  if (p.dests) { MT_DESTS = p.dests; mtDestFill(); }
   mtRender(p);
 }
 async function mtRecheck() {   // only the folders that didn't match; the rest keep their result
@@ -2670,11 +2685,20 @@ async function mtPoll() {
 function bindMattes() {
   const pick = (id, prompt) => async () => {
     const r = await api("/api/pick_folder", {prompt}).catch(e => say(e.message));
-    if (r && r.path) { $(id).value = r.path; mtStale(); }
+    if (r && r.path) { $(id).value = r.path; mtStale(); mtDestFill(); }
   };
   $("#mtPickMatte").onclick = pick("#mtMatte", "Matte frames");
   $("#mtPickParent").onclick = pick("#mtParent", "Target parent folder");
-  ["#mtMatte", "#mtParent", "#mtKeep", "#mtCut", "#mtLo", "#mtHi", "#mtNumberFrom"].forEach(id => $(id).oninput = () => { mtStale(); mtNumberEg(); });
+  ["#mtMatte", "#mtParent", "#mtKeep", "#mtCut", "#mtLo", "#mtHi", "#mtNumberFrom"].forEach(id => $(id).oninput = () => { mtStale(); mtNumberEg(); mtDestFill(); });
+  $("#mtDest").onchange = async () => {
+    const v = $("#mtDest").value;
+    if (v === ":pick:") {
+      const r = await api("/api/pick_folder", {prompt: "Destination for the matted folders"}).catch(e => say(e.message));
+      if (r && r.path) MT_DEST = r.path;
+    } else MT_DEST = v;
+    mtDestFill(); mtStale();
+  };
+  mtDestFill();
   $("#mtNumber").onchange = () => { mtStale(); mtNumberEg(); };
   mtNumberEg();
   $("#mtCleanOff").onclick = () => { $("#mtLo").value = 0; $("#mtHi").value = 255; mtStale(); };
@@ -2704,6 +2728,8 @@ function mtShow() {
     mtNumberEg();
     $("#mtFormat").onchange();
     if (saved.skip_done !== undefined) $("#mtSkip").checked = !!saved.skip_done;
+    MT_DESTS = Array.isArray(saved.dests) ? saved.dests : []; MT_DEST = saved.dest || "";
+    mtDestFill();
   }
   clearInterval(mtTimer); mtTimer = setInterval(mtPoll, 700); mtPoll();
 }

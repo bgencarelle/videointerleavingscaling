@@ -49,18 +49,19 @@ def _check_suffix(s: str) -> str:
     return s
 
 
-def out_root(parent: Path, suffix: str) -> Path:
-    return parent.with_name(parent.name + suffix)
+def out_root(parent: Path, suffix: str, dest: Path | None = None) -> Path:
+    """parent → parent<suffix>, next to the parent, or in dest when one is given."""
+    return (dest or parent.parent) / (parent.name + suffix)
 
 
 KEEP_PREFIX = "255_"   # the alpha = matte side's folders: 255_<n>_<name>; the inverted side: <n>_<name>
 NUMBER_FROM = 24
 
 
-def out_dir(parent: Path, rel: Path, suffix: str, prefix: str = "") -> Path:
+def out_dir(parent: Path, rel: Path, suffix: str, prefix: str = "", dest: Path | None = None) -> Path:
     """parent/a/x → parent<suffix>/a/<prefix>x: only the output parent gets
     the suffix; the target folder itself gets the prefix."""
-    d = out_root(parent, suffix)
+    d = out_root(parent, suffix, dest)
     parts = rel.parts
     for i, part in enumerate(parts):
         d = d / ((prefix if i == len(parts) - 1 else "") + part)
@@ -127,6 +128,21 @@ def _size(p: Path) -> tuple[int, int]:
 
 
 # ---------------------------------------------------------------- the check
+def _dest(dest, pdir: Path) -> Path | None:
+    """Where the two output parents go: None = next to the target parent."""
+    if not dest or not str(dest).strip():
+        return None
+    d = Path(str(dest).strip()).expanduser()
+    if not d.is_absolute():
+        raise ValueError("the destination must be a whole path (start with / or ~)")
+    d = d.resolve()
+    if not d.is_dir():
+        raise ValueError(f"the destination {d} isn't a folder")
+    if d == pdir or pdir in d.parents:
+        raise ValueError("the destination can't be inside the target parent (the output would be cut again next time)")
+    return None if d == pdir.parent else d
+
+
 def _setup(matte: str, parent: str, keep_suffix: str, cut_suffix: str, clean=CLEAN):
     keep_suffix, cut_suffix = _check_suffix(keep_suffix), _check_suffix(cut_suffix)
     if keep_suffix == cut_suffix:
@@ -154,19 +170,19 @@ def _setup(matte: str, parent: str, keep_suffix: str, cut_suffix: str, clean=CLE
     return mdir, pdir, mattes, msizes, keep_suffix, cut_suffix, info
 
 
-def _outs(pdir: Path, rel: Path, keep_suffix: str, cut_suffix: str, n: int | None) -> list[str]:
+def _outs(pdir: Path, rel: Path, keep_suffix: str, cut_suffix: str, n: int | None, dest: Path | None = None) -> list[str]:
     kp, cp = _prefixes(n)
-    return [str(out_dir(pdir, rel, keep_suffix, kp)), str(out_dir(pdir, rel, cut_suffix, cp))]
+    return [str(out_dir(pdir, rel, keep_suffix, kp, dest)), str(out_dir(pdir, rel, cut_suffix, cp, dest))]
 
 
 def _check_folder(cur: Path, pdir: Path, mattes: list[Path], msizes: list, keep_suffix: str,
-                  cut_suffix: str, number: int | None = None, when: float | None = None) -> dict:
+                  cut_suffix: str, number: int | None = None, when: float | None = None, dest: Path | None = None) -> dict:
     """One target folder against the matte: its frames, size and first problem."""
     rel = cur.relative_to(pdir)
     f = {"rel": "." if rel == Path(".") else rel.as_posix(), "path": str(cur), "frames": 0,
          "first": "", "last": "", "size": "", "problem": "", "number": number,
          "created": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(when)) if when else "",
-         "outs": _outs(pdir, rel, keep_suffix, cut_suffix, number)}
+         "outs": _outs(pdir, rel, keep_suffix, cut_suffix, number, dest)}
     if not cur.is_dir():
         f["problem"] = "the folder isn't there any more"
         return f
@@ -222,25 +238,32 @@ def _number_start(number_from) -> int | None:
 
 
 def plan(matte: str, parent: str, keep_suffix: str = "float", cut_suffix: str = "face", clean=CLEAN,
-         number_from: int | None = NUMBER_FROM) -> dict:
+         number_from: int | None = NUMBER_FROM, dest: str | None = None) -> dict:
     """Everything a run would do, and whatever stops it: the matte, every
     target folder (frames, size, the first problem, its number), the output
-    folders. number_from None: folders keep their own names."""
+    folders. number_from None: folders keep their own names. dest: the folder
+    the two output parents go in (default: next to the target parent)."""
     mdir, pdir, mattes, msizes, keep_suffix, cut_suffix, info = _setup(matte, parent, keep_suffix, cut_suffix, clean)
+    dd = _dest(dest, pdir)
     dirs, matte_rel = _target_dirs(pdir, _ident(mdir))
     nums = numbering(pdir, dirs, _number_start(number_from))
-    folders = [_check_folder(d, pdir, mattes, msizes, keep_suffix, cut_suffix, *nums[d]) for d in dirs]
-    roots = [out_root(pdir, keep_suffix), out_root(pdir, cut_suffix)]
+    folders = [_check_folder(d, pdir, mattes, msizes, keep_suffix, cut_suffix, *nums[d], dest=dd) for d in dirs]
+    roots = [out_root(pdir, keep_suffix, dd), out_root(pdir, cut_suffix, dd)]
+    if any(r == mdir or r in mdir.parents for r in roots):
+        raise ValueError(f"the matte folder is in an output folder ({next(r for r in roots if r == mdir or r in mdir.parents)}); "
+                         "pick another destination")
     return _summary({"matte": info, "parent": str(pdir), "matte_rel": matte_rel, "folders": folders,
+                     "dest": str(dd or pdir.parent),
                      "outs": [str(r) for r in roots], "keep_suffix": keep_suffix, "cut_suffix": cut_suffix})
 
 
 def recheck(matte: str, parent: str, rels: list[str], keep_suffix: str = "float", cut_suffix: str = "face",
-            clean=CLEAN, number_from: int | None = NUMBER_FROM) -> dict:
+            clean=CLEAN, number_from: int | None = NUMBER_FROM, dest: str | None = None) -> dict:
     """Only these folders again (the ones that didn't match, after adding or
     fixing frames), with the matte as it is now so the page can tell if it
     changed since the full check."""
     mdir, pdir, mattes, msizes, keep_suffix, cut_suffix, info = _setup(matte, parent, keep_suffix, cut_suffix, clean)
+    dd = _dest(dest, pdir)
     dirs, _ = _target_dirs(pdir, _ident(mdir))      # numbers come from every folder, so a new one can't clash
     nums = numbering(pdir, dirs, _number_start(number_from))
     folders = []
@@ -249,9 +272,9 @@ def recheck(matte: str, parent: str, rels: list[str], keep_suffix: str = "float"
         if cur != pdir and pdir not in cur.parents:
             raise ValueError(f"{rel} isn't under the target parent")
         n, when = nums.get(cur, (None, None))
-        folders.append(_check_folder(cur, pdir, mattes, msizes, keep_suffix, cut_suffix, n, when))
+        folders.append(_check_folder(cur, pdir, mattes, msizes, keep_suffix, cut_suffix, n, when, dd))
     numbers = {("." if d == pdir else d.relative_to(pdir).as_posix()):
-               {"number": n, "outs": _outs(pdir, d.relative_to(pdir), keep_suffix, cut_suffix, n)}
+               {"number": n, "outs": _outs(pdir, d.relative_to(pdir), keep_suffix, cut_suffix, n, dd)}
                for d, (n, _w) in nums.items()}
     return {"matte": info, "folders": folders, "numbers": numbers}
 

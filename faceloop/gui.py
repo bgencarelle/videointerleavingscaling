@@ -974,17 +974,27 @@ class App:
     def _matte_plan(self, body) -> dict:
         return matte_plan(body.get("matte", ""), body.get("parent", ""),
                           body.get("keep_suffix") or "float", body.get("cut_suffix") or "face",
-                          self._matte_clean(body), self._matte_number(body))
+                          self._matte_clean(body), self._matte_number(body), body.get("dest") or None)
 
     MATTE_KEYS = ("matte", "parent", "keep_suffix", "cut_suffix", "format", "effort", "clean", "number", "number_from",
-                  "recover", "skip_done", "test")
+                  "recover", "skip_done", "test", "dest")
+    MATTE_DESTS = 3   # destinations remembered for the menu
 
     def api_matte_check(self, body):
         """What a run would make, and whatever stops it (counts, sizes)."""
         s = self.settings.read()
+        dests = [d for d in (s.get("matte") or {}).get("dests") or [] if isinstance(d, str)]
         s["matte"] = {k: body[k] for k in self.MATTE_KEYS if k in body}
-        self.settings.write(s)
-        return self._matte_plan(body)
+        p = None
+        try:
+            p = self._matte_plan(body)
+        finally:
+            if p and body.get("dest"):   # the last few destinations that checked out, newest first
+                dests = [p["dest"]] + [d for d in dests if d != p["dest"]]
+            s["matte"]["dests"] = dests[:self.MATTE_DESTS]
+            self.settings.write(s)
+        p["dests"] = s["matte"]["dests"]
+        return p
 
     def api_matte_recheck(self, body):
         """Only the folders named (those that didn't match) again."""
@@ -993,7 +1003,7 @@ class App:
             raise ValueError("folders must be a list of folder names")
         return matte_recheck(body.get("matte", ""), body.get("parent", ""), rels,
                              body.get("keep_suffix") or "float", body.get("cut_suffix") or "face",
-                             self._matte_clean(body), self._matte_number(body))
+                             self._matte_clean(body), self._matte_number(body), body.get("dest") or None)
 
     def api_matte_start(self, body):
         with self._matte_lock:
