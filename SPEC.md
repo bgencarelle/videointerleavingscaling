@@ -401,9 +401,16 @@ release or a fixed commit) and SHA-256 (`faceloop/models/catalog.json`).
    1/255 and it showed whenever the alpha was boosted. Check reports the
    share of faint (1..black) and almost-solid (white..254) pixels from the
    first, middle and last matte frames; Cut uses the cleaning Check used. Two
-   outputs next to the parent, each path part suffixed:
-   `parent/a` → `parentfloat/afloat` (alpha = matte) and `parentface/aface`
-   (alpha = 255 − matte); suffixes editable. Fully transparent pixels are
+   outputs next to the parent; only the two output parents get the suffix:
+   `parent/a` → `parentfloat/255_24_a` (alpha = matte) and `parentface/24_a`
+   (alpha = 255 − matte); suffixes editable. The target folders are numbered
+   by creation date (macOS birth time; modification time where there is
+   none), oldest first, from 24 (editable, or off: `parentfloat/a`); ties by
+   name. A folder added later is newer, so it takes the next number and the
+   others keep theirs. Nested: the folders above keep their names and the
+   one holding frames gets the number (`a/x` → `parentfloat/a/255_24_x`).
+   Check shows each folder's number and output names; Cut writes exactly
+   those, and Check again refreshes every folder's number. Fully transparent pixels are
    written black. Optional "recover over black" composites the target over
    black first. WebP at quality 95 (the default: colour lossy, alpha kept
    lossless so the matte edge is exact; Pillow, so no sharp_yuv), lossless

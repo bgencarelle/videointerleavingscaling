@@ -1,4 +1,6 @@
 import json
+import os
+import re
 import threading
 import time
 import urllib.request
@@ -12,7 +14,17 @@ from PIL import Image
 from faceloop import matte as matte_mod
 from faceloop.matte import MatteJob, cut, matte_alpha, out_dir, plan
 
-W, H, N = 12, 8, 11   # 11 frames: natural order differs from text order (10 < 2)
+W, H, N = 12, 8, 11
+
+
+def od(parent: Path, rel: str, side: str) -> Path:
+    """Where the outputs of target folder rel went on one side ("float" or
+    "face"), whatever number it got: parent<side>/<dirs>/[255_]<n>_<name>."""
+    rel = Path(rel)
+    base = parent.with_name(parent.name + side).joinpath(*rel.parts[:-1])
+    hits = [d for d in base.glob(f"*{rel.name}") if re.fullmatch(rf"(255_)?\d+_{re.escape(rel.name)}", d.name)]
+    assert len(hits) == 1, (base, rel, hits)
+    return hits[0]   # 11 frames: natural order differs from text order (10 < 2)
 
 
 def _mattes(d: Path, alpha=True, n=N):
@@ -50,7 +62,11 @@ def test_plan_matches(tree):
     assert p["ok"], p
     assert [f["rel"] for f in p["folders"]] == ["a", "b", "c/deep"]
     assert p["outs"] == [str(parent.with_name("targetparentfloat")), str(parent.with_name("targetparentface"))]
-    assert p["folders"][2]["outs"][0].endswith("targetparentfloat/cfloat/deepfloat")
+    assert [f["number"] for f in p["folders"]] == [24, 25, 26]           # by creation: a, b, c/deep
+    assert p["folders"][0]["outs"] == [str(parent.with_name("targetparentfloat") / "255_24_a"),
+                                       str(parent.with_name("targetparentface") / "24_a")]
+    assert p["folders"][2]["outs"][0].endswith("targetparentfloat/c/255_26_deep")
+    assert p["folders"][2]["outs"][1].endswith("targetparentface/c/26_deep")
     assert p["matte"]["first"] == "matt0.png" and p["matte"]["last"] == "matt10.png"
 
 
@@ -81,7 +97,7 @@ def test_matte_beside_the_targets(tree, tmp_path):
         assert [f["rel"] for f in p["folders"]] == ["a", "b", "c/deep"] and p["matte_rel"] == "matte"
     job = MatteJob(plan(str(m), str(parent))).start()
     job.thread.join(30)
-    assert job.state == "done" and not out_dir(parent, Path("matte"), "float").exists()
+    assert job.state == "done" and not list(parent.with_name(parent.name + "float").rglob("*matte*"))
     with pytest.raises(ValueError):
         plan(str(m), str(m))
 
@@ -108,7 +124,7 @@ def test_effort_and_default_format(tree):
     job = MatteJob(p, test=2, effort=0).start()
     job.thread.join(30)
     assert job.fmt == "webp95" and job.state == "done"
-    assert (out_dir(parent, Path("b"), "face") / "f10.webp").exists()
+    assert (od(parent, "b", "face") / "f10.webp").exists()
 
 
 def test_recheck_only_named_folders(tree):
@@ -172,8 +188,38 @@ def test_job_uses_the_checked_cleaning(tmp_path):
     for clean, inside, outside in (((8, 247), 255, 0), ((0, 255), 253, 2)):
         job = MatteJob(plan(str(m), str(parent), clean=clean), skip_done=False, fmt="png").start()
         job.thread.join(30)
-        k = np.asarray(Image.open(out_dir(parent, Path("a"), "float") / "f1.png"))
+        k = np.asarray(Image.open(od(parent, "a", "float") / "f1.png"))
         assert k[0, 0, 3] == inside and k[0, -1, 3] == outside
+
+
+def test_numbering_by_creation(tmp_path):
+    from faceloop.matte import recheck
+    m = _mattes(tmp_path / "matte")
+    parent = tmp_path / "tp"
+    for name, age in (("zeta", 300), ("alpha", 100), ("mid", 200)):    # older = bigger age
+        d = _targets(parent / name)
+        t = 1_700_000_000 - age
+        os.utime(d, (t, t))
+    p = plan(str(m), str(parent))
+    if not hasattr(os.stat(parent), "st_birthtime"):      # Linux: modification time stands in
+        assert {f["rel"]: f["number"] for f in p["folders"]} == {"zeta": 24, "mid": 25, "alpha": 26}
+        assert p["folders"][-1]["outs"][0].endswith("tpfloat/255_24_zeta")
+    assert sorted(f["number"] for f in p["folders"]) == [24, 25, 26]
+    assert sorted(f["number"] for f in plan(str(m), str(parent), number_from=1)["folders"]) == [1, 2, 3]
+    plain = plan(str(m), str(parent), number_from=None)
+    assert {Path(f["outs"][0]).name for f in plain["folders"]} == {"zeta", "alpha", "mid"}
+    _targets(parent / "newest", n=3)                                        # added later: next number, and short
+    r = recheck(str(m), str(parent), ["newest"])
+    assert r["folders"][0]["number"] == 27 and r["folders"][0]["problem"]
+    assert {k: v["number"] for k, v in r["numbers"].items()} == {f["rel"]: f["number"] for f in p["folders"]} | {"newest": 27}
+    import shutil
+    shutil.rmtree(parent / "newest")
+    job = MatteJob(plan(str(m), str(parent)), test=1, fmt="png").start()
+    job.thread.join(30)
+    assert job.state == "done"
+    outs = sorted(d.name for d in (tmp_path / "tpfloat").iterdir())
+    assert len(outs) == 3 and all(re.fullmatch(r"255_2[4-6]_[a-z]+", o) for o in outs)
+    assert sorted(d.name for d in (tmp_path / "tpface").iterdir()) == sorted(o[4:] for o in outs)
 
 
 def test_cut_values(tmp_path):
@@ -200,8 +246,8 @@ def test_job_pairs_naturally_and_resumes(tree):
     assert job.state == "done", job.status()
     for rel in ("a", "b", "c/deep"):
         for i in range(N):
-            k = np.asarray(Image.open(out_dir(parent, Path(rel), "float") / f"f{i}.webp"))
-            c = np.asarray(Image.open(out_dir(parent, Path(rel), "face") / f"f{i}.webp"))
+            k = np.asarray(Image.open(od(parent, rel, "float") / f"f{i}.webp"))
+            c = np.asarray(Image.open(od(parent, rel, "face") / f"f{i}.webp"))
             assert (k[..., 3] > 0).sum(axis=1)[0] == i + 1       # f{i} got matt{i}
             assert (k[..., 3].astype(int) + c[..., 3] == 255).all()
     st = job.status()
@@ -219,7 +265,7 @@ def test_webp95_keeps_the_matte_exact(tree):
     job.thread.join(30)
     assert job.state == "done", job.status()
     for i in range(N):
-        k = np.asarray(Image.open(out_dir(parent, Path("a"), "float") / f"f{i}.webp"))
+        k = np.asarray(Image.open(od(parent, "a", "float") / f"f{i}.webp"))
         assert (k[..., 3] > 0).sum(axis=1)[0] == i + 1 and set(np.unique(k[..., 3])) <= {0, 255}
         assert abs(int(k[0, 0, 0]) - (10 + i * 10)) <= 3                    # colour close, not exact
 
@@ -229,7 +275,7 @@ def test_job_test_mode_and_refuses_bad_plan(tree):
     job = MatteJob(plan(str(m), str(parent)), fmt="png", test=3).start()
     job.thread.join(30)
     assert job.total == 9
-    names = sorted(p.name for p in out_dir(parent, Path("a"), "float").iterdir())
+    names = sorted(p.name for p in od(parent, "a", "float").iterdir())
     assert names == ["f0.png", "f10.png", "f5.png"]
     _targets(parent / "short", n=2)
     with pytest.raises(ValueError):

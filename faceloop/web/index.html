@@ -343,6 +343,10 @@
      <span class="muted">alpha = the matte</span>
      <input id="mtCut" value="face" style="width:110px;margin-left:14px" title="alpha = the matte inverted">
      <span class="muted">alpha = the matte inverted</span></div>
+   <div class="row"><label class="f">Number folders</label>
+     <label class="muted"><input type="checkbox" id="mtNumber" checked> by creation date, oldest first, from</label>
+     <input id="mtNumberFrom" class="num" type="number" min="0" value="24" style="width:64px">
+     <span class="muted" style="font-family:var(--mono)" id="mtNumberEg"></span></div>
    <div class="row"><label class="f">Save as</label>
      <select id="mtFormat"><option value="webp95" selected>WebP, 95%</option><option value="webp">WebP, lossless</option><option value="png">PNG</option></select>
      <label class="muted" id="mtEffortL" title="WebP 95% only: how hard the encoder works. 0 is fastest (files about 8% bigger); 1 is about as small as 4 and much faster">effort
@@ -363,8 +367,9 @@
      Every folder that holds frames, at any depth, must have <b>as many frames as the matte, each the size of its matte</b>.
      The matte's alpha is used if it has one, otherwise its brightness (white = kept). Fully transparent pixels are saved black.
      <b>Recover over black</b>: for frames whose own alpha hid dark colour, composite them over black before cutting.
-     Output goes next to the parent: <span style="font-family:var(--mono)">parent/a</span> →
-     <span style="font-family:var(--mono)">parent<i>float</i>/a<i>float</i></span> and <span style="font-family:var(--mono)">parent<i>face</i>/a<i>face</i></span>.</div>
+     Output goes next to the parent; only the two output parents get the suffix: <span style="font-family:var(--mono)">parent/a</span> →
+     <span style="font-family:var(--mono)">parent<i>float</i>/255_24_a</span> and <span style="font-family:var(--mono)">parent<i>face</i>/24_a</span>
+     (without numbering: <span style="font-family:var(--mono)">parent<i>float</i>/a</span>). A folder added later is newer, so it gets the next number and the others keep theirs.</div>
    <div class="row"><button id="mtCheck">Check</button>
      <button id="mtRecheck" style="display:none" title="check only the folders that didn't match, again (after adding or fixing frames); the others keep their result">Check again</button><button class="primary" id="mtStart" disabled>Cut</button>
      <button id="mtStop" style="display:none">Stop</button><span class="muted" id="mtNote"></span></div>
@@ -2550,6 +2555,7 @@ let mtTimer = null, MT_OK = false, MT_SAVED = null, MT_PLAN = null;
 function mtBody() {
   return {matte: $("#mtMatte").value.trim(), parent: $("#mtParent").value.trim(),
           keep_suffix: $("#mtKeep").value.trim() || "float", cut_suffix: $("#mtCut").value.trim() || "face",
+          number: $("#mtNumber").checked, number_from: Math.max(0, Math.floor(+$("#mtNumberFrom").value || 0)),
           format: $("#mtFormat").value, effort: +$("#mtEffort").value,
           clean: [Math.max(0, Math.min(254, +$("#mtLo").value || 0)), Math.max(1, Math.min(255, $("#mtHi").value === "" ? 255 : +$("#mtHi").value))], recover: $("#mtRecover").checked, skip_done: $("#mtSkip").checked,
           test: Math.max(0, +$("#mtTest").value || 0)};
@@ -2581,11 +2587,18 @@ async function mtRecheck() {   // only the folders that didn't match; the rest k
     return mtCheck();
   }
   const by = Object.fromEntries(r.folders.map(f => [f.rel, f]));
-  const p = {...MT_PLAN, matte: m, folders: MT_PLAN.folders.map(f => by[f.rel] || f)};
+  const nums = r.numbers || {};   // numbers come from every folder: a new one may have joined
+  const p = {...MT_PLAN, matte: m, folders: MT_PLAN.folders.map(f => by[f.rel] || (nums[f.rel] ? {...f, ...nums[f.rel]} : f))};
   const bad = p.folders.filter(f => f.problem).length;
   p.ok = !bad; p.problem = bad ? `${bad} folder(s) don't match the matte` : "";
   const fixed = failed.length - r.folders.filter(f => f.problem).length;
   mtRender(p, `${fixed} of ${failed.length} now match`);
+}
+function mtNumberEg() {
+  const on = $("#mtNumber").checked, n = Math.max(0, Math.floor(+$("#mtNumberFrom").value || 0));
+  const k = $("#mtKeep").value.trim() || "float", c = $("#mtCut").value.trim() || "face";
+  $("#mtNumberFrom").disabled = !on;
+  $("#mtNumberEg").textContent = on ? `e.g. parent${k}/255_${n}_a, parent${c}/${n}_a; then ${n + 1}, ${n + 2} …` : `parent${k}/a, parent${c}/a`;
 }
 function mtJunk(m) {
   const j = m.junk, [lo, hi] = m.clean || [0, 255];
@@ -2604,7 +2617,7 @@ function mtRender(p, extra = "") {
   $("#mtSummary").innerHTML = `Matte: <b>${m.frames}</b> frames (${esc(m.first)} … ${esc(m.last)}), ${esc(m.size)}, ` +
     `${m.alpha ? "its alpha channel" : "its brightness (no alpha)"} is used. ` + mtJunk(m) + ` Output: ` +
     p.outs.map(o => `<span style="font-family:var(--mono)">${esc(o)}</span>`).join(" and ");
-  $("#mtBody").innerHTML = p.folders.map(f => `<tr><td style="font-family:var(--mono)">${esc(f.rel)}</td>
+  $("#mtBody").innerHTML = p.folders.map(f => `<tr><td style="font-family:var(--mono)" title="${f.created ? "created " + esc(f.created) : ""}">${f.number != null ? `<span class="badge">${f.number}</span> ` : ""}${esc(f.rel)}</td>
     <td>${f.frames}</td><td>${esc(f.size)}</td>
     <td>${f.problem ? `<span class="badge bad">${esc(f.problem)}</span>` : `<span class="badge ok">matches</span>`}</td>
     <td class="muted" style="font-family:var(--mono);font-size:11px">${f.outs.map(esc).join("<br>")}</td></tr>`).join("")
@@ -2661,7 +2674,9 @@ function bindMattes() {
   };
   $("#mtPickMatte").onclick = pick("#mtMatte", "Matte frames");
   $("#mtPickParent").onclick = pick("#mtParent", "Target parent folder");
-  ["#mtMatte", "#mtParent", "#mtKeep", "#mtCut", "#mtLo", "#mtHi"].forEach(id => $(id).oninput = mtStale);
+  ["#mtMatte", "#mtParent", "#mtKeep", "#mtCut", "#mtLo", "#mtHi", "#mtNumberFrom"].forEach(id => $(id).oninput = () => { mtStale(); mtNumberEg(); });
+  $("#mtNumber").onchange = () => { mtStale(); mtNumberEg(); };
+  mtNumberEg();
   $("#mtCleanOff").onclick = () => { $("#mtLo").value = 0; $("#mtHi").value = 255; mtStale(); };
   $("#mtCleanDef").onclick = () => { $("#mtLo").value = 8; $("#mtHi").value = 247; mtStale(); };
   $("#mtCheck").onclick = mtCheck;
@@ -2684,6 +2699,9 @@ function mtShow() {
       if (saved[k] !== undefined && saved[k] !== "") $(id).value = saved[k];
     if (saved.recover !== undefined) $("#mtRecover").checked = !!saved.recover;
     if (Array.isArray(saved.clean)) { $("#mtLo").value = saved.clean[0]; $("#mtHi").value = saved.clean[1]; }
+    if (saved.number !== undefined) $("#mtNumber").checked = !!saved.number;
+    if (saved.number_from !== undefined) $("#mtNumberFrom").value = saved.number_from;
+    mtNumberEg();
     $("#mtFormat").onchange();
     if (saved.skip_done !== undefined) $("#mtSkip").checked = !!saved.skip_done;
   }

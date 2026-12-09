@@ -4,15 +4,18 @@
     parent/      a/ b/ c/       (any image type; each must have as many frames
                                  as the matte, at the matte's size, frame by frame)
   →
-    parentfloat/ afloat/ bfloat/ cfloat/    alpha = the matte
-    parentface/  aface/  bface/  cface/     alpha = the matte inverted
+    parentfloat/ 255_24_a/ 255_25_b/ 255_26_c/    alpha = the matte
+    parentface/  24_a/     25_b/     26_c/        alpha = the matte inverted
+
+The folders are numbered in order of creation (oldest first, from 24 by
+default; the alpha = matte side also gets "255_").
 
 Frames pair by natural order (frame2 before frame10), the i-th target frame
 with the i-th matte. The matte's alpha channel is used when it has one,
 otherwise its brightness (white = kept). Fully transparent pixels are written
 as black, so nothing hidden is left in the colour. Nested folders are walked
-too: every folder that holds frames is a target, and each part of its path
-gets the suffix (parent/a/x → parentfloat/afloat/xfloat). The matte folder
+too: every folder that holds frames is a target and gets the number; the
+folders above it keep their names (parent/a/x → parentfloat/a/255_24_x). The matte folder
 may sit under the parent beside the targets; it is skipped.
 
 Only numpy and Pillow: no GPU, nothing shared with a pass.
@@ -50,12 +53,62 @@ def out_root(parent: Path, suffix: str) -> Path:
     return parent.with_name(parent.name + suffix)
 
 
-def out_dir(parent: Path, rel: Path, suffix: str) -> Path:
-    """parent/a/x → parent<suffix>/a<suffix>/x<suffix>."""
+KEEP_PREFIX = "255_"   # the alpha = matte side's folders: 255_<n>_<name>; the inverted side: <n>_<name>
+NUMBER_FROM = 24
+
+
+def out_dir(parent: Path, rel: Path, suffix: str, prefix: str = "") -> Path:
+    """parent/a/x → parent<suffix>/a/<prefix>x: only the output parent gets
+    the suffix; the target folder itself gets the prefix."""
     d = out_root(parent, suffix)
-    for part in rel.parts:
-        d = d / (part + suffix)
+    parts = rel.parts
+    for i, part in enumerate(parts):
+        d = d / ((prefix if i == len(parts) - 1 else "") + part)
     return d
+
+
+def created(p: Path) -> float:
+    """When the folder was made (macOS birth time); where the system has no
+    birth time (Linux), its modification time."""
+    st = p.stat()
+    return getattr(st, "st_birthtime", None) or st.st_mtime
+
+
+def _target_dirs(pdir: Path, mid) -> tuple[list[Path], str | None]:
+    """Every folder under pdir that holds frames (the matte folder never), and
+    where the matte folder sits among them, if it does."""
+    found, matte_rel = [], None
+    for cur, dirs, _files in os.walk(pdir):
+        cur = Path(cur)
+        keep = []
+        for d in dirs:
+            if d.startswith("."):
+                continue
+            if _ident(cur / d) == mid:   # the matte may sit among the targets: never a target itself
+                matte_rel = (cur / d).relative_to(pdir).as_posix()
+                continue
+            keep.append(d)
+        dirs[:] = sorted(keep, key=lambda d: _natural_key(Path(d)))
+        if list_frames(cur):
+            found.append(cur)
+    return found, matte_rel
+
+
+def numbering(pdir: Path, dirs: list[Path], start: int | None) -> dict[Path, tuple[int | None, float]]:
+    """folder → (number, created): oldest first from start (None: no numbers),
+    folders made at the same moment by name. The parent itself, if it holds
+    frames, isn't numbered (its outputs are the output parents)."""
+    when = {d: created(d) for d in dirs}
+    order = sorted((d for d in dirs if d != pdir), key=lambda d: (when[d], _natural_key(d.relative_to(pdir))))
+    out = {d: (None, when[d]) for d in dirs}
+    if start is not None:
+        for k, d in enumerate(order):
+            out[d] = (start + k, when[d])
+    return out
+
+
+def _prefixes(n: int | None) -> tuple[str, str]:
+    return (f"{KEEP_PREFIX}{n}_", f"{n}_") if n is not None else ("", "")
 
 
 def _ident(p: Path) -> tuple[int, int] | None:
@@ -101,13 +154,19 @@ def _setup(matte: str, parent: str, keep_suffix: str, cut_suffix: str, clean=CLE
     return mdir, pdir, mattes, msizes, keep_suffix, cut_suffix, info
 
 
+def _outs(pdir: Path, rel: Path, keep_suffix: str, cut_suffix: str, n: int | None) -> list[str]:
+    kp, cp = _prefixes(n)
+    return [str(out_dir(pdir, rel, keep_suffix, kp)), str(out_dir(pdir, rel, cut_suffix, cp))]
+
+
 def _check_folder(cur: Path, pdir: Path, mattes: list[Path], msizes: list, keep_suffix: str,
-                  cut_suffix: str) -> dict:
+                  cut_suffix: str, number: int | None = None, when: float | None = None) -> dict:
     """One target folder against the matte: its frames, size and first problem."""
     rel = cur.relative_to(pdir)
     f = {"rel": "." if rel == Path(".") else rel.as_posix(), "path": str(cur), "frames": 0,
-         "first": "", "last": "", "size": "", "problem": "",
-         "outs": [str(out_dir(pdir, rel, keep_suffix)), str(out_dir(pdir, rel, cut_suffix))]}
+         "first": "", "last": "", "size": "", "problem": "", "number": number,
+         "created": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(when)) if when else "",
+         "outs": _outs(pdir, rel, keep_suffix, cut_suffix, number)}
     if not cur.is_dir():
         f["problem"] = "the folder isn't there any more"
         return f
@@ -153,43 +212,48 @@ def _summary(out: dict) -> dict:
     return out
 
 
-def plan(matte: str, parent: str, keep_suffix: str = "float", cut_suffix: str = "face", clean=CLEAN) -> dict:
+def _number_start(number_from) -> int | None:
+    if number_from is None:
+        return None
+    n = int(number_from)
+    if n < 0:
+        raise ValueError("folder numbers start at 0 or more")
+    return n
+
+
+def plan(matte: str, parent: str, keep_suffix: str = "float", cut_suffix: str = "face", clean=CLEAN,
+         number_from: int | None = NUMBER_FROM) -> dict:
     """Everything a run would do, and whatever stops it: the matte, every
-    target folder (frames, size, the first problem), the output folders."""
+    target folder (frames, size, the first problem, its number), the output
+    folders. number_from None: folders keep their own names."""
     mdir, pdir, mattes, msizes, keep_suffix, cut_suffix, info = _setup(matte, parent, keep_suffix, cut_suffix, clean)
-    mid = _ident(mdir)
-    folders, matte_rel = [], None
-    for cur, dirs, _files in os.walk(pdir):
-        cur = Path(cur)
-        keep = []
-        for d in dirs:
-            if d.startswith("."):
-                continue
-            if _ident(cur / d) == mid:   # the matte may sit among the targets: never a target itself
-                matte_rel = (cur / d).relative_to(pdir).as_posix()
-                continue
-            keep.append(d)
-        dirs[:] = sorted(keep, key=lambda d: _natural_key(Path(d)))
-        if list_frames(cur):
-            folders.append(_check_folder(cur, pdir, mattes, msizes, keep_suffix, cut_suffix))
+    dirs, matte_rel = _target_dirs(pdir, _ident(mdir))
+    nums = numbering(pdir, dirs, _number_start(number_from))
+    folders = [_check_folder(d, pdir, mattes, msizes, keep_suffix, cut_suffix, *nums[d]) for d in dirs]
     roots = [out_root(pdir, keep_suffix), out_root(pdir, cut_suffix)]
     return _summary({"matte": info, "parent": str(pdir), "matte_rel": matte_rel, "folders": folders,
                      "outs": [str(r) for r in roots], "keep_suffix": keep_suffix, "cut_suffix": cut_suffix})
 
 
 def recheck(matte: str, parent: str, rels: list[str], keep_suffix: str = "float", cut_suffix: str = "face",
-            clean=CLEAN) -> dict:
+            clean=CLEAN, number_from: int | None = NUMBER_FROM) -> dict:
     """Only these folders again (the ones that didn't match, after adding or
     fixing frames), with the matte as it is now so the page can tell if it
     changed since the full check."""
-    _mdir, pdir, mattes, msizes, keep_suffix, cut_suffix, info = _setup(matte, parent, keep_suffix, cut_suffix, clean)
+    mdir, pdir, mattes, msizes, keep_suffix, cut_suffix, info = _setup(matte, parent, keep_suffix, cut_suffix, clean)
+    dirs, _ = _target_dirs(pdir, _ident(mdir))      # numbers come from every folder, so a new one can't clash
+    nums = numbering(pdir, dirs, _number_start(number_from))
     folders = []
     for rel in rels:
         cur = (pdir / rel).resolve()
         if cur != pdir and pdir not in cur.parents:
             raise ValueError(f"{rel} isn't under the target parent")
-        folders.append(_check_folder(cur, pdir, mattes, msizes, keep_suffix, cut_suffix))
-    return {"matte": info, "folders": folders}
+        n, when = nums.get(cur, (None, None))
+        folders.append(_check_folder(cur, pdir, mattes, msizes, keep_suffix, cut_suffix, n, when))
+    numbers = {("." if d == pdir else d.relative_to(pdir).as_posix()):
+               {"number": n, "outs": _outs(pdir, d.relative_to(pdir), keep_suffix, cut_suffix, n)}
+               for d, (n, _w) in nums.items()}
+    return {"matte": info, "folders": folders, "numbers": numbers}
 
 
 # ---------------------------------------------------------------- the maths
@@ -370,7 +434,6 @@ class MatteJob:
     def _tasks(self) -> list[tuple]:
         """[(i, matte path, [(target, kept path, inverted path) for each folder])]."""
         mattes = list_frames(Path(self.plan["matte"]["path"]))
-        pdir = Path(self.plan["parent"])
         idx = range(len(mattes))
         if self.test:       # a few frames spread over the sequence
             n = min(self.test, len(mattes))
@@ -378,9 +441,7 @@ class MatteJob:
         per = {i: [] for i in idx}
         for f in self.plan["folders"]:
             frames = list_frames(Path(f["path"]))
-            rel = Path(f["rel"])
-            dk = out_dir(pdir, rel, self.plan["keep_suffix"])
-            dc = out_dir(pdir, rel, self.plan["cut_suffix"])
+            dk, dc = Path(f["outs"][0]), Path(f["outs"][1])   # as Check showed them
             for i in idx:
                 name = frames[i].stem + "." + EXT[self.fmt]
                 per[i].append((frames[i], dk / name, dc / name, f["rel"]))
