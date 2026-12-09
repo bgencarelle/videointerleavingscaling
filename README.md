@@ -409,19 +409,6 @@ A recipe is a JSON file with three parts:
   learn from that many neighbouring frames, in frame-number order, inside the
   batch in memory only; with it `direction` (both / forward / backward),
   `order` (normal / reverse / shuffle) and `flow` (0-3).
-- `{"op": "face", "model": "gfpgan", "strength": 1.0}` or
-  `{"op": "face", "model": "codeformer", "strength": 1.0, "fidelity": 0.5}`:
-  face restoration, like the face-enhancing upscalers of 2020-21. Each face
-  is found (RetinaFace), straightened to 512×512, rebuilt by GFPGAN 1.4 or
-  CodeFormer, and pasted back with a soft mask from a face parser; the rest
-  of the frame and its size don't change. Put it after an enlarge: faces
-  with eyes under 5 px apart aren't found. `strength` (0-1) is how much of
-  the rebuilt face goes back; CodeFormer's `fidelity` runs from 0 (most
-  rebuilt, prettiest) to 1 (closest to the input). GFPGAN can change eye
-  colour and features; CodeFormer at a higher fidelity keeps more of the
-  person. Both can ramp. In the GUI: the AI menu, "faces". The networks
-  run on the GPU; finding and pasting faces on the CPU (a few seconds a
-  face).
 - `{"op": "video", "mode": "fields", "field": "alternate", "rebuild": "linear"}`:
   interlacing, keep one field (`top`, `bottom`, `alternate` per cycle) and
   rebuild the other lines (`double`, `linear`, `cubic`).
@@ -724,16 +711,14 @@ size it also tries the Neural Engine (via Core ML,
 whichever is faster. The log says which and how fast. After pulling this
 change, run `.venv/bin/python -m pip install -r requirements.txt` once.
 
-**Face models** (the face step): `gfpgan-1.4` and `codeformer` download
-from the Models tab with the face finder and parser they share
-(`weights/face/`). Licences, as their files state: GFPGAN is Apache-2.0,
-with parts derived from NVIDIA's StyleGAN2 and DFDNet under their own
-(non-commercial) terms; CodeFormer is under the S-Lab License 1.0, which
-allows use and redistribution of the software for non-commercial purposes;
-the finder and parser (facexlib) are MIT. None of them says anything about
-the pictures you make with them. This is a summary, not legal advice: read
-the LICENSE files in github.com/TencentARC/GFPGAN and
-github.com/sczhou/CodeFormer if it matters for your use.
+**Cleanup at the same size (×1):** in the AI menu, "cleanup at the same
+size". SCUNet (`scunet-real`, and `scunet-real-gan` which puts back crisp
+texture) removes camera noise, grain and JPEG speckle; FBCNN (`fbcnn`)
+removes JPEG blocks, ringing and colour smear, judging how hard each frame
+was compressed. Neither changes the size, so they go anywhere: before an
+upscaler for a cleaner start, after a compression step, or after an
+upscaler to calm what it added. Both Apache-2.0, downloaded from the
+authors' GitHub releases with the Models tab.
 
 **Your own models:** put a `.pth` or `.safetensors` file in `weights/dropin/`.
 Add a same-name `.json` to label it:

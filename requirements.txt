@@ -6,6 +6,4 @@ numpy>=1.26
 pillow>=10.4
 numba>=0.60         # the matte cut, compiled
 av>=12              # old video codecs for the compression step
-facexlib>=0.3      # the face step: finds and pastes back faces (MIT)
-spandrel_extra_arches>=0.2  # the face step: CodeFormer and GFPGAN (MIT)
 coremltools>=9.0; sys_platform == "darwin"  # IRN on the Neural Engine

@@ -64,6 +64,17 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+class _FirstOutput(torch.nn.Module):
+    """A network that returns (image, extra...) as one that returns the image."""
+
+    def __init__(self, net: torch.nn.Module):
+        super().__init__()
+        self.net = net
+
+    def forward(self, x):
+        return self.net(x)[0]
+
+
 class ModelRunner:
     """Runs a model on (N,3,H,W) encoded floats in 0..1, with memory fallbacks:
     smaller batches first, then tiles."""
@@ -358,7 +369,7 @@ class ModelManager:
             if precision == "fp16":
                 from .engines import attach
                 info = self.catalog[mid]
-                if info.files and info.family not in ("irn", "vsr", "face"):
+                if info.files and info.family not in ("irn", "vsr"):
                     attach(runner, tag, self.weights_dir / info.files[0]["path"], self.weights_dir / "coreml")
                 self._make_half(runner)
             self._loaded[key] = runner
@@ -418,8 +429,6 @@ class ModelManager:
             return self.get_irn(mid, device, precision).precision_label
         if self.catalog[mid].family == "vsr":
             return "float16 (flow in float32)" if device.type != "cpu" else "float32"
-        if self.catalog[mid].family == "face":
-            return "float32 (face finding and pasting on the CPU)"
         return self.get(mid, device, precision).precision_label
 
     def _load(self, mid: str, device: torch.device) -> ModelRunner:
@@ -430,8 +439,6 @@ class ModelManager:
             raise FileNotFoundError(f"model {mid} is not downloaded yet")
         if info.family == "vsr":
             raise ValueError(f"{mid} is a video model: use it in a video upscale (vsr) step")
-        if info.family == "face":
-            raise ValueError(f"{mid} rebuilds faces, it doesn't upscale: pick it from the AI menu's \"faces\" group")
         if info.family == "waifu2x":
             from .ncnn_port import Waifu2x
             a = info.args
@@ -459,7 +466,10 @@ class ModelManager:
             info.args = {"arch": desc.architecture.id}
         desc.to(device).eval()
         req = desc.size_requirements
-        runner = ModelRunner(info, desc.model, desc.scale, device,
+        net = desc.model
+        if desc.architecture.id == "FBCNN":   # gives (image, the JPEG quality it read): keep the image
+            net = _FirstOutput(net)
+        runner = ModelRunner(info, net, desc.scale, device,
                              multiple_of=req.multiple_of, minimum=req.minimum)
         runner.descriptor = desc
         return runner
@@ -481,24 +491,6 @@ class ModelManager:
                 if precision == "fp16":
                     net.make_half(device)
                 self._loaded[key] = net
-                while len(self._loaded) > self._keep:
-                    self._loaded.popitem(last=False)
-            self._loaded.move_to_end(key)
-            return self._loaded[key]
-
-    def get_face(self, mid: str, device: torch.device):
-        """A face restorer (face.py) for 'gfpgan-1.4' or 'codeformer'."""
-        info = self.catalog.get(mid)
-        if info is None or info.family != "face":
-            raise KeyError(f"unknown face model {mid!r}")
-        key = (mid, str(device), "face")
-        with self._lock:
-            if key not in self._loaded:
-                if not self.is_downloaded(mid):
-                    raise FileNotFoundError(f"{mid} is not downloaded yet (Models tab)")
-                from ..face import FaceRestorer
-                path = self.weights_dir / info.files[0]["path"]
-                self._loaded[key] = FaceRestorer(path, info.args["kind"], path.parent, device)
                 while len(self._loaded) > self._keep:
                     self._loaded.popitem(last=False)
             self._loaded.move_to_end(key)
@@ -558,12 +550,6 @@ class ModelManager:
                 y = net(x)
                 ok = y.shape == (1, 2, 3, 128, 160) and bool(torch.isfinite(y).all())
                 return ok, "ok" if ok else f"bad output {tuple(y.shape)}"
-            if self.catalog[mid].family == "face":
-                r = self.get_face(mid, device)
-                img = (torch.rand(40, 48, 3) * 255).to(torch.uint8).numpy()
-                y = r.restore(img)
-                ok = y.shape == img.shape
-                return ok, "ok" if ok else f"bad output {y.shape}"
             r = self.get(mid, device)
             x = torch.rand(1, 3, 30, 40, device=device)
             y = r(x)

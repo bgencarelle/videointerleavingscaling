@@ -100,8 +100,6 @@ def cases(models=None, only: set | None = None) -> list[dict]:
                     f"{mid} down from {LOOP.width}")
                 add("irn", {"op": "irn", "direction": "up", "scale": sc, "variant": variant},
                     Size(max(8, LOOP.width // sc), max(8, LOOP.height // sc)), f"{mid} up to ~{LOOP.width}")
-            elif info.family == "face":   # its time is the faces in the picture: test frames have none
-                continue
             elif info.family == "vsr":
                 add("vsr", {"op": "vsr", "model": mid}, third, f"{mid} from {third.width}")
             else:
@@ -384,7 +382,7 @@ def tiles(models, mids=None, sizes=None, tile: int = 512, overlap: int = 16, fra
 def _tiles_model(models, mid, sizes, tile, overlap, frames, say, limit, whole, dev, eng, ss, known, out, timed, apart):
     """tiles() for one model, smallest size first."""
     info = models.catalog.get(mid)
-    if info is None or info.family in ("irn", "vsr", "face") or not models.is_downloaded(mid):
+    if info is None or info.family in ("irn", "vsr") or not models.is_downloaded(mid):
         say(f"{mid}: not an image model here, or not downloaded; skipped")
         return
     r = models.get(mid, dev, "fp16")
