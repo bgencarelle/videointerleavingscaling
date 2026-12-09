@@ -429,7 +429,7 @@ class ModelManager:
         if info.family == "vsr":
             raise ValueError(f"{mid} is a video model: use it in a video upscale (vsr) step")
         if info.family == "face":
-            raise ValueError(f"{mid} rebuilds faces: use it in a face step")
+            raise ValueError(f"{mid} rebuilds faces, it doesn't upscale: pick it from the AI menu's \"faces\" group")
         if info.family == "waifu2x":
             from .ncnn_port import Waifu2x
             a = info.args
@@ -556,6 +556,12 @@ class ModelManager:
                 y = net(x)
                 ok = y.shape == (1, 2, 3, 128, 160) and bool(torch.isfinite(y).all())
                 return ok, "ok" if ok else f"bad output {tuple(y.shape)}"
+            if self.catalog[mid].family == "face":
+                r = self.get_face(mid, device)
+                img = (torch.rand(40, 48, 3) * 255).to(torch.uint8).numpy()
+                y = r.restore(img)
+                ok = y.shape == img.shape
+                return ok, "ok" if ok else f"bad output {y.shape}"
             r = self.get(mid, device)
             x = torch.rand(1, 3, 30, 40, device=device)
             y = r(x)

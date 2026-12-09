@@ -100,6 +100,8 @@ def cases(models=None, only: set | None = None) -> list[dict]:
                     f"{mid} down from {LOOP.width}")
                 add("irn", {"op": "irn", "direction": "up", "scale": sc, "variant": variant},
                     Size(max(8, LOOP.width // sc), max(8, LOOP.height // sc)), f"{mid} up to ~{LOOP.width}")
+            elif info.family == "face":   # its time is the faces in the picture: test frames have none
+                continue
             elif info.family == "vsr":
                 add("vsr", {"op": "vsr", "model": mid}, third, f"{mid} from {third.width}")
             else:

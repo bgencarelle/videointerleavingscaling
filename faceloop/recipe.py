@@ -155,6 +155,8 @@ def to_existing_tools(steps) -> list[dict]:
         op = st.get("op")
         if op in ("levels", "composite", "sensor"):
             continue
+        if op == "model" and st.get("model") in ("gfpgan-1.4", "codeformer"):   # a face model in an upscale step
+            st = {"op": "face", "model": "gfpgan" if st["model"] == "gfpgan-1.4" else "codeformer"}
         if op == "enhance":
             mode = st.get("mode", "unsharp")
             old = mode != "grain" and (mode in ("edge", "soften")
