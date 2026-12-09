@@ -382,7 +382,7 @@ def tiles(models, mids=None, sizes=None, tile: int = 512, overlap: int = 16, fra
 def _tiles_model(models, mid, sizes, tile, overlap, frames, say, limit, whole, dev, eng, ss, known, out, timed, apart):
     """tiles() for one model, smallest size first."""
     info = models.catalog.get(mid)
-    if info is None or info.family in ("irn", "vsr") or not models.is_downloaded(mid):
+    if info is None or info.family in ("irn", "vsr", "face") or not models.is_downloaded(mid):
         say(f"{mid}: not an image model here, or not downloaded; skipped")
         return
     r = models.get(mid, dev, "fp16")

@@ -451,7 +451,7 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
     x = ne(x) if ne is not None else run_op(x, step, ctx)
     if x_in is not None:
         # steps that work on the stored values drift there; resizes in the light they blend in
-        stored = op in ("edi", "xbr", "compress", "chroma", "enhance") or (op == "video" and step["mode"] == "fields")
+        stored = op in ("edi", "xbr", "compress", "chroma", "enhance", "face") or (op == "video" and step["mode"] == "fields")
         return _held_step(x, x_in, ctx, stored)
     return quantize(x, ctx.rounding, ctx.transfer)
 
@@ -525,6 +525,10 @@ def run_op(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
         t = _target(step, src, cur, loop)
         if t is not None:
             x = _kernel(x, t, "area", ctx)
+    elif op == "face":
+        from .face import MODEL_IDS, restore_batch
+        r = ctx.models.get_face(MODEL_IDS[step["model"]], x.device)
+        x = restore_batch(x, r, float(step.get("strength", 1.0)), float(step.get("fidelity", 0.5)))
     elif op == "video":
         from .video import fields, squash
         if step["mode"] == "fields":
@@ -1170,7 +1174,7 @@ def step_size(st: dict, cur: Size, src: Size, loop: Size | None, scale_of,
             return (tgt or cur), None, False
         raw = [cur.width * k, cur.height * k]
         return (tgt or Size(*raw)), raw, True
-    if op in ("chroma", "video", "compress", "mirror", "enhance", "colour"):
+    if op in ("chroma", "video", "compress", "mirror", "enhance", "colour", "face"):
         return cur, None, True
     if op == "rotate":
         return (cur if int(st["angle"]) % 180 == 0 else _swap(cur)), None, True
@@ -2188,6 +2192,9 @@ def _plain_describe_step(s: dict) -> str:
     if s["op"] == "enhance":
         from .enhance import describe as enhance_describe
         return enhance_describe(s)
+    if s["op"] == "face":
+        from .face import describe as face_describe
+        return face_describe(s)
     if s["op"] == "vsr":
         mem = s.get("memory", 1)
         how = ("each frame alone" if mem == 1 else

@@ -1362,6 +1362,60 @@
      "sha256": "4fd88089dd8fccc5959ed1bc71e62703d6e48445e3563097f0bf62d2bdfc0c22"
     }
    ]
+  },
+  {
+   "id": "gfpgan-1.4",
+   "family": "face",
+   "label": "GAN",
+   "scale": 1,
+   "args": {
+    "kind": "gfpgan"
+   },
+   "description": "GFPGAN 1.4 (Tencent ARC, 2021): finds each face, rebuilds it clean and natural from a face model trained on high-quality portraits, and pastes it back; the rest of the frame is untouched. Faces with eyes under 5 px apart aren't found. Apache-2.0, apart from parts it notes as derived from NVIDIA's StyleGAN2 and DFDNet (non-commercial terms). Face finder and parser: facexlib (MIT).",
+   "files": [
+    {
+     "path": "face/GFPGANv1.4.pth",
+     "url": "https://github.com/TencentARC/GFPGAN/releases/download/v1.3.0/GFPGANv1.4.pth",
+     "sha256": "e2cd4703ab14f4d01fd1383a8a8b266f9a5833dacee8e6a79d3bf21a1b6be5ad"
+    },
+    {
+     "path": "face/detection_Resnet50_Final.pth",
+     "url": "https://github.com/xinntao/facexlib/releases/download/v0.1.0/detection_Resnet50_Final.pth",
+     "sha256": "6d1de9c2944f2ccddca5f5e010ea5ae64a39845a86311af6fdf30841b0a5a16d"
+    },
+    {
+     "path": "face/parsing_parsenet.pth",
+     "url": "https://github.com/xinntao/facexlib/releases/download/v0.2.2/parsing_parsenet.pth",
+     "sha256": "3d558d8d0e42c20224f13cf5a29c79eba2d59913419f945545d8cf7b72920de2"
+    }
+   ]
+  },
+  {
+   "id": "codeformer",
+   "family": "face",
+   "label": "GAN",
+   "scale": 1,
+   "args": {
+    "kind": "codeformer"
+   },
+   "description": "CodeFormer (S-Lab, NTU, 2022): rebuilds each face from a learned codebook of face parts, with a fidelity setting from prettiest (0) to most like the input (1). Holds the person's look better than GFPGAN on badly damaged faces. S-Lab License 1.0: use and redistribution 'for non-commercial purpose'; it says nothing about pictures made with it. Face finder and parser: facexlib (MIT).",
+   "files": [
+    {
+     "path": "face/codeformer.pth",
+     "url": "https://github.com/sczhou/CodeFormer/releases/download/v0.1.0/codeformer.pth",
+     "sha256": "1009e537e0c2a07d4cabce6355f53cb66767cd4b4297ec7a4a64ca4b8a5684b7"
+    },
+    {
+     "path": "face/detection_Resnet50_Final.pth",
+     "url": "https://github.com/xinntao/facexlib/releases/download/v0.1.0/detection_Resnet50_Final.pth",
+     "sha256": "6d1de9c2944f2ccddca5f5e010ea5ae64a39845a86311af6fdf30841b0a5a16d"
+    },
+    {
+     "path": "face/parsing_parsenet.pth",
+     "url": "https://github.com/xinntao/facexlib/releases/download/v0.2.2/parsing_parsenet.pth",
+     "sha256": "3d558d8d0e42c20224f13cf5a29c79eba2d59913419f945545d8cf7b72920de2"
+    }
+   ]
   }
  ],
  "manual": [

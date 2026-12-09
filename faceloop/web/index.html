@@ -535,12 +535,13 @@ const ENHANCE = [["unsharp", "unsharp mask (ffmpeg unsharp)"], ["gblur", "soften
 const ENH_DEF = {unsharp: {lx: 5, ly: 5, la: 1, cx: 5, cy: 5, ca: 0}, gblur: {sigma: 0.5, sigmaV: -1, steps: 1}, cas: {strength: 0.5}, grain: {amount: 4, size: 0, colour: 0, midtones: 0.5}};
 const ENH_RANGE = {lx: [3, 23], ly: [3, 23], cx: [3, 23], cy: [3, 23], la: [-2, 5], ca: [-2, 5], sigma: [0, 1024], sigmaV: [-1, 1024], steps: [1, 6], strength: [0, 1], amount: [0, 64], size: [0, 8], colour: [0, 1], midtones: [0, 1]};
 const RINGING = ["bicubic", "lanczos", "lanczos2", "lanczos4", "lanczos8", "mitchell", "magic", "ewa_lanczos", "ewa_robidoux", "ewa_robidouxsharp", "dct", "fft", "wavelet97", "fit_bicubic", "fit_lanczos"];
-const RAMPS = {compress: ["quality"], enhance: ["la", "ca", "sigma", "strength", "amount", "size", "colour", "midtones"], resize: ["blur", "antiring"]};
+const RAMPS = {compress: ["quality"], enhance: ["la", "ca", "sigma", "strength", "amount", "size", "colour", "midtones"], resize: ["blur", "antiring"], face: ["strength", "fidelity"]};
 const RAMP_NAME = {quality: "quality", la: "brightness amount", ca: "colour amount", sigma: "sigma", strength: "strength", amount: "grain amount",
-  size: "grain size", colour: "grain colour", midtones: "midtones", blur: "sharper/softer", antiring: "anti-ringing"};
+  size: "grain size", colour: "grain colour", midtones: "midtones", blur: "sharper/softer", antiring: "anti-ringing", fidelity: "fidelity"};
 function rampKeys(s) {   // what this step can move over the run (ramp.py)
   if (s.op === "compress") return ["jpeg", "webp", "avif", ...COMPRESS_Q].includes(s.format) || s.quality != null ? ["quality"] : [];
   if (s.op === "enhance") return RAMPS.enhance.filter(k => k in ENH_DEF[s.mode || "unsharp"]);
+  if (s.op === "face") return s.model === "codeformer" ? ["strength", "fidelity"] : ["strength"];
   if (s.op === "resize") return [...(BLURRABLE.includes(s.method) ? ["blur"] : []), ...(RINGING.includes(s.method) ? ["antiring"] : [])];
   return [];
 }
@@ -549,6 +550,7 @@ function rampStart(s, k) {   // the value the ramp starts from: the step's own, 
   if (k === "quality") return s.format === "avif" ? 75 : s.format === "webp" ? 80 : 50;
   if (k === "blur") return 1;
   if (k === "antiring") return 0;
+  if (s.op === "face") return k === "fidelity" ? 0.5 : 1;
   return ENH_DEF[s.mode || "unsharp"][k];
 }
 function rampHTML(s) {
@@ -592,7 +594,7 @@ function kindOf(s) {
   if (s.op === "enhance") return "enhance";
   if (s.op === "colour") return "colour";
   if (s.op === "xbr" || (s.op === "edi" && !AI_EDI.includes(s.method))) return "edge";
-  if (["model", "irn", "vsr"].includes(s.op) || s.op === "edi") return "ai";
+  if (["model", "irn", "vsr", "face"].includes(s.op) || s.op === "edi") return "ai";
   return "fx";
 }
 function forList(list, s, i) {   // the lead-in makes the loop size, so its steps can't aim at it:
@@ -619,6 +621,7 @@ const NET_GROUPS = [
     ["span-pix", "SPAN accurate (fast)"], ["nnedi3", "NNEDI3 · small net from deinterlacing"], ["vsr", "BasicVSR · video ×4"]]],
   ["Apple's own, built into macOS 26 (Mac only)", [["vt-fast", "Apple super resolution · real-time"], ["vt-best", "Apple super resolution · best"]]],
   ["learned shrink & enlarge pairs", [["irn", "IRN / IRN+ / SAIN"]]],
+  ["faces: rebuilds faces, keeps the size (put it after an enlarge)", [["gfpgan", "GFPGAN 1.4 (prettiest)"], ["codeformer", "CodeFormer (fidelity setting)"]]],
   ["sharpening, invents photographic detail (trained on photos)", [["span-repair", "SPAN repair (resize & JPEG damage, fast)"],
     ["general", "Real-ESRGAN general (compact)"], ["realesrgan", "Real-ESRGAN"], ["realplksr", "RealPLKSR photo (slow)"]]],
   ["drawn or painted look (trained on anime and paintings)", [["w2x-cunet", "waifu2x CUnet"], ["w2x-anime", "waifu2x anime"],
@@ -649,6 +652,7 @@ function netOf(id) {   // model id -> {net, scale, strength, version}
   if ((m = id.match(/^realplksr-(webphoto|nomos2)-x(\d)$/))) return {net: "realplksr", version: m[1], scale: +m[2]};
   return {net: id, scale: 0};
 }
+const FACE_IDS = {gfpgan: "gfpgan-1.4", codeformer: "codeformer"};   // face step model -> catalog id
 function netModels(net) { return MODELS.filter(m => netOf(m.id).net === net); }
 const EDI_CENTRABLE = ["dcci", "nedi", "icbi", "eedi2", "nnedi3", "2xsai", "super2xsai", "supereagle"];
 // what each thing does: shown under each step and setting (header "Hints" hides them)
@@ -661,6 +665,7 @@ const HINT = {
     resize: "Changes the size with the filter you pick. The only step that resizes to a size you choose.",
     model: "AI: an image upscaler at its fixed factor; keeps its own output size (add a resize after it to change that).",
     irn: "AI trained as a matched pair: its shrink hides detail that its enlarge brings back. Paired with other steps it invents textures.",
+    face: "AI face restoration: finds each face, rebuilds it at 512×512 and pastes it back with a soft mask; the rest of the frame and its size don't change. Needs faces with eyes at least 5 px apart, so put it after an enlarge.",
     vsr: "AI for video: BasicVSR, ×4. With memory 1 each frame is done alone; more lets it borrow detail from neighbouring frames.",
     xbr: "Hyllian's xBR pixel-art upscaler: turns stair-step diagonals into clean lines, keeps flat areas flat.",
     edi: "An upscaler that follows edges (from video deinterlacing) or emulator pixel-art rules. Keeps its own output size.",
@@ -730,6 +735,8 @@ const HINT = {
   net: {"w2x-photo": "waifu2x trained on photos, accuracy (no invented detail): clean, a little soft. Denoise levels remove more JPEG-style noise.",
     realesrnet: "Real-ESRGAN's network before its GAN training: trained for accuracy, so smooth and soft rather than sharp.",
     irn: "A learned shrink and its matching enlarge: the shrink hides detail the enlarge brings back. Mixed with other steps it invents texture. SAIN (2023) is IRN's successor, trained so its small image survives JPEG or WebP: pair it with the compression step.",
+    gfpgan: "GFPGAN 1.4 (Tencent ARC, 2021): rebuilds faces from a StyleGAN2 face prior, the smooth, pretty look of the face-enhancing upscalers of that time. Can change eye colour and features. Licence: Apache-2.0, with parts derived from NVIDIA's StyleGAN2 (non-commercial terms); nothing about the pictures you make.",
+    codeformer: "CodeFormer (S-Lab, NeurIPS 2022): rebuilds faces from a learned codebook. Fidelity 0 is the most rebuilt, 1 the closest to the input. Licence: S-Lab License 1.0 (the software for non-commercial purposes); nothing about the pictures you make.",
     vsr: "BasicVSR, a video upscaler ×4: can borrow detail from neighbouring frames (memory). Three trainings: REDS and Vimeo bicubic, Vimeo blurred.",
     nnedi3: "A small neural net from video deinterlacing, used for doubling: clean, smooth diagonals.",
     "vt-fast": "Apple's real-time machine-learning upscaler in VideoToolbox (macOS 26+), made for live video: light, fast, mild. ×2, from frames of about 162×216 up to 540×720 (outside that macOS offers nothing). macOS decides where it runs (normally the Neural Engine); 8-bit codes. The first use compiles a small helper (needs Xcode's command line tools).",
@@ -833,6 +840,7 @@ function stepName(s) {
   if (s.op === "model") return s.model;
   if (s.op === "irn") return s.variant && s.variant.startsWith("sain") ? "SAIN" : "IRN";
   if (s.op === "vsr") return "BasicVSR";
+  if (s.op === "face") return s.model === "codeformer" ? "CodeFormer faces" : "GFPGAN faces";
   if (s.op === "chroma") return (s.mode || "420").replace(/(\d)(\d)(\d)/, "$1:$2:$3") + " colour";
   if (s.op === "compress") { for (const [, fs] of COMPRESS) for (const [v, t] of fs) if (v === s.format) return t.replace(/ \(.*\)$/, ""); return s.format; }
   if (s.op === "video") return s.mode === "squash" ? "squash" : "interlace fields";
@@ -861,7 +869,7 @@ function turnEffect(s, f, row) {
     return [true, "its rules favour one direction, so its shapes lean the other way"];
   }
   if (s.op === "xbr") return same;
-  if (["model", "irn", "vsr"].includes(s.op)) return [true, "a neural net isn't the same turned: the grain and detail it adds fall differently"];
+  if (["model", "irn", "vsr", "face"].includes(s.op)) return [true, "a neural net isn't the same turned: the grain and detail it adds fall differently"];
   if (s.op === "enhance") { const m = s.mode || "unsharp", d = ENH_DEF[m], v = k => s[k] ?? d[k];
     const lean = m === "unsharp" ? v("lx") !== v("ly") || (v("ca") !== 0 && v("cx") !== v("cy")) : m === "gblur" ? v("sigmaV") !== -1 && v("sigmaV") !== v("sigma") : false;
     return lean && f.swap ? [true, "it reaches further one way than the other, which now runs the other way on the face"] : same; }
@@ -1023,6 +1031,7 @@ function defaultStep(op) {
   if (op === "compress") return {op, format: "jpeg", quality: 30, subsampling: "420"};
   if (op === "video") return {op, mode: "fields", field: "alternate", rebuild: "linear"};
   if (op === "vsr") return {op, model: "basicvsr-reds4"};
+  if (op === "gfpgan" || op === "codeformer") return {op: "face", model: op};
   if (op === "irn") {   // IRN's weights are a manual download; SAIN's download with the button
     const have = id => (MODELS.find(m => m.id === id) || {}).downloaded;
     return !have("irn-x2") && have("sain-x2-jpeg") ? {op, direction: "down", scale: 2, variant: "sain"} : {op, direction: "down", scale: 2};
@@ -1075,8 +1084,8 @@ function stepHTML(s, i, n) {
     opSel += `<select data-k="edge">${EDI_GROUPS.map(([g, ms]) => `<optgroup label="${g}">` +
       ms.map(([v, t]) => opt(v, t, cur === v, `title="${esc(HINT.edi[v] || "")}"`)).join("") + "</optgroup>").join("")}</select>`;
   } else if (kind === "ai") {
-    const cur = s.op === "model" ? netOf(s.model).net : (s.op === "edi" ? s.method : s.op);
-    const have = net => ["irn", "vsr", ...AI_EDI].includes(net) || netModels(net).some(m => m.downloaded);
+    const cur = s.op === "model" ? netOf(s.model).net : (s.op === "edi" ? s.method : s.op === "face" ? s.model : s.op);
+    const have = net => ["irn", "vsr", ...AI_EDI].includes(net) || (FACE_IDS[net] ? (MODELS.find(m => m.id === FACE_IDS[net]) || {}).downloaded : netModels(net).some(m => m.downloaded));
     const h = NET_GROUPS.map(([g, nets]) => `<optgroup label="${g}">` + nets.map(([v, t]) =>
       opt(v, t + (have(v) ? "" : " (not downloaded)"), cur === v, `title="${esc(HINT.net[v] || "")}" ${have(v) || cur === v ? "" : "disabled"}`)).join("") + "</optgroup>").join("");
     opSel += `<select class="model" data-k="ai">${h}</select>`;
@@ -1154,6 +1163,14 @@ function stepHTML(s, i, n) {
         <option value="up" ${s.direction === "up" ? "selected" : ""}>enlarge</option></select>
       <select data-k="scale">${scales.map(k => `<option ${s.scale === k ? "selected" : ""} value="${k}">${s.direction === "down" ? "÷" : "×"}${k}</option>`).join("")}</select>
       ${have && !have.downloaded ? ` <span class="err">weights missing</span>` : ""}`;
+  } else if (s.op === "face") {
+    const have = MODELS.find(m => m.id === FACE_IDS[s.model]);
+    f = `<label class="muted" title="how much of the rebuilt face goes back: 1 all of it, 0.5 half over the original">strength
+        <input data-k="fstrength" type="number" min="0" max="1" step="0.05" style="width:60px" value="${s.strength ?? 1}"></label>` +
+      (s.model === "codeformer" ? `
+      <label class="muted" title="0 the most rebuilt (prettiest, least like the input), 1 the closest to the input; 0.5 by default">fidelity
+        <input data-k="ffidelity" type="number" min="0" max="1" step="0.05" style="width:60px" value="${s.fidelity ?? 0.5}"></label>` : "") +
+      (have && !have.downloaded ? ` <span class="err">weights missing (Models tab)</span>` : "");
   } else if (s.op === "vsr") {
     const vms = MODELS.filter(m => m.family === "vsr");
     const have = vms.find(m => m.id === (s.model || "basicvsr-reds4"));
@@ -1359,6 +1376,11 @@ function renderSteps(el, list, empty = "no steps") {
         inp.value = v;
         if (v === d) delete s[key]; else s[key] = v;
         changed(); return;
+      }
+      if (k === "fstrength" || k === "ffidelity") {
+        const key = k === "fstrength" ? "strength" : "fidelity", d = key === "strength" ? 1 : 0.5;
+        let v = parseFloat(inp.value); v = isNaN(v) ? d : Math.max(0, Math.min(1, Math.round(v * 100) / 100));
+        if (v === d && !(s.ramp && s.ramp[key])) delete s[key]; else s[key] = v; inp.value = v; changed(); return;
       }
       if (k === "blur") { if (inp.value === "1") delete s.blur; else s.blur = +inp.value; changed(); return; }
       if (k === "antiring") { if (inp.value === "0") delete s.antiring; else s.antiring = +inp.value; changed(); return; }
@@ -2173,7 +2195,7 @@ async function estimateAndQueue() {
 // ------------------------------------------------------------------ queue tab
 let qTimer = null;
 function usesAI(r) {
-  return [r.lead_in, ...Object.values(r.cycles || {}), r.finish].some(l => (l || []).some(st => ["model", "irn", "vsr"].includes(st.op)));
+  return [r.lead_in, ...Object.values(r.cycles || {}), r.finish].some(l => (l || []).some(st => ["model", "irn", "vsr", "face"].includes(st.op)));
 }
 function when(iso) {   // "5 Dec, 10:39" (the year only when it isn't this one)
   const d = new Date(iso);
@@ -2581,7 +2603,7 @@ async function loadModels() {
   const list = MODELS.filter(x => (!have || x.downloaded) && (!f || (x.id + " " + x.family + " " + x.description).toLowerCase().includes(f)));
   $("#mTotal").textContent = `${MODELS.filter(x => x.downloaded).length} of ${MODELS.length} downloaded · ${fmtBytes(MODELS.reduce((a, x) => a + x.bytes, 0))} on disk`;
   // grouped like the AI menu: by look, then network
-  const netKey = x => x.family === "irn" ? "irn" : x.family === "vsr" ? "vsr" : netOf(x.id).net;
+  const netKey = x => x.family === "irn" ? "irn" : x.family === "vsr" ? "vsr" : x.family === "face" ? (x.id === "codeformer" ? "codeformer" : "gfpgan") : netOf(x.id).net;
   const order = [];
   NET_GROUPS.forEach(([g, nets], gi) => nets.forEach(([k, t], ni) => order.push({k, t, g, at: gi * 100 + ni})));
   const where = x => order.find(o => o.k === netKey(x)) || {k: netKey(x), t: netKey(x), g: "other", at: 9999};

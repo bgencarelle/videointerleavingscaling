@@ -46,7 +46,10 @@ from their published descriptions, not from code.
 AI model weights are downloaded from their official sources the first time
 they are used and stay under their own licences: waifu2x and Real-CUGAN
 (ncnn models by nihui, MIT), Real-ESRGAN (BSD 3-Clause), BasicVSR (OpenMMLab,
-Apache-2.0), SAIN (Apache-2.0), and Philip Hofmann's (Phips) SPAN and
+Apache-2.0), SAIN (Apache-2.0), GFPGAN 1.4 (TencentARC, Apache-2.0, with
+parts derived from NVIDIA's StyleGAN2 and DFDNet under their own terms),
+CodeFormer (S-Lab License 1.0), the RetinaFace and ParseNet weights from
+facexlib (MIT), and Philip Hofmann's (Phips) SPAN and
 RealPLKSR models (CC BY 4.0, which asks for credit where work made with them
 is shown: see `CREDITS.md`). IRN and HAT weights are downloaded by hand from
 the authors' links. The nnedi3 weights file comes from the same commit as

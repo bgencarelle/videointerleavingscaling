@@ -358,7 +358,7 @@ class ModelManager:
             if precision == "fp16":
                 from .engines import attach
                 info = self.catalog[mid]
-                if info.files and info.family not in ("irn", "vsr"):
+                if info.files and info.family not in ("irn", "vsr", "face"):
                     attach(runner, tag, self.weights_dir / info.files[0]["path"], self.weights_dir / "coreml")
                 self._make_half(runner)
             self._loaded[key] = runner
@@ -428,6 +428,8 @@ class ModelManager:
             raise FileNotFoundError(f"model {mid} is not downloaded yet")
         if info.family == "vsr":
             raise ValueError(f"{mid} is a video model: use it in a video upscale (vsr) step")
+        if info.family == "face":
+            raise ValueError(f"{mid} rebuilds faces: use it in a face step")
         if info.family == "waifu2x":
             from .ncnn_port import Waifu2x
             a = info.args
@@ -477,6 +479,24 @@ class ModelManager:
                 if precision == "fp16":
                     net.make_half(device)
                 self._loaded[key] = net
+                while len(self._loaded) > self._keep:
+                    self._loaded.popitem(last=False)
+            self._loaded.move_to_end(key)
+            return self._loaded[key]
+
+    def get_face(self, mid: str, device: torch.device):
+        """A face restorer (face.py) for 'gfpgan-1.4' or 'codeformer'."""
+        info = self.catalog.get(mid)
+        if info is None or info.family != "face":
+            raise KeyError(f"unknown face model {mid!r}")
+        key = (mid, str(device), "face")
+        with self._lock:
+            if key not in self._loaded:
+                if not self.is_downloaded(mid):
+                    raise FileNotFoundError(f"{mid} is not downloaded yet (Models tab)")
+                from ..face import FaceRestorer
+                path = self.weights_dir / info.files[0]["path"]
+                self._loaded[key] = FaceRestorer(path, info.args["kind"], path.parent, device)
                 while len(self._loaded) > self._keep:
                     self._loaded.popitem(last=False)
             self._loaded.move_to_end(key)

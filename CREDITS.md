@@ -27,7 +27,10 @@ Philip Hofmann (Phips), trained models, used unchanged, licensed under
 - BasicVSR: Kelvin C.K. Chan, Xintao Wang, Ke Yu, Chao Dong, Chen Change Loy; weights from OpenMMLab
 - IRN, Invertible Image Rescaling: Mingqing Xiao et al.
 - SAIN: Jinhai Yang et al.
-- spandrel (model loading): the chaiNNer team
+- GFPGAN: Xintao Wang, Yu Li, Honglun Zhang, Ying Shan (Tencent ARC)
+- CodeFormer: Shangchen Zhou, Kelvin C.K. Chan, Chongyi Li, Chen Change Loy (S-Lab, NTU)
+- facexlib (face finding, parsing, pasting): Xintao Wang et al.
+- spandrel (model loading) and spandrel_extra_arches: the chaiNNer team
 
 ## Scalers and filters
 

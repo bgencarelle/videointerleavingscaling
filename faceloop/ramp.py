@@ -17,6 +17,7 @@ RAMPS = {
     "compress": ("quality",),
     "enhance": ("la", "ca", "sigma", "strength", "amount", "size", "colour", "midtones"),
     "resize": ("blur", "antiring"),
+    "face": ("strength", "fidelity"),
 }
 INTS = {"quality"}          # whole numbers: rounded on the way
 MAX_CYCLES = 100000
