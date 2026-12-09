@@ -421,3 +421,13 @@ def test_a_pass_keeps_every_model_it_uses_loaded(tmp_path):
                           "pattern": ["A"], "iterations": 1, "save_every": 1,
                           "finish": [{"op": "model", "model": "c"}]})
     assert r.models_loaded() == 4
+
+
+def test_added_dates_are_iso():
+    import datetime
+    data = json.loads((Path(__file__).resolve().parents[1] / "faceloop/models/catalog.json").read_text())
+    for m in data["models"]:
+        if "added" in m:
+            datetime.date.fromisoformat(m["added"])
+    from faceloop.models import ModelManager
+    assert ModelManager().catalog["fbcnn"].added

@@ -49,6 +49,7 @@ class ModelInfo:
     description: str
     files: list[dict] = field(default_factory=list)
     args: dict = field(default_factory=dict)
+    added: str = ""      # date the model joined the catalog (the GUI marks recent ones "new")
 
     @property
     def is_gan(self) -> bool:
@@ -192,7 +193,7 @@ class ModelManager:
         self.catalog: dict[str, ModelInfo] = {}
         for d in data["models"]:
             self.catalog[d["id"]] = ModelInfo(d["id"], d["family"], d["label"], d["scale"],
-                                              d["description"], d["files"], d.get("args", {}))
+                                              d["description"], d["files"], d.get("args", {}), d.get("added", ""))
         self.manual = data.get("manual", [])
         self._loaded: OrderedDict = OrderedDict()
         self._base_keep = keep_loaded
