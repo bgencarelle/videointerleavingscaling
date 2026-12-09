@@ -475,11 +475,12 @@ KernelResizer.EWA_BYTES = 256 * 1024 ** 2
 
 
 # ------------------------------------------------------------- anti-ringing
-def _axis_ranges(n_in: int, n_out: int, device) -> tuple[torch.Tensor, torch.Tensor]:
+def _axis_ranges(n_in: int, n_out: int) -> tuple[torch.Tensor, torch.Tensor]:
     """For each output position along one axis, the first and last input
     positions it draws on: shrinking, the input pixels it covers; enlarging,
-    the two around it."""
-    o = torch.arange(n_out, device=device, dtype=torch.float64)
+    the two around it. On the CPU, in float64 (exact for any size; Apple's
+    GPU has no float64): only the indices go to the frames' device."""
+    o = torch.arange(n_out, dtype=torch.float64)
     s = n_in / n_out
     if n_out < n_in:
         a = torch.floor(o * s)
@@ -492,11 +493,11 @@ def _axis_ranges(n_in: int, n_out: int, device) -> tuple[torch.Tensor, torch.Ten
 
 
 def _axis_minmax(lo: torch.Tensor, hi: torch.Tensor, n_out: int, dim: int) -> tuple[torch.Tensor, torch.Tensor]:
-    a, b = _axis_ranges(lo.shape[dim], n_out, lo.device)
+    a, b = _axis_ranges(lo.shape[dim], n_out)
     span = int((b - a).max()) + 1
     mn = mx = None
     for k in range(span):
-        idx = torch.minimum(a + k, b)
+        idx = torch.minimum(a + k, b).to(lo.device)
         l, h = lo.index_select(dim, idx), hi.index_select(dim, idx)
         mn = l if mn is None else torch.minimum(mn, l)
         mx = h if mx is None else torch.maximum(mx, h)
