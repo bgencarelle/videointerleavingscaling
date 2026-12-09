@@ -323,7 +323,7 @@
 <div class="tab" id="tab-models">
   <section>
    <h2>Models <small class="muted">click a group to fold it · weights in <span id="mWeights" style="font-family:var(--mono)"></span></small></h2>
-   <div class="row"><input id="mFilter" placeholder="filter" style="width:220px"><label class="muted"><input type="checkbox" id="mHave"> only downloaded</label>
+   <div class="row"><input id="mFilter" placeholder="filter" style="width:220px"><select id="mShow"><option value="all">all models</option><option value="have">downloaded</option><option value="missing">not downloaded</option><option value="new">new</option></select>
      <span id="mTotal" class="muted" style="margin-left:auto"></span></div>
    <table><thead><tr><th>Model</th><th>Scale</th><th>Kind</th><th>Size</th><th></th></tr></thead><tbody id="mBody"></tbody></table>
   </section>
@@ -652,6 +652,7 @@ function netOf(id) {   // model id -> {net, scale, strength, version}
   if ((m = id.match(/^realplksr-(webphoto|nomos2)-x(\d)$/))) return {net: "realplksr", version: m[1], scale: +m[2]};
   return {net: id, scale: 0};
 }
+const isNew = m => !!m.added && (Date.now() - Date.parse(m.added)) / 864e5 < 60;   // joined the catalog in the last two months
 function netModels(net) { return MODELS.filter(m => netOf(m.id).net === net); }
 const EDI_CENTRABLE = ["dcci", "nedi", "icbi", "eedi2", "nnedi3", "2xsai", "super2xsai", "supereagle"];
 // what each thing does: shown under each step and setting (header "Hints" hides them)
@@ -1087,7 +1088,7 @@ function stepHTML(s, i, n) {
     const cur = s.op === "model" ? netOf(s.model).net : (s.op === "edi" ? s.method : s.op);
     const have = net => ["irn", "vsr", ...AI_EDI].includes(net) || netModels(net).some(m => m.downloaded);
     const h = NET_GROUPS.map(([g, nets]) => `<optgroup label="${g}">` + nets.map(([v, t]) =>
-      opt(v, t + (have(v) ? "" : " (not downloaded)"), cur === v, `title="${esc(HINT.net[v] || "")}" ${have(v) || cur === v ? "" : "disabled"}`)).join("") + "</optgroup>").join("");
+      opt(v, t + (have(v) ? "" : " (not downloaded)") + (netModels(v).some(isNew) ? " · new" : ""), cur === v, `title="${esc(HINT.net[v] || "")}"`)).join("") + "</optgroup>").join("");
     opSel += `<select class="model" data-k="ai">${h}</select>`;
   } else if (kind === "fx") {
     const cur = ["chroma", "compress"].includes(s.op) ? s.op : s.mode;
@@ -1149,7 +1150,7 @@ function stepHTML(s, i, n) {
         <input data-k="dn" type="number" min="0" max="1" step="0.1" style="width:56px" value="${dn}"></label>`;
     }
     const m = MODELS.find(x => x.id === s.model);
-    if (m && !m.downloaded) f += ` <span class="err">not downloaded</span>`;
+    if (m && !m.downloaded) f += dlButton(m);
   } else if (s.op === "irn") {
     const v = s.variant || "standard";
     const id = v === "plus" ? `irnplus-x${s.scale}` : v === "finetune" ? `irn-x${s.scale}-finetune`
@@ -1168,7 +1169,7 @@ function stepHTML(s, i, n) {
     const have = vms.find(m => m.id === (s.model || "basicvsr-reds4"));
     const mem = s.memory ?? 1;
     f = `<select data-k="model">${vms.map(m => `<option value="${esc(m.id)}" ${m.id === (s.model || "basicvsr-reds4") ? "selected" : ""}>${esc(VSR_LABEL[m.id] || m.id.replace("basicvsr-", ""))}${m.downloaded ? "" : " (not downloaded)"}</option>`).join("")}</select>
-      ×4${have && !have.downloaded ? ` <span class="err">weights missing</span>` : ""}
+      ×4${have && !have.downloaded ? dlButton(have) : ""}
       <label class="muted" title="how many neighbouring frames it may learn from. 1 (default) = every frame alone, nothing mixed. Higher: windows of that many frames, in frame-number order, never past the batch in memory">memory
         <input data-k="memory" type="number" min="1" max="100" step="1" style="width:56px" value="${mem}"> frames</label>`;
     if (mem > 1) f += `
@@ -1514,6 +1515,9 @@ function renderSteps(el, list, empty = "no steps") {
     row.querySelector("[data-del]").addEventListener("click", () => { list.splice(i, 1); render(); });
     row.querySelector("[data-rampon]")?.addEventListener("click", () => { const s = list[i], k = rampKeys(s)[0];
       s[k] = rampStart(s, k); s.ramp = {[k]: {to: s[k], cycles: 40}}; changed(); render(); });
+    row.querySelector("[data-stepdl]")?.addEventListener("click", async e => {
+      try { await api("/api/models/download", {id: e.target.dataset.stepdl}); } catch (err) { say(err.message); }
+      watchStepDownloads(); });
     row.querySelector("[data-rampoff]")?.addEventListener("click", () => { delete list[i].ramp; changed(); render(); });
     row.querySelector("[data-dup]").addEventListener("click", () => { list.splice(i + 1, 0, JSON.parse(JSON.stringify(list[i]))); render(); });
     const ea = row.querySelector("[data-eafter]");
@@ -1642,6 +1646,21 @@ function putAuto(el, rows) {
 }
 
 // where an AI step will run (models/engines.py: planned), from what earlier runs timed
+// a step whose model isn't downloaded: download it from the step (the Models tab shows the same)
+function dlButton(m) {
+  const d = m.download;
+  if (d && d.status === "running")
+    return ` <span class="muted">downloading ${fmtBytes(d.got)}${d.total ? " of " + fmtBytes(d.total) : ""}…</span>`;
+  return ` <span class="err">not downloaded</span>${m.manual ? "" : ` <button class="small" data-stepdl="${esc(m.id)}">Download</button>`}`
+    + (d && d.status === "failed" ? ` <span class="err">${esc(d.error)}</span>` : "");
+}
+let stepDlTimer = null;
+async function watchStepDownloads() {   // refresh the model list (and the steps) until downloads finish
+  clearTimeout(stepDlTimer);
+  try { MODELS = (await api("/api/models")).models; } catch (e) { return; }
+  render();
+  if (MODELS.some(x => x.download && x.download.status === "running")) stepDlTimer = setTimeout(watchStepDownloads, 1000);
+}
 function engineBadge(r) {
   const g = r && r.engine;
   return (g ? ` <span class="badge eng-${g.where}" title="${esc(g.why)}">${esc(g.label)}</span>` : "")
@@ -2586,8 +2605,10 @@ const fmtBytes = b => b >= 1024 ** 3 ? (b / 1024 ** 3).toFixed(1) + " GB" : b >=
 async function loadModels() {
   let m; try { m = await api("/api/models"); } catch (e) { return; }
   MODELS = m.models; COMPRESS_OK = m.compress || null; COMPRESS_QUAL = m.compress_quality || null; WEBP_FILTER = m.webp_filter !== false; $("#mWeights").textContent = m.weights;
-  const f = $("#mFilter").value.trim().toLowerCase(), have = $("#mHave").checked;
-  const list = MODELS.filter(x => (!have || x.downloaded) && (!f || (x.id + " " + x.family + " " + x.description).toLowerCase().includes(f)));
+  const f = $("#mFilter").value.trim().toLowerCase(), show = $("#mShow").value;
+  const nNew = MODELS.filter(isNew).length;
+  $("#mShow").querySelector('[value="new"]').textContent = `new (${nNew})`;
+  const list = MODELS.filter(x => (show === "all" || (show === "have" ? x.downloaded : show === "missing" ? !x.downloaded && !x.manual : isNew(x))) && (!f || (x.id + " " + x.family + " " + x.description).toLowerCase().includes(f)));
   $("#mTotal").textContent = `${MODELS.filter(x => x.downloaded).length} of ${MODELS.length} downloaded · ${fmtBytes(MODELS.reduce((a, x) => a + x.bytes, 0))} on disk`;
   // grouped like the AI menu: by look, then network
   const netKey = x => x.family === "irn" ? "irn" : x.family === "vsr" ? "vsr" : netOf(x.id).net;
@@ -2596,7 +2617,7 @@ async function loadModels() {
   const where = x => order.find(o => o.k === netKey(x)) || {k: netKey(x), t: netKey(x), g: "other", at: 9999};
   list.sort((a, b) => where(a).at - where(b).at);
   let grp = "", net = "", rows = "";
-  const open = g => f || !MFOLD.has(g);   // filtering by text shows everything that matches
+  const open = g => f || show !== "all" || !MFOLD.has(g);   // filtering by text shows everything that matches
   for (const x of list) {
     const w = where(x);
     if (w.g !== grp) {
@@ -2614,7 +2635,7 @@ async function loadModels() {
     else if (x.manual) act = `<a class="muted" href="${esc(x.manual)}" target="_blank">get it by hand ↗</a>`;
     else act = `<button class="small" data-mdl="${esc(x.id)}">Download</button>`;
     if (d && d.status === "failed") act += ` <span class="err">${esc(d.error)}</span>`;
-    rows += `<tr><td><b style="font-family:var(--mono);font-size:12px">${esc(x.id)}</b><div class="muted">${esc(x.description)}</div></td>
+    rows += `<tr><td><b style="font-family:var(--mono);font-size:12px">${esc(x.id)}</b>${isNew(x) ? ` <span class="badge ok" title="added ${esc(x.added)}">new</span>` : ""}<div class="muted">${esc(x.description)}</div></td>
       <td>${x.scale ? "×" + x.scale : ""}</td><td>${x.label === "GAN" ? `<span class="badge gan">GAN</span>` : `<span class="muted">${esc(x.label)}</span>`}</td>
       <td class="muted" style="white-space:nowrap">${fmtBytes(x.bytes)}</td><td style="white-space:nowrap">${act}</td></tr>`;
   }
@@ -2642,7 +2663,7 @@ async function loadEngines() {
     try { await api("/api/models/engines/reset", {id: b.dataset.ereset}); } catch (err) { say(err.message); } loadEngines(); });
 }
 function bindModels() {
-  $("#mFilter").oninput = loadModels; $("#mHave").onchange = loadModels;
+  $("#mFilter").oninput = loadModels; $("#mShow").onchange = loadModels;
   $("#eResetAll").onclick = async () => {
     if (!await ask("Forget every engine choice and delete the converted networks? They're converted and timed again when next used.", "Clear all")) return;
     try { await api("/api/models/engines/reset", {all: true}); } catch (err) { say(err.message); } loadEngines();
