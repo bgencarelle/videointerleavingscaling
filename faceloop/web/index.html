@@ -117,6 +117,8 @@
   .vwipe .cap { position: absolute; top: 4px; font: 11px var(--mono); color: #ddd; background: rgba(0,0,0,.55); padding: 1px 5px; border-radius: 4px; z-index: 2; }
   .strip { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
   .strip img { height: 72px; border-radius: 4px; background: #000; cursor: zoom-in; }
+  .tryrow { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; width: 100%; }
+  .tryrow > span { width: 100%; font-size: 11px; margin-bottom: -2px; }
   .live { display: flex; gap: 10px; align-items: flex-start; margin-top: 6px; }
   .live img { height: 90px; border-radius: 4px; background: #000; cursor: zoom-in; }
   tr.mgroup td { cursor: pointer; user-select: none; }
@@ -2278,13 +2280,13 @@ function vChoices() {
     label: `${p.name || p.source} · c${p.saves[p.saves.length - 1]}`, dir: p.save_dirs[p.save_dirs.length - 1]}));
   return V.sets.concat(extra.filter(e => !V.sets.some(x => x.dir === e.dir)));
 }
-async function openViewer(title, sets, start = null, frame = 0) {
+async function openViewer(title, sets, start = null, frame = 0, against = -1) {
   if (!sets.length) return;
-  V.sets = sets; V.a = start ?? sets.length - 1; V.b = -1; V.i = frame; V.names = {};
+  V.sets = sets; V.a = start ?? sets.length - 1; V.b = against; V.i = frame; V.names = {};
   $("#vTitle").textContent = title;
   $("#vA").innerHTML = sets.map((x, k) => `<option value="${k}">${esc(x.label)}</option>`).join("");
   $("#vB").innerHTML = `<option value="-1">nothing</option>` + vChoices().map((x, k) => `<option value="${k}">${esc(x.label)}</option>`).join("");
-  $("#vA").value = V.a; $("#vB").value = -1;
+  $("#vA").value = V.a; $("#vB").value = V.b;
   const d = $("#viewer"); if (!d.open) d.showModal();
   await vRender();
 }
@@ -2402,15 +2404,24 @@ async function pollTry() {
     ? `<span class="spin"></span> ${t.stopping ? "stopping… (at the end of the step it's in)" : t.status === "waiting" ? "waiting for the GPU" : (t.cycle ? `cycle ${t.cycle} of ${t.cycles}` : "lead-in")} · ${(t.fraction * 100).toFixed(0)}% · ${t.seconds}s`
     : (t.status === "failed" ? `<span class="err">${esc(t.error || "failed")}</span>` : `${t.status} in ${t.seconds}s · click a frame for the viewer (↑ ↓ cycles)`);
   if (running && !t.stopping) $("#tryNote").innerHTML += doingLine(t);
-  const sets = savesToSets(t.saves);
+  // the source frames first: "before", for reference, in the viewer too (B = before: side by side or wipe)
+  const sets = [{label: "before (source)", dir: t.before}, ...savesToSets(t.saves)];
   const last = t.saves.filter(x => x.count).pop();
+  if (!$("#tryBefore") || $("#tryBefore").dataset.id !== t.id) {
+    $("#tryStrip").innerHTML = `<div class="tryrow" id="tryBefore" data-id="${esc(t.id)}"><span class="muted">before: the source</span>`
+      + t.frames.map((n, k) => `<img src="${thumbUrl(joinPath(t.before, n), 320)}" data-k="${k}" title="${esc(n)}, as it is in the source" onerror="this.style.visibility='hidden'">`).join("")
+      + `</div><div class="tryrow" id="tryAfter"></div>`;
+    tryShown = "";
+  }
   const key = last ? last.dir + ":" + last.count : "";
   if (key && key !== tryShown) {
     tryShown = key;
-    $("#tryStrip").innerHTML = t.frames.map((n, k) => `<img src="${thumbUrl(joinPath(last.dir, n.replace(/\.[^.]+$/, "") + "." + (state.output.format || "webp")), 320)}"
+    $("#tryAfter").innerHTML = `<span class="muted">after: cycle ${last.cycle}</span>` + t.frames.map((n, k) => `<img src="${thumbUrl(joinPath(last.dir, n.replace(/\.[^.]+$/, "") + "." + (state.output.format || "webp")), 320)}"
       data-k="${k}" title="${esc(n)} at c${last.cycle}" onerror="this.style.visibility='hidden'">`).join("");
-    document.querySelectorAll("#tryStrip img").forEach(im => im.onclick = () => openViewer("quick try", sets, null, +im.dataset.k));
   }
+  // a frame opens the viewer: the latest cycle, against the frame before
+  document.querySelectorAll("#tryAfter img").forEach(im => im.onclick = () => openViewer("quick try", sets, null, +im.dataset.k, 0));
+  document.querySelectorAll("#tryBefore img").forEach(im => im.onclick = () => openViewer("quick try", sets, sets.length > 1 ? null : 0, +im.dataset.k, sets.length > 1 ? 0 : -1));
   if (!running) { clearInterval(tryTimer); $("#tryStop").style.display = "none"; }
 }
 

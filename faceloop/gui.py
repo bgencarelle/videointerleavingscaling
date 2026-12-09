@@ -1349,7 +1349,8 @@ class App:
                 "stopping": t["status"] in ("waiting", "running") and t["controls"].stop_requested,
                 **_doing(p),
                 "seconds": t.get("seconds", round(time.time() - t["started"], 1)),
-                "saves": saved_loops(Path(folder)) if folder else []}
+                "saves": saved_loops(Path(folder)) if folder else [],
+                "before": str(self.state_dir / "try" / t["id"] / "src")}   # the frames as they were
 
     def api_try_cancel(self, body):
         t = self.tries.get(body.get("id", ""))
@@ -1611,6 +1612,11 @@ class App:
             return False
         if p.suffix.lower() not in (".png", ".webp", ".jpg", ".jpeg"):
             return False
+        # a quick try's frames before: links (made here) to the source's own frames
+        linked = Path(os.path.abspath(path.expanduser()))
+        if linked.parent.name == "src" and linked.parent.parent.parent in (
+                Path(os.path.abspath(self.state_dir / "try")), (self.state_dir / "try").resolve()):
+            return True
         return any(p.is_relative_to(r) for r in self.allowed_roots())
 
 
