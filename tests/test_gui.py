@@ -326,6 +326,11 @@ def test_quick_try_runs_a_few_frames(server):
     assert fr["frames"] == ["f003.webp", "f004.webp", "f005.webp"]
     img = call("/api/thumb?w=64&path=" + quote(t["saves"][-1]["first"]))
     assert img[:4] == b"RIFF"
+    # the frames before, for reference: listed and fetched through the try's own links
+    assert call("/api/frames?dir=" + quote(t["before"]))["frames"] == ["f003.png", "f004.png", "f005.png"]
+    assert call("/api/thumb?w=64&path=" + quote(t["before"] + "/f004.png"))[:4] == b"RIFF"
+    with pytest.raises(urllib.error.HTTPError):                     # but not the rest of the source
+        call("/api/file?path=" + quote(str(src / "f000.png")))
     # nothing was queued, and the try doesn't show up in Results
     assert call("/api/queue")["jobs"] == []
     with pytest.raises(urllib.error.HTTPError):                     # only saved-loop folders
