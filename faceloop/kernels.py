@@ -43,6 +43,14 @@ wavelet53, wavelet97
            so the picture doesn't drift. Each halving's low band already
            removes the finest detail, so antialias=False changes little
 
+fit_bicubic, fit_lanczos
+           the sharpest faithful shrink: the small picture that, enlarged
+           again with that filter (bicubic or Lanczos-3), comes back closest
+           to the original (least squares, with a light smoothness term so
+           it doesn't ring wildly). It keeps every frequency the small size
+           can carry, sits exactly on the source's pixel grid, and keeps
+           flat areas exactly. Enlarging with it is the filter itself.
+
 Variants (params)
 -----------------
 antialias=False   shrink without prefiltering: the filter is not widened
@@ -63,7 +71,9 @@ SEPARABLE = ("bilinear", "bicubic", "lanczos", "lanczos2", "lanczos4", "lanczos8
 EWA = ("ewa_lanczos", "ewa_robidoux", "ewa_robidouxsharp")
 # dropped as twins of another filter; recipes naming one get the twin (recipe.TWINS)
 FREQUENCY = ("dct", "fft", "wavelet53", "wavelet97")
-METHODS = ("nearest", "area") + SEPARABLE + EWA + FREQUENCY
+FIT = ("fit_bicubic", "fit_lanczos")
+METHODS = ("nearest", "area") + SEPARABLE + EWA + FREQUENCY + FIT
+FIT_SMOOTH = 1e-4   # a touch of smoothness, for numerical safety only: more lets a loop wear edges down (see fit_weights)
 
 
 def _triangle(x):
@@ -164,6 +174,10 @@ def weights_1d(n_in: int, n_out: int, method: str, antialias: bool = True,
         if fixed_point:
             raise ValueError("fixed-point isn't available for the frequency methods")
         return frequency_weights(n_in, n_out, method, antialias)
+    if method in FIT:
+        if fixed_point:
+            raise ValueError("fixed-point isn't available for the fitted shrinks")
+        return fit_weights(n_in, n_out, method[4:])
     s = n_in / n_out
     W = torch.zeros(n_out, n_in, dtype=torch.float64)
 
@@ -297,6 +311,27 @@ def _wavelet_up(n: int, g) -> torch.Tensor:
     return W
 
 
+def fit_weights(n_in: int, n_out: int, up: str, smooth: float = FIT_SMOOTH) -> torch.Tensor:
+    """(n_out, n_in): the shrink d of a row x that minimises
+    |U d - x|^2 + smooth |differences of d|^2, U being the `up` filter's
+    enlargement back to n_in. The smoothness term only weighs differences,
+    so a flat row stays exactly flat (rows of the result sum to 1). One
+    matrix per size pair, cached; on the CPU in float64."""
+    if n_out >= n_in:
+        return weights_1d(n_in, n_out, up)
+    U = weights_1d(n_out, n_in, up)                                # (n_in, n_out)
+    L = torch.zeros(max(n_out - 1, 0), n_out, dtype=torch.float64)
+    idx = torch.arange(n_out - 1)
+    L[idx, idx], L[idx, idx + 1] = -1.0, 1.0
+    s = n_in / n_out                                               # each small pixel stands for s large ones
+    A = U.t() @ U + smooth * s * (L.t() @ L)
+    D = torch.linalg.solve(A, U.t())
+    # the weights die away fast (35-60 matter): drop the negligible ones so
+    # big frames get a banded matrix, and keep each row summing to 1
+    D = torch.where(D.abs() > D.abs().amax(1, keepdim=True) * 1e-6, D, torch.zeros_like(D))
+    return D / D.sum(1, keepdim=True)
+
+
 def frequency_weights(n_in: int, n_out: int, method: str, antialias: bool = True) -> torch.Tensor:
     """(n_out, n_in) matrix for dct / fft / wavelet53 / wavelet97. Output
     pixel i is centred at input position t_i = (i + 0.5) n_in / n_out - 0.5
@@ -372,6 +407,8 @@ class KernelResizer:
         kw = {}
         if method in FREQUENCY:
             kw = dict(antialias=antialias)
+        elif method in FIT:
+            kw = {}
         elif method not in ("nearest", "area"):
             kw = dict(antialias=antialias, fixed_point=fixed_point,
                       phase_bits=phase_bits, coef_bits=coef_bits)

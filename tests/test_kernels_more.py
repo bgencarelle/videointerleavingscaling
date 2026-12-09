@@ -58,3 +58,46 @@ def test_recipe_knows_the_new_kernels():
     with pytest.raises(RecipeError):
         Recipe.from_dict({**base, "cycles": {"A": [{"op": "resize", "method": "ewa_lanczos", "width": 16,
                                                       "fixed_point": True}]}})
+
+
+def test_fit_shrink_undoes_its_enlarge():
+    """fit_X shrinks so that X enlarges back as close as can be: a shrink /
+    enlarge loop loses nothing after its first cycle, where an area shrink
+    keeps wearing the picture down."""
+    import torch
+    from faceloop.kernels import KernelResizer, fit_weights, weights_1d
+    g = torch.Generator().manual_seed(3)
+    x = torch.rand(2, 3, 48, 64, generator=g)
+    x[..., 10:30, 20:40] = 1.0                                         # hard edges too
+    R = KernelResizer()
+    q = lambda t: (t.clamp(0, 1) * 255).round() / 255                  # noqa: E731
+    for fit, up in (("fit_bicubic", "bicubic"), ("fit_lanczos", "lanczos")):
+        D, U = fit_weights(64, 25, up), weights_1d(25, 64, up)
+        assert torch.allclose(D @ U, torch.eye(25, dtype=torch.float64), atol=2e-3)   # shrink after enlarge: unchanged
+        assert torch.allclose(D.sum(1), torch.ones(25, dtype=torch.float64))
+        errs = {}
+        for down in (fit, "area"):
+            y, out = x, []
+            for _ in range(10):
+                y = q(R.resize(q(R.resize(y, 32, 24, down)), 64, 48, up))
+                out.append(float(((y - x) ** 2).mean()))
+            errs[down] = out
+        assert errs[fit][-1] < errs[fit][0] * 1.05                     # no wear after the first cycle
+        assert errs["area"][-1] > errs["area"][0] * 1.1
+        assert errs[fit][0] < errs["area"][0]                          # and closer from the start
+    flat = torch.full((1, 3, 40, 50), 0.37)
+    assert (R.resize(flat, 17, 13, "fit_lanczos") - 0.37).abs().max() < 1e-6
+    assert R.resize(x, 100, 80, "fit_bicubic").equal(R.resize(x, 100, 80, "bicubic"))   # enlarging: the filter itself
+
+
+def test_fit_in_a_recipe():
+    import pytest
+    from faceloop.recipe import Recipe, RecipeError, _step_slug
+    base = {"lead_in": [{"op": "resize", "method": "fit_bicubic", "width": 64}],
+            "cycles": {"A": [{"op": "resize", "method": "fit_bicubic", "width": 32, "antiring": 0.5},
+                             {"op": "resize", "method": "bicubic", "width": "loop"}]},
+            "pattern": ["A"], "iterations": 2, "save_every": 2, "finish": []}
+    Recipe.from_dict(base)
+    assert _step_slug({"op": "resize", "method": "fit_lanczos", "width": 32}).startswith("fitlanc")
+    with pytest.raises(RecipeError):
+        Recipe.from_dict({**base, "lead_in": [{"op": "resize", "method": "fit_bicubic", "width": 64, "fixed_point": True}]})

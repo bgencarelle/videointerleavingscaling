@@ -417,6 +417,16 @@ A recipe is a JSON file with three parts:
 - `{"op": "resize", "method": "dpid", "width": 54, "lambda": 1.0}`: DPID,
   detail-preserving downscaling (keeps small highlights that stand out).
   `lambda` 0 = plain box filter; higher = more emphasis on standout pixels.
+- `{"op": "resize", "method": "fit_bicubic", "width": 54}` (or
+  `fit_lanczos`): the sharpest faithful shrink. It solves (least squares)
+  for the small picture that bicubic (or Lanczos-3) enlarges back closest
+  to the original: as sharp as the small size allows, exactly on the
+  source's pixel grid, flat areas kept exactly. Paired with that enlarge in
+  a loop, the shrink undoes the enlarge exactly, so after the first cycle
+  the loop stops wearing the picture down: tested over 30 cycles of x2
+  down and up, area then bicubic went from 24.7 to 20.4 dB on hard edges,
+  fit_bicubic then bicubic stayed at 25.3. It can overshoot a little at hard
+  edges (it takes `"antiring"`); enlarging with it is the plain filter.
 - `{"op": "irn", "direction": "down", "scale": 4}`: IRN, an AI
   model trained as a matched shrink (`down`) and enlarge (`up`) pair. `"variant"`: `"standard"` (×2/×4/×8, the
   default), `"plus"` (IRN+ ×4, GAN-trained) or `"finetune"` (×2,
