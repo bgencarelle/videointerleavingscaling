@@ -74,43 +74,19 @@ def cmd_models(args):
 
 
 def cmd_selftest(args):
+    from .checks import run_checks
     from .engine import pick_device, total_ram_bytes
-    from .imageio import webp_backend
-    from .kernels import KernelResizer
     from .models import ModelManager
-    import platform
-    ok_all = True
     dev = pick_device(args.device)
-    print(f"python {platform.python_version()} on {platform.machine()} / {platform.platform()}")
-    print(f"torch {torch.__version__}; device: {dev}; RAM {_fmt_bytes(total_ram_bytes())}")
-    if platform.system() == "Darwin" and platform.machine() != "arm64":
-        print("FAIL: this Python is not native arm64 (Rosetta?). Use Homebrew's Python on Apple Silicon.")
-        ok_all = False
-    if dev.type != "mps" and platform.system() == "Darwin":
-        print("FAIL: the Mac GPU (MPS) is not available to PyTorch")
-        ok_all = False
-    lib, desc = webp_backend()
-    print(f"webp writer: {desc}")
-    if lib is None:
-        ok_all = False
-    # kernels on the device agree with the CPU
-    r = KernelResizer()
-    x = torch.rand(2, 3, 72, 96)
-    a = r.resize(r.resize(x, 40, 30, "lanczos"), 96, 72, "bicubic")
-    b = r.resize(r.resize(x.to(dev), 40, 30, "lanczos"), 96, 72, "bicubic").cpu()
-    d = float((a - b).abs().max())
-    print(f"kernels on {dev}: max difference vs CPU {d:.2e} {'ok' if d < 1e-4 else 'FAIL'}")
-    ok_all &= d < 1e-4
-    mm = ModelManager()
-    have = [m for m in sorted(mm.catalog) if mm.is_downloaded(m)]
-    print(f"\nmodels downloaded: {len(have)} of {len(mm.catalog)}")
-    for mid in have:
-        t = time.time()
-        ok, msg = mm.check(mid, dev)
-        print(f"  {'ok  ' if ok else 'FAIL'} {mid:28s} {time.time() - t:5.2f}s  {'' if ok else msg}")
-        ok_all &= ok
-    print("\nALL OK" if ok_all else "\nSOME CHECKS FAILED")
-    return 0 if ok_all else 1
+    print(f"RAM {_fmt_bytes(total_ram_bytes())}")
+
+    def say(r):
+        mark = {"ok": "ok  ", "warn": "warn", "fail": "FAIL"}[r["status"]]
+        print(f"  {mark} {r['name']:34s} {r['detail']}" + (f"\n       fix: {r['fix']}" if r["fix"] else ""))
+    rows = run_checks(dev, ModelManager(), say)
+    bad = [r for r in rows if r["status"] == "fail"]
+    print("\nALL OK" if not bad else f"\n{len(bad)} CHECK(S) FAILED")
+    return 0 if not bad else 1
 
 
 def _load_recipe(path):

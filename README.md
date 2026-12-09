@@ -315,14 +315,27 @@ Needs [Homebrew](https://brew.sh).
 
 ```bash
 ./setup.sh
-.venv/bin/python -m faceloop models fetch --all   # about 430 MB, checksummed
-.venv/bin/python -m faceloop selftest
 ```
 
-`selftest` checks that Python is native arm64, that PyTorch sees the Mac GPU,
-that the WebP writer can use sharp_yuv, that resizing on the GPU matches the
-CPU, and that every downloaded model runs natively on the GPU. Each model is
-listed as ok or FAIL.
+or just double-click `faceloop.command`: if setup hasn't been run, it runs
+it first. AI models are downloaded when you want them, checksummed: the
+Models tab (one at a time, or a whole group; sizes are shown before you
+download), or the Download button on a step that uses one you don't have.
+`.venv/bin/python -m faceloop models fetch --all` gets every one (about 1 GB).
+
+**Check setup** (Models tab, or `.venv/bin/python -m faceloop selftest`)
+checks that Python is native arm64, that PyTorch sees the Mac GPU, that the
+WebP writer can use sharp_yuv, that resizing on the GPU matches the CPU,
+that Xcode's command line tools are there (EEDI2, NNEDI3 and Apple's
+upscalers need them), and that every downloaded model runs. Each is ok,
+warning or failed, with what to do. If the GPU isn't in use, or the last
+check failed, the header shows a red "⚠ setup" until it's fixed.
+
+**Run speed tests** (Models tab, or `.venv/bin/python -m faceloop speedtest
+--configure`) times every downloaded model and tool on the GPU against the
+Neural Engine, so passes start on the faster one rather than timing it on
+their first frames. Run it again after downloading new models. It takes from
+several minutes to an hour; queued passes wait for it.
 
 ## Try it
 
