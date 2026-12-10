@@ -281,7 +281,13 @@ release or a fixed commit) and SHA-256 (`faceloop/models/catalog.json`).
 
 ## Outputs
 
-- `OUT/<source folder name>/<slug>_<code>/c0025/ c0050/ ...`
+- `OUT/<source folder name>/<slug>_<code>/<source>_<recipe name>_c0025/ ...`
+  Saved loops are `<source>_<recipe name>_c<cycle>`: the recipe's name, or
+  with none its lead-in and cycles in short (Recipe.short_label); no code
+  (the pass folder holds it). In the GUI a preset loaded and unchanged gives
+  its name; one changed since asks for a new name when queued
+  (`<preset>-altered` if none is given). Passes begun with other names
+  (`c0025`, `<source>_<name>_<code>_c0025`) keep them.
 - The `code` is 4 hex characters made from everything that decides the
   pixels: lead-in, cycles, pattern, finish, rounding, light and output
   settings. Iterations

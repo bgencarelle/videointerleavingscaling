@@ -749,6 +749,13 @@ class Recipe:
             cyc = cyc[:room - 1] + "~"
         return f"{prefix}{lead}_{cyc}_{fin}{tail}"
 
+    def short_label(self) -> str:
+        """The recipe in a few characters, for a saved loop's name when the
+        recipe has no name: its lead-in and cycles, e.g. area162-near54-bicL."""
+        lead = "-".join(_step_slug(s) for s in self.lead_in) or "src"
+        cyc = "-".join("-".join(_step_slug(s) for s in self.cycles[k]) for k in _unique(self.pattern))
+        return _clean(f"{lead}-{cyc}")
+
     def folder_name(self, gan_models: set[str] | None = None) -> str:
         return f"{self.slug(gan_models)}_{self.code()}"
 

@@ -759,9 +759,13 @@ runs/
   <source folder>/
     demo_area162_near54-w2xcunetn1-area108-avv3-areaL+..._bicS_GAN_xxxx/
       <source>_<recipe>_c0025/  …_c0050/ ...
-                            frames, named like the sources, .webp: the source, the recipe
-                            (its name and code, or just the code) and the cycle, so a copied loop still says what made it
-                            (passes begun before this keep plain c0025/)
+                            frames, named like the sources, .webp: the source, the recipe's
+                            name and the cycle, so a copied loop still says what made it.
+                            The recipe's name is the Name box on Build; empty, the preset it
+                            was loaded from (unchanged), else its steps in short (area162-near54-bicL).
+                            A preset changed since loading asks for a new name when queued
+                            (suggested: <preset>-altered). The pass folder above keeps the code.
+                            (passes begun before keep the names they started with)
       recipe.json           every setting + versions + model checksums
       drift.json            drift readings: each save against its source (below)
       log.txt
