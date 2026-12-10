@@ -261,6 +261,10 @@ in front of the command turns that off, `=1` fuses everything fusable.
   - **Quick try** runs the recipe on a few consecutive frames for a number
     of cycles right there (nothing queued; it shares the GPU with a running
     pass) and shows the frames; click one for the viewer.
+  - **on / off** on each step turns it off to try the recipe without it: the
+    step stays (greyed, and kept in presets) but doesn't run, and the code,
+    folder name, sizes and estimates are those of the recipe without it.
+    Click again to turn it back on.
   - ⧉ duplicates a step, "duplicate" a cycle; ↶ ↷ (or ⌘Z / ⇧⌘Z) undo and
     redo; **JSON** shows the recipe as text to copy, or takes one pasted in.
   - The page keeps itself: the recipe being edited, the open tab, the quick

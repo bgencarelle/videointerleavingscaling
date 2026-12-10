@@ -49,6 +49,10 @@
   .step .size .e { color: var(--dim); }
   .step .hint { grid-column: 2 / -1; grid-row: 3; }
   .dflt { font-size: 11px; color: var(--dim); border: 1px dashed var(--line); border-radius: 8px; padding: 0 6px; white-space: nowrap; }
+  .step.off { border-style: dashed; }
+  .step.off .ctl, .step.off .hint, .step.off .onote { opacity: .4; }
+  .step.off .n { text-decoration: line-through; }
+  .step [data-off].on { background: var(--bad); color: #111; }
   .step .atrow { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .step .onote { grid-column: 2 / -1; grid-row: 4; font-size: 13px; line-height: 1.45; color: var(--dim); }
   .step .onote.differs { color: var(--accent); }
@@ -843,6 +847,7 @@ function facings(list) {   // which way the frames face as each step starts (the
                                     : {swap: true, fx: false, fy: false, by: [...by]};
   list.forEach((s, i) => {
     out.push(face());
+    if (s.off) return;
     if (s.op === "rotate") for (let k = (((+s.angle % 360) + 360) % 360) / 90; k > 0; k--)
       m = m[0].map((_, c) => m.map(r => r[m[0].length - 1 - c]));
     if (s.op === "mirror") m = (s.axis || "x") === "y" ? [...m].reverse() : m.map(r => [...r].reverse());
@@ -972,10 +977,12 @@ function putTurnNotes(el, list, rows) {
   el.querySelectorAll(".step:not(.land)").forEach((row, i) => {
     const note = row.querySelector("[data-onote]"), s = list[i];
     if (!note || !s) return;
+    if (s.off) { note.innerHTML = ""; note.style.display = "none"; return; }
     let html = "", differs = false;
     if (s.op === "rotate" || s.op === "mirror") {
       const hit = [], fine = [];
       for (let j = i + 1; j < list.length; j++) {
+        if (list[j].off) continue;
         const e = turnEffect(list[j], fs[j], rows && rows[j]);
         if (e) (e[0] ? hit : fine).push(`${j + 1} ${esc(stepName(list[j]))}`);
       }
@@ -1300,7 +1307,7 @@ function stepHTML(s, i, n) {
       <select data-k="up">${[["nearest", "blocks"], ["bilinear", "smooth"], ["cosited", "smooth, co-sited (MPEG-2/H.264)"]].map(([v, t]) => `<option ${(s.up || "nearest") === v ? "selected" : ""} value="${v}">${t}</option>`).join("")}</select></label>`;
   }
   f += rampHTML(s);
-  return `<div class="step${kind === "orient" ? " orient" : ""}" data-i="${i}"><span class="n">${i + 1}</span><div class="ctl">${opSel}${f}</div>
+  return `<div class="step${kind === "orient" ? " orient" : ""}${s.off ? " off" : ""}" data-i="${i}"><span class="n">${i + 1}</span><div class="ctl">${opSel}${f}</div>
     <span class="size" data-size></span>
     <span class="btns"><button class="small" data-mv="-1" ${i === 0 ? "disabled" : ""}>↑</button>
     <button class="small" data-mv="1" ${i === n - 1 ? "disabled" : ""}>↓</button>
@@ -1309,6 +1316,7 @@ function stepHTML(s, i, n) {
       <option value="loop:fit_lanczos">to the loop size · fit Lanczos</option><option value="loop:area">to the loop size · area</option>
       <option value="here:area">here (choose the size and filter after)</option></select>` : ""}
     ${s.op === "resize" ? `<button class="small" data-eafter title="add a sharpen step (ffmpeg's unsharp) right after this resize">+ sharpen</button>` : ""}
+    <button class="small${s.off ? " on" : ""}" data-off title="${s.off ? "this step is off: the pass runs without it (kept in the recipe and presets so it can be turned back on). Click to turn it on" : "turn this step off to try the recipe without it; it stays here to turn back on"}">${s.off ? "off" : "on"}</button>
     <button class="small" data-dup title="duplicate this step">⧉</button>
     <button class="small" data-del>✕</button></span>
     <div class="hint">${stepHint(s)}</div><div class="onote" data-onote></div></div>`;
@@ -1542,6 +1550,7 @@ function renderSteps(el, list, empty = "no steps") {
       try { await api("/api/models/download", {id: e.target.dataset.stepdl}); } catch (err) { say(err.message); }
       watchStepDownloads(); });
     row.querySelector("[data-rampoff]")?.addEventListener("click", () => { delete list[i].ramp; changed(); render(); });
+    row.querySelector("[data-off]").addEventListener("click", () => { if (list[i].off) delete list[i].off; else list[i].off = true; render(); });
     row.querySelector("[data-dup]").addEventListener("click", () => { list.splice(i + 1, 0, JSON.parse(JSON.stringify(list[i]))); render(); });
     const ea = row.querySelector("[data-eafter]");
     if (ea) ea.addEventListener("click", () => { list.splice(i + 1, 0, {op: "enhance", mode: "unsharp"}); render(); });
@@ -1692,10 +1701,20 @@ function engineBadge(r) {
     + (g && g.slow ? ` <span class="badge slow" title="${esc("the speed tests flagged it: " + g.slow)}">slow</span>` : "");
 }
 
+// the preview has a row for each step that runs: line them up with the list (null for a step
+// that's off), any landing row after
+function alignRows(list, rows) {
+  if (!rows) return rows;
+  let k = 0;
+  const out = list.map(s => s.off ? null : rows[k++]);
+  return out.concat(rows.slice(k));
+}
 function putSizes(el, rows, list, landLabel) {
+  rows = alignRows(list, rows);
   const steps = el.querySelectorAll(".step:not(.land)");
   steps.forEach((row, i) => {
-    const s = row.querySelector("[data-size]"); if (s) s.innerHTML = rows ? sizeText(rows[i]) + engineBadge(rows[i]) : "";
+    const s = row.querySelector("[data-size]");
+    if (s) s.innerHTML = list[i] && list[i].off ? `<span class="e">off: skipped</span>` : rows && rows[i] ? sizeText(rows[i]) + engineBadge(rows[i]) : "";
     const st = list[i], sel = row.querySelector('[data-k="wmode"]');
     if (!st) return;
     if (rows && rows[i]) { if (rows[i].choices) CHOICES.set(st, rows[i].choices); else CHOICES.delete(st);

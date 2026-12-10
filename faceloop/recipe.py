@@ -104,6 +104,13 @@ TWINS = {"catrom": "bicubic", "spline16": "bicubic", "spline36": "lanczos", "spl
          "ewa_lanczossharp": "ewa_lanczos"}
 
 
+def drop_off(steps) -> list[dict]:
+    """Steps turned off ("off": true, from the Build tab's off button, for
+    trying a recipe without them) don't run: the recipe is the one without
+    them, code and folder name included."""
+    return [st for st in steps or [] if not st.get("off")]
+
+
 def use_twins(steps) -> list[dict]:
     out = []
     for st in steps or []:
@@ -310,6 +317,9 @@ class Recipe:
         etc. step with a "width") are converted: that step, then an area
         resize to that width (what the landing was)."""
         tools = to_existing_tools if migrate else (lambda steps: steps)   # what a saved pass really ran: as it was
+        d = {**d, **{k: drop_off(d[k]) for k in ("lead_in", "finish") if k in d}}
+        if isinstance(d.get("cycles"), dict):
+            d["cycles"] = {k: drop_off(v) for k, v in d["cycles"].items()}
         d = {**d, **{k: tools(use_twins(split_landing(d[k]))) for k in ("lead_in", "finish") if k in d}}
         d = turn_whole_pass(d)
         if "cycles" in d:
@@ -412,7 +422,7 @@ class Recipe:
                 raise RecipeError(f"pattern uses cycle {c!r}, which is not defined")
         for name in self.pattern:
             if not self.cycles[name]:
-                raise RecipeError(f"cycle {name!r} has no steps")
+                raise RecipeError(f"cycle {name!r} has no steps (or every one is turned off)")
         if self.iterations < 1:
             raise RecipeError("iterations must be >= 1")
         for where, st in self.all_steps():
