@@ -276,6 +276,7 @@
     <div class="hint">The folder name below is made from the recipe: the same recipe always goes to the same folder, so a longer run continues it.</div>
     <div class="fname" id="fname">–</div>
     <div class="muted" id="saveName" style="font-family:var(--mono);font-size:11px;margin-top:4px;word-break:break-all" title="each saved loop's folder: the source, the recipe's name (or its steps, when it has none) and the cycle"></div>
+    <div class="muted" id="spaceNote" style="margin-top:4px" title="the frames between cycles are kept in the pass folder's .work/ while it runs, uncompressed, and deleted when it's done; Estimate & queue also counts the saved loops and the passes already queued"></div>
     <div id="errors" class="err" style="margin-top:8px"></div>
     <div class="row" style="margin-top:12px">
       <button class="primary" id="estimate">Estimate & queue…</button></div>
@@ -321,6 +322,7 @@
   </section>
   <section>
    <h2>Queue <small class="muted">runs one pass after another; finished frames are skipped when a pass continues</small></h2>
+   <div id="qSpace"></div>
    <table><thead><tr><th>Pass</th><th>Source → output</th><th>Status</th><th>Progress</th><th></th></tr></thead>
    <tbody id="qbody"></tbody></table>
   </section>
@@ -1718,7 +1720,7 @@ function putSizes(el, rows, list, landLabel) {
 
 async function doPreview() {
   const src = $("#src").value.trim();
-  try { preview = await api("/api/preview", {recipe: recipe(), source: src || null}); }
+  try { preview = await api("/api/preview", {recipe: recipe(), source: src || null, out: $("#out").value.trim() || null}); }
   catch (e) { preview = {ok: false, errors: [e.message]}; }
   const p = preview;
   $("#errors").innerHTML = (p.errors || []).map(esc).join("<br>");
@@ -1748,6 +1750,10 @@ async function doPreview() {
   putSizes($("#finish"), sz && sz.finish, state.finish);
   $("#savedSize").textContent = sz && sz.saved ? `· saved at ${sz.saved[0]}×${sz.saved[1]}`
     + (sz.src && (sz.saved[0] !== sz.src[0] || sz.saved[1] !== sz.src[1]) ? ` (source is ${sz.src[0]}×${sz.src[1]})` : "") : "";
+  const sp = p.space, sn = $("#spaceNote");
+  sn.className = sp && sp.short ? "err" : "muted";
+  sn.textContent = sp ? `while it runs: about ${fmtBytes(sp.work)} for the frames between cycles (deleted at the end)`
+    + ` · ${fmtBytes(sp.free)} free on ${sp.drive}${sp.short ? ": not enough, the pass would stop at the start" : ""}` : "";
   const out = $("#out").value.trim();
   markPresetState();
   $("#estimate").disabled = !(p.ok && src && out);
@@ -2201,7 +2207,7 @@ async function estimateAndQueue() {
   d.oncancel = cancel;  // Escape key
   $("#dlgNoEst").onclick = async () => { await cancel(); queueIt(null); };
   d.showModal();
-  try { eid = (await api("/api/estimate/start", {recipe: recipe(), source: src})).id; }
+  try { eid = (await api("/api/estimate/start", {recipe: recipe(), source: src, out: $("#out").value.trim()})).id; }
   catch (e) { $("#dlgTitle").textContent = "Couldn't estimate"; $("#dlgBody").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
   let st;
   while (!done) {
@@ -2223,10 +2229,13 @@ async function estimateAndQueue() {
     return;
   }
   d.close();
-  const est = st.result;
-  const ok = await dialog("Queue this pass?", `<div class="kv">
+  const est = st.result, sp = est.space;
+  const spaceRows = (est.work_bytes ? `<span>While running</span><span>${fmtBytes(est.work_bytes)} more for the frames between cycles (in .work/, deleted at the end)</span>` : "")
+    + (sp ? `<span>Free on ${esc(sp.drive)}</span><span class="${sp.short ? "err" : ""}">${fmtBytes(sp.free)}; ${sp.passes > 1 ? `with the ${sp.passes - 1} pass${sp.passes > 2 ? "es" : ""} already queued there, about` : "this pass needs about"} ${fmtBytes(sp.need)}${sp.short ? ": not enough" : ""}${sp.unknown ? ` (${sp.unknown} queued without an estimate: their saved loops aren't counted)` : ""}</span>` : "");
+  const ok = await dialog(sp && sp.short ? "Not enough disk space: queue anyway?" : "Queue this pass?", `<div class="kv">
       <span>Estimated time</span><b>${esc(est.est_text)}${est.reserve_note ? ` <span class="muted">(${esc(est.reserve_note)})</span>` : ""}</b>
       <span>Disk</span><span>${esc(est.disk_text)} (${est.saves === 1 ? "saved once" : `saved ${est.saves} times`})</span>
+      ${spaceRows}
       <span>Frames</span><span>${est.frames} at ${esc(est.size)}, loop size ${esc(est.loop)}</span>
       <span>Per cycle</span><span>${est.later_cycles
         ? `${est.later_cycles.first_ms.toFixed(1)} ms per frame at first, about ${est.later_cycles.end_ms.toFixed(1)} by the end (average ${est.later_cycles.average_ms.toFixed(1)})`
@@ -2240,7 +2249,7 @@ async function estimateAndQueue() {
       <table style="margin-top:4px">${est.steps.map(s => `<tr><td class="muted">${esc(s.where)}</td><td>${esc(s.step)}</td>
         <td style="text-align:right;font-family:var(--mono)">${s.ms.toFixed(2)} ms</td>
         <td style="width:120px"><div class="bar" style="width:110px"><i style="width:${(s.share * 100).toFixed(0)}%"></i></div></td></tr>`).join("")}</table>` : ""}`, "Add to queue");
-  if (ok) queueIt({text: est.est_text, disk: est.disk_text});
+  if (ok) queueIt({text: est.est_text, disk: est.disk_text, bytes: est.est_bytes, work: est.work_bytes || 0});
 }
 
 // ------------------------------------------------------------------ queue tab
@@ -2327,6 +2336,10 @@ async function loadQueue() {
     document.querySelectorAll("[data-res]").forEach(b => b.onclick = async () => { await api("/api/throttle", {level: b.dataset.res}); loadQueue(); });
   }
   QJOBS = r.jobs; watchJobs(r.jobs);
+  $("#qSpace").innerHTML = (r.space || []).map(g => `<div class="${g.short ? "err" : "muted"}" style="margin-bottom:6px"
+      title="saved loops still to write, plus the biggest pass's frames between cycles (deleted after each pass)">${esc(g.drive)}:
+    the ${g.passes === 1 ? "pass" : g.passes + " passes"} to run need about ${fmtBytes(g.need)}
+    (saved loops ${fmtBytes(g.saved) || "0"}, ${fmtBytes(g.work)} while running), ${fmtBytes(g.free)} free${g.short ? ": not enough" : ""}${g.unknown ? ` · ${g.unknown} without an estimate: ${g.unknown === 1 ? "its" : "their"} saved loops aren't counted` : ""}</div>`).join("");
   const active = r.jobs.filter(j => ["queued", "running", "paused"].includes(j.status)).length;
   $("#qcount").textContent = active || "";
   $("#qbody").innerHTML = r.jobs.map((j, i) => {

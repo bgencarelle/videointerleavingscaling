@@ -1233,6 +1233,45 @@ def simulate_pattern(recipe: Recipe, src: Size, models=None, rounds: int = 3, cy
             "lead_biggest": lead_big, "stable": stable, "known": known, "too_big": too_big}
 
 
+WORK_MARGIN = 1.1   # free space wanted for .work/, over its estimate
+
+
+def work_bytes(recipe: Recipe, src: Size, frames: int, models=None, cycles: dict | None = None) -> int:
+    """About how much disk a pass's frames between cycles take in .work/ while
+    it runs (deleted when it's done): every frame, uncompressed 8-bit RGB, for
+    the stage being read and the one being written, at
+    the biggest size a stage has, plus the source hold's small reference."""
+    try:
+        if cycles is None:
+            cycles, _ = effective_cycles(recipe, src, models)
+        sim = simulate_pattern(recipe, src, models, cycles=cycles)
+        px = max([sim["loop"].width * sim["loop"].height, sim["end"].width * sim["end"].height]
+                 + [z.width * z.height for z in sim["starts"].values()])
+    except Exception:  # noqa: BLE001
+        px = src.width * src.height
+    need = 2 * frames * px * 3
+    if recipe.hold_method == "source" and recipe.holds_colour():
+        rw = min(SOURCE_REF_W, src.width)
+        need += frames * 3 * rw * max(1, round(rw * src.height / src.width)) * 2
+    return int(need)
+
+
+def work_space_problem(need: float, have: float, frames: int) -> str:
+    gb = 1024 ** 3
+    return (f"not enough disk space for the frames between cycles: they need about {need / gb:.1f} GB "
+            f"while the pass runs (deleted at the end), and the output folder's drive has "
+            f"{have / gb:.1f} GB free. They're kept uncompressed, every frame at the loop size, twice, so "
+            f"fewer frames per pass (now {frames:,}), a smaller loop size, or an output folder on a "
+            f"drive with more space all help")
+
+
+def _bytes_in(folder: Path) -> int:
+    try:
+        return sum(f.stat().st_size for f in Path(folder).rglob("*") if f.is_file())
+    except OSError:
+        return 0
+
+
 def effective_cycles(recipe: Recipe, src: Size, models=None) -> tuple[dict, set]:
     """The cycles as they will run. If the sizes wouldn't settle on their own
     (which only happens when no cycle has a fixed-size step), the first cycle
@@ -1884,22 +1923,15 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
     saved_size = None
     noted: set[str] = set()
     stopped = False
-    try:
-        sim = simulate_pattern(recipe, src, models, cycles=cycles)
-        px = max([sim["loop"].width * sim["loop"].height, sim["end"].width * sim["end"].height]
-                 + [z.width * z.height for z in sim["starts"].values()])
-    except Exception:  # noqa: BLE001
-        px = src.width * src.height
-    need = 2 * n * px * 3
+    need = work_bytes(recipe, src, n, models, cycles=cycles)
     _log(f"cycle by cycle over all {n} frames, {bs} at a time on the GPU "
          f"(full-size work in chunks of {chunk}); frames between cycles in .work/ "
          f"(about {need / 1024 ** 3:.1f} GB while running, deleted at the end)")
     if write:
         import shutil
-        free = shutil.disk_usage(folder).free
-        if free < need * 1.1:
-            raise RecipeError(f"not enough disk space for the frames between cycles: needs about "
-                              f"{need / 1024 ** 3:.1f} GB, {free / 1024 ** 3:.1f} GB free")
+        have = shutil.disk_usage(folder).free + _bytes_in(work.path)   # what's there already is reused
+        if have < need * WORK_MARGIN:
+            raise RecipeError(work_space_problem(need, have, n))
     if auto:
         _log(f"cycle{'s' if len(auto) > 1 else ''} {', '.join(sorted(auto))} start with the lead-in "
              "(added automatically: without it the frame sizes would keep growing)")

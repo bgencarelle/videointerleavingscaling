@@ -30,7 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from .engine import save_stem, Controls, describe_recipe, Progress, StopRequested, pick_device, plan_sizes, run_pass, save_dirs, source_identity
+from .engine import save_stem, work_bytes, WORK_MARGIN, _bytes_in, Controls, describe_recipe, Progress, StopRequested, pick_device, plan_sizes, run_pass, save_dirs, source_identity
 from .drift import read as drift_read
 from .imageio import _natural_key, list_frames, probe
 from .matte import CLEAN as MATTE_CLEAN, NUMBER_FROM as MATTE_NUMBER_FROM, MatteJob, plan as matte_plan, recheck as matte_recheck
@@ -1307,6 +1307,12 @@ class App:
                     out["ok"] = False
                     out["errors"].append(str(e))
                 out["source"] = info
+                if body.get("out"):
+                    d = drive_space(body["out"])
+                    if d:
+                        wb = work_bytes(r, Size(info["width"], info["height"]), info["frames"], self.models)
+                        out["space"] = {"work": wb, "free": d["free"], "drive": d["drive"],
+                                        "short": wb * WORK_MARGIN > d["free"]}
             except ValueError as e:
                 out["errors"].append(f"source: {e}")
         return out
@@ -1370,6 +1376,17 @@ class App:
                 res["est_text"] = _fmt_secs(res["est_seconds"])
                 gb = res["est_bytes"] / 1024 ** 3
                 res["disk_text"] = f"{gb:.1f} GB" if gb >= 1 else f"{res['est_bytes'] / 1024 ** 2:.0f} MB"
+                try:
+                    info = self.source_info(str(src))
+                    res["work_bytes"] = work_bytes(r, Size(info["width"], info["height"]), info["frames"], self.models)
+                    if body.get("out"):
+                        sp = [g for g in self.queue_space({"out": body["out"], "bytes": res["est_bytes"],
+                                                            "work": res["work_bytes"]})
+                              if g["dev"] == (drive_space(body["out"]) or {}).get("dev")]
+                        if sp:
+                            res["space"] = sp[0]
+                except Exception:  # noqa: BLE001  (only notes)
+                    pass
                 est["result"], est["status"] = res, "done"
                 book.add(f"estimate: source {res['size']}, loop {res['loop']}, {res['sec_per_frame_cycle'] * 1000:.1f} ms "
                          f"per frame per cycle{' (pass average)' if res.get('later_cycles') else ''}, finish {res['sec_per_frame_finish'] * 1000:.1f} ms, batches of "
@@ -1601,7 +1618,47 @@ class App:
         return {"ok": True}
 
     def api_queue(self, _q):
-        return {"jobs": self.queue.snapshot(), "device": str(self.device), "throttle": THROTTLE.describe()}
+        return {"jobs": self.queue.snapshot(), "device": str(self.device), "throttle": THROTTLE.describe(),
+                "space": self.queue_space()}
+
+    def queue_space(self, extra: dict | None = None) -> list[dict]:
+        """Disk the passes still to run need, per drive, against what's free:
+        the saved loops still to write (those with an estimate) add up; the
+        frames between cycles are deleted after each pass, so only the
+        biggest counts. extra: one more pass ({out, bytes, work})."""
+        drives: dict = {}
+        pending = []
+        with self.queue.lock:
+            for j in self.queue.jobs:
+                if j["status"] not in ("queued", "running", "paused"):
+                    continue
+                est = j.get("estimate") or {}
+                saved = float(est.get("bytes") or 0)
+                work = float(j.get("work_bytes") or est.get("work") or 0)
+                if j is self.queue.current and self.queue.progress is not None:
+                    p = self.queue.progress
+                    saved *= max(0.0, 1.0 - p.fraction())
+                    if p.folder:   # already on disk: free space has gone down by that much
+                        work = max(0.0, work - _bytes_in(Path(p.folder) / ".work"))
+                pending.append((j["out"], saved, work, bool(est.get("bytes"))))
+        if extra:
+            pending.append((extra["out"], float(extra.get("bytes") or 0), float(extra.get("work") or 0), True))
+        for out, saved, work, known in pending:
+            d = drive_space(out)
+            if d is None:
+                continue
+            g = drives.setdefault(d["dev"], {"dev": d["dev"], "drive": d["drive"], "free": d["free"], "saved": 0.0, "work": 0.0,
+                                             "passes": 0, "unknown": 0})
+            g["saved"] += saved
+            g["work"] = max(g["work"], work)
+            g["passes"] += 1
+            g["unknown"] += 0 if known else 1
+        out = []
+        for g in drives.values():
+            g["need"] = g["saved"] + g["work"] * WORK_MARGIN
+            g["short"] = g["need"] > g["free"]
+            out.append(g)
+        return out
 
     def api_throttle(self, body):
         THROTTLE.set(body["level"])
@@ -1619,7 +1676,15 @@ class App:
         s["source"], s["out"] = src, out
         self.settings.write(s)
         self.remember_out(out)
-        return self.queue.add(body["recipe"], src, out, body.get("estimate"))
+        job = self.queue.add(body["recipe"], src, out, body.get("estimate"))
+        try:
+            info = self.source_info(src)
+            job["work_bytes"] = work_bytes(Recipe.from_dict(body["recipe"]), Size(info["width"], info["height"]),
+                                           info["frames"], self.models)
+            self.queue._save()
+        except Exception:  # noqa: BLE001  (only for the space note)
+            pass
+        return job
 
     def api_queue_action(self, body):
         self.queue.action(body["id"], body["action"])
@@ -1871,6 +1936,32 @@ def _read_notes(folder: Path) -> dict:
         return {"star": bool(d.get("star")), "note": str(d.get("note", ""))}
     except (OSError, json.JSONDecodeError, AttributeError):
         return {"star": False, "note": ""}
+
+
+def drive_space(path) -> dict | None:
+    """Free space on the drive a folder is (or will be) on: {free, dev, drive},
+    drive being its volume's name (the Mac's own disk is "this Mac's disk")."""
+    p = Path(path).expanduser()
+    while not p.exists():
+        if p.parent == p:
+            return None
+        p = p.parent
+    try:
+        import shutil
+        st = p.stat()
+        free = shutil.disk_usage(p).free
+    except OSError:
+        return None
+    top = p.resolve()
+    while top.parent != top:
+        try:
+            if top.parent.stat().st_dev != st.st_dev:
+                break
+        except OSError:
+            break
+        top = top.parent
+    name = top.name if str(top).startswith("/Volumes/") else ("this Mac's disk" if top == Path("/") else str(top))
+    return {"free": free, "dev": st.st_dev, "drive": name}
 
 
 def saved_loops(folder: Path) -> list[dict]:
