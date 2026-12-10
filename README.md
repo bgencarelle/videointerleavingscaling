@@ -292,7 +292,8 @@ in front of the command turns that off, `=1` fuses everything fusable.
   and the last saved frame as thumbnails (click for full size).
   - **View** opens the viewer: frames with ← →, saved loops with ↑ ↓,
     playback at any fps (space), and a comparison with another loop or
-    another pass, side by side or with a wipe that follows the mouse (W).
+    another pass, side by side or with a wipe that follows the mouse (W);
+    the one compared with (the source, for a quick try) is on the left.
   - ☆ stars a pass, "+ note" adds a note (both kept in the pass folder's
     `notes.json` and searchable), "Disk size" shows its disk use, Finder shows
     it in the Finder, Delete removes it and its catalog row.

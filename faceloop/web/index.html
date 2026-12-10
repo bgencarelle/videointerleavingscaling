@@ -446,8 +446,8 @@
 <dialog id="viewer" class="viewer">
   <div class="vbar">
     <b id="vTitle" style="font-size:13px"></b>
-    <select id="vA" title="what to show (↑ ↓)"></select>
-    <span class="muted">vs</span><select id="vB" title="compare with"></select>
+    <select id="vB" title="compare with: shown on the left (the source, for a before)"></select><span class="muted">vs</span>
+    <select id="vA" title="what to show, on the right (↑ ↓)"></select>
     <span class="seg" id="vMode"><button class="small on" data-m="side">side by side</button><button class="small" data-m="wipe" title="W">wipe</button></span>
     <button class="small" id="vPlay" title="space">▶</button>
     <input id="vFps" class="num" type="number" min="1" max="60" value="12" style="width:52px" title="frames per second"><span class="muted">fps</span>
@@ -2547,14 +2547,15 @@ async function vRender(preload = true) {
   }
   const st = $("#vStage");
   if (urlB && V.mode === "wipe") {
-    st.innerHTML = `<div class="vwipe" id="vW"><img src="${urlB}"><img id="vWa" src="${urlA}" style="clip-path: inset(0 ${100 - V.wipe}% 0 0)">
-      <div class="line" style="left:${V.wipe}%"></div><span class="cap" style="left:6px">${esc(A.label)}</span><span class="cap" style="right:6px">${esc(labB)}</span></div>`;
+    // the one compared with (a before) on the left, as side by side
+    st.innerHTML = `<div class="vwipe" id="vW"><img src="${urlA}"><img id="vWa" src="${urlB}" style="clip-path: inset(0 ${100 - V.wipe}% 0 0)">
+      <div class="line" style="left:${V.wipe}%"></div><span class="cap" style="left:6px">${esc(labB)}</span><span class="cap" style="right:6px">${esc(A.label)}</span></div>`;
     const w = $("#vW");
     w.onmousemove = e => { const r = w.getBoundingClientRect(); V.wipe = Math.max(0, Math.min(100, (e.clientX - r.left) / r.width * 100));
       $("#vWa").style.clipPath = `inset(0 ${100 - V.wipe}% 0 0)`; w.querySelector(".line").style.left = V.wipe + "%"; };
   } else {
-    st.innerHTML = `<div class="vpane"><span class="cap">${esc(A.label)}</span><img src="${urlA}"></div>` +
-      (urlB ? `<div class="vpane"><span class="cap">${esc(labB)}</span><img src="${urlB}"></div>` : "");
+    st.innerHTML = (urlB ? `<div class="vpane"><span class="cap">${esc(labB)}</span><img src="${urlB}"></div>` : "") +
+      `<div class="vpane"><span class="cap">${esc(A.label)}</span><img src="${urlA}"></div>`;
   }
   if (preload) for (let k = 1; k <= 6; k++) { const im = new Image(); im.src = fileUrl(joinPath(A.dir, names[(V.i + k) % names.length])); }
 }
