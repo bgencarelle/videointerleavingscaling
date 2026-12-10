@@ -275,6 +275,7 @@
     <div class="row"><span class="muted">Loop size</span> <b id="loopSize">–</b> <span id="ganBadge"></span></div>
     <div class="hint">The folder name below is made from the recipe: the same recipe always goes to the same folder, so a longer run continues it.</div>
     <div class="fname" id="fname">–</div>
+    <div class="muted" id="saveName" style="font-family:var(--mono);font-size:11px;margin-top:4px;word-break:break-all" title="each saved loop's folder: the source, the recipe's name (or its steps, when it has none) and the cycle"></div>
     <div id="errors" class="err" style="margin-top:8px"></div>
     <div class="row" style="margin-top:12px">
       <button class="primary" id="estimate">Estimate & queue…</button></div>
@@ -1722,6 +1723,14 @@ async function doPreview() {
   const p = preview;
   $("#errors").innerHTML = (p.errors || []).map(esc).join("<br>");
   $("#fname").textContent = p.folder ? `${p.source ? p.source.label : (src ? src.split("/").pop() : "<source>")}/${p.folder}` : "–";
+  const first = p.saves && p.saves.length ? String(p.saves[0]).padStart(4, "0") : "0025";
+  const clean = t => t.trim().replace(/[^A-Za-z0-9.-]/g, "-").replace(/^-+|-+$/g, "").slice(0, 30);
+  let part = p.save_part, asked = "";
+  if (p.folder && PRESET_LOADED && (!state.name || state.name === PRESET_LOADED || state.name === PRESET_NAME)) {   // as settleName will
+    if (presetsFor(p.ident).includes(PRESET_LOADED)) part = state.name ? part : clean(PRESET_LOADED);
+    else { part = clean(PRESET_LOADED + "-altered"); asked = " (changed since loading the preset: you'll be asked for a name)"; }
+  }
+  $("#saveName").textContent = p.folder ? `saved loops: ${p.source ? p.source.label : (src ? src.split("/").pop() : "<source>")}_${part}_c${first} …${asked}` : "";
   $("#ganBadge").innerHTML = p.gan ? `<span class="badge gan">GAN</span>` : (p.folder ? `<span class="badge ok">no GAN</span>` : "");
   $("#savesView").textContent = p.saves ? `saves at ${p.saves.length > 6 ? p.saves.slice(0, 5).join(", ") + " … " + p.saves.at(-1) : p.saves.join(", ")} (${p.saves.length})` : "";
   const sz = p.sizes;
@@ -1811,7 +1820,7 @@ function bind() {
   $("#estimate").onclick = estimateAndQueue;
   $("#presetNew").onclick = async () => {
     const r = await saveNewPreset(recipe(), state.name || (preview && preview.slug ? preview.slug.slice(0, 60) : ""), preview && preview.ident);
-    if (r) { $("#presetMsg").textContent = `saved "${r}"`; PRESET_LOADED = r; }
+    if (r) { $("#presetMsg").textContent = `saved "${r}"`; PRESET_LOADED = r; PRESET_NAME = state.name; }
   };
   $("#presetManage").onclick = () => { drawPresetRows(); $("#presetDlg").showModal(); };
   $("#presetClose").onclick = () => $("#presetDlg").close();
@@ -1950,7 +1959,7 @@ function drawRecent() {
 
 async function loadPreset(n) {
   try {
-    const r = await api("/api/presets/load", {name: n}); PRESET_LOADED = n; loadRecipe(r);
+    const r = await api("/api/presets/load", {name: n}); PRESET_LOADED = n; loadRecipe(r); PRESET_NAME = state.name;
     $("#presetList").value = n; $("#presetMsg").textContent = `loaded "${n}"`;
   } catch (e) { $("#presetMsg").textContent = e.message; }
 }
@@ -2020,7 +2029,7 @@ function drawPresetRows() {
     if (!preview || !preview.ok) { say("The recipe in Build has a problem (see the red text there); fix it before saving it."); return; }
     if (!await ask(`Replace the preset “${n}”` + (p.ident ? ` (${p.iterations} cycles, saving every ${p.save_every})` : "")
                    + ` with the recipe now in Build (${state.iterations} cycles, saving every ${state.save_every})?\n\nIts old recipe is gone after this.`, "Replace", true)) return;
-    try { await api("/api/presets/save", {name: n, recipe: recipe(), mode: "replace"}); PRESET_LOADED = n; $("#presetMsg").textContent = `replaced "${n}"`; }
+    try { await api("/api/presets/save", {name: n, recipe: recipe(), mode: "replace"}); PRESET_LOADED = n; PRESET_NAME = state.name; $("#presetMsg").textContent = `replaced "${n}"`; }
     catch (e) { say(e.message); }
     await loadPresets(n); drawPresetRows();
   });
@@ -2033,6 +2042,21 @@ function drawPresetRows() {
 }
 let PRESETS = {};      // name -> {ident, iterations, save_every}
 let PRESET_LOADED = "";   // the preset last loaded into Build, to say when it's been changed
+let PRESET_NAME = "";     // the recipe name it came with
+// Before queueing: a preset loaded and unchanged gives the recipe its name; one
+// changed since asks for a new name (its name + "-altered" if none is given),
+// so saved loops (<source>_<name>_c0025) never carry the name of a recipe they weren't made with.
+async function settleName() {
+  if (!PRESET_LOADED || !preview || !preview.ok) return;
+  const same = presetsFor(preview.ident).includes(PRESET_LOADED);
+  const set = v => { state.name = v; $("#name").value = v; changed(); };
+  if (same) { if (!state.name) set(PRESET_LOADED); return; }
+  if (state.name && state.name !== PRESET_LOADED && state.name !== PRESET_NAME) return;   // already renamed
+  const def = `${PRESET_LOADED}-altered`;
+  const v = await askText(`You've changed the preset “${PRESET_LOADED}” since loading it. Name this version: it goes in the saved loops' folder names (<source>_<name>_c0025).`, def, "Use this name");
+  set((v && v.trim()) || def);
+  await doPreview();
+}
 async function loadPresets(select) {
   const r = await api("/api/presets");
   PRESETS = r.info || {};
@@ -2161,6 +2185,7 @@ async function queueIt(estimate) {
 }
 
 async function estimateAndQueue() {
+  await settleName();
   if (!await roundOk()) return;
   const src = $("#src").value.trim();
   const d = $("#dlg");

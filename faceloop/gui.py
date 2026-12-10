@@ -30,7 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from .engine import Controls, describe_recipe, Progress, StopRequested, pick_device, plan_sizes, run_pass, save_dirs, source_identity
+from .engine import save_stem, Controls, describe_recipe, Progress, StopRequested, pick_device, plan_sizes, run_pass, save_dirs, source_identity
 from .drift import read as drift_read
 from .imageio import _natural_key, list_frames, probe
 from .matte import CLEAN as MATTE_CLEAN, NUMBER_FROM as MATTE_NUMBER_FROM, MatteJob, plan as matte_plan, recheck as matte_recheck
@@ -1271,7 +1271,8 @@ class App:
             return {"ok": False, "errors": [str(e)]}
         gan = self.models.gan_ids()
         out.update({"slug": r.slug(gan), "code": r.code(), "ident": r.ident(), "folder": r.folder_name(gan),
-                    "gan": r.uses_gan(gan), "saves": r.save_points()})
+                    "gan": r.uses_gan(gan), "saves": r.save_points(),
+                    "save_part": save_stem("", r.name, r.short_label())})   # <source>_<this>_c0025
         missing = sorted(m for m in r.model_ids() if not self.models.is_downloaded(m))
         irn_missing = [m for m in missing if m.startswith("irn-")]
         other = [m for m in missing if not m.startswith("irn-")]

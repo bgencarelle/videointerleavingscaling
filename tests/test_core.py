@@ -218,7 +218,7 @@ def test_run_pass_end_to_end_and_resume(tmp_path):
         assert im.size == (64, 48)
         assert im.info.get("icc_profile") == icc
     assert not (save_dir(folder, 3)).exists()
-    assert save_dir(folder, 2).name == f"{src.name}_{r.code()}_c0002"   # the source, the recipe and the cycle
+    assert save_dir(folder, 2).name == f"{src.name}_{r.short_label()}_c0002"   # the source, the recipe and the cycle
     rec = json.loads((folder / "recipe.json").read_text())
     assert rec["code"] == r.code()
     import csv
@@ -759,8 +759,9 @@ def test_save_folder_names(tmp_path):
     new = tmp_path / "shots" / "myrec_lead_A_area_ab12"
     new.mkdir(parents=True)
     (new / "recipe.json").write_text(json.dumps({"name": "my rec", "code": "ab12", "source": {"label": "shots"}}))
-    assert save_dir(new, 4) == new / "shots_my-rec_ab12_c0004"
-    assert save_stem("shots", "", "ab12") == "shots_ab12"
+    assert save_dir(new, 4) == new / "shots_my-rec_c0004"   # <source>_<recipe>_c0004: no code
+    assert save_stem("shots", "", "area162-near54") == "shots_area162-near54"   # no name: the steps
+    assert save_stem("shots", "my rec", "area162") == "shots_my-rec"
     (new / "shots_my-rec_ab12_c0010").mkdir()
     (new / "contact").mkdir()
     (new / ".work").mkdir()

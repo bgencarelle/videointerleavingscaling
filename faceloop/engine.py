@@ -1561,16 +1561,22 @@ def save_dirs(folder: Path) -> dict[int, Path]:
     return dict(sorted(out.items()))
 
 
-def save_stem(source_label: str, name: str, code: str) -> str:
-    """<source>_<recipe name>_<code>, or <source>_<code> for a recipe with no name."""
-    nm = "".join(ch if ch.isalnum() or ch in "-." else "-" for ch in (name or "").strip()).strip("-")[:30]
-    return "_".join(x for x in (source_label, nm, code) if x)
+def save_stem(source_label: str, name: str, fallback: str = "") -> str:
+    """<source>_<recipe name>: what the saved loops are called before _c0024.
+    A recipe with no name gets `fallback` (Recipe.short_label: its steps)."""
+    nm = "".join(ch if ch.isalnum() or ch in "-." else "-" for ch in (name or fallback or "").strip()).strip("-")[:30]
+    return "_".join(x for x in (source_label, nm) if x)
 
 
 def _stem_of(folder: Path) -> str:
     try:
         info = json.loads((folder / "recipe.json").read_text(encoding="utf-8"))
-        return save_stem(info.get("source", {}).get("label") or folder.parent.name, info.get("name", ""), info.get("code", ""))
+        label = info.get("source", {}).get("label") or folder.parent.name
+        try:
+            fallback = Recipe.from_dict(info).short_label()
+        except Exception:  # noqa: BLE001
+            fallback = info.get("code", "")
+        return save_stem(label, info.get("name", ""), fallback)
     except (OSError, json.JSONDecodeError, AttributeError):
         return folder.name
 
@@ -1657,7 +1663,7 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
 
     ident = source_identity(source)
     folder = out_root / ident["label"] / recipe.folder_name(gan)
-    stem = save_stem(ident["label"], recipe.name, recipe.code())   # names the saved loops
+    stem = save_stem(ident["label"], recipe.name, recipe.short_label())   # names the saved loops
     if progress is not None:
         progress.folder = str(folder)
     recorder = None
