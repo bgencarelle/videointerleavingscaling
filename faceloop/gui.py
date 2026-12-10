@@ -1307,6 +1307,9 @@ class App:
                     out["ok"] = False
                     out["errors"].append(str(e))
                 out["source"] = info
+                cp = self.continues(r, src, body.get("out"))
+                if cp:
+                    out["continues"] = cp
                 if body.get("out"):
                     d = drive_space(body["out"])
                     if d:
@@ -1316,6 +1319,20 @@ class App:
             except ValueError as e:
                 out["errors"].append(f"source: {e}")
         return out
+
+    def continues(self, r: Recipe, src: str, out: str | None) -> dict | None:
+        """This recipe's finished pass in the output folder, if there is one (engine.continue_point)."""
+        if not out:
+            return None
+        try:
+            from .engine import continue_point
+            info = self.source_info(src)
+            folder = Path(out).expanduser() / info["label"] / r.folder_name(self.models.gan_ids())
+            if not (folder / ".done.json").exists():
+                return None
+            return continue_point(folder, r, [p.name for p in list_frames(Path(src).expanduser())])
+        except Exception:  # noqa: BLE001  (only a note)
+            return None
 
     ESTIMATE_LIMIT = 90.0  # seconds; an estimate is cancelled after this
 
@@ -1369,6 +1386,20 @@ class App:
                     est["status"] = "running"
                     res = bench(r, src, device=self.device, models=self.models, should_stop=stop,
                                 budget=30.0, on_progress=lambda m: est.__setitem__("progress", m))
+                cp = self.continues(r, str(src), body.get("out"))
+                if cp and cp.get("from"):   # a longer run of a finished pass: only the new cycles and saves
+                    k = cp["from"]
+                    pf = res["sec_per_frame_finish"] + (res.get("sec_per_frame_write") or 0)
+                    pc = res["sec_per_frame_cycle"]
+                    new_saves = len([p for p in r.save_points() if p > k])
+                    whole = pc * r.iterations + pf * res["saves"] + (res.get("sec_per_frame_lead") or 0)
+                    part = pc * (r.iterations - k) + pf * new_saves
+                    if whole > 0:
+                        res["est_seconds"] *= part / whole
+                    res["est_bytes"] *= new_saves / max(1, res["saves"])
+                    res["saves"] = new_saves
+                    res.setdefault("notes", []).append(
+                        f"continues the finished pass from c{k:04d}: only cycles {k + 1}–{r.iterations} run")
                 f = THROTTLE.fraction  # the estimate runs at full speed; a reserve slows the run
                 if f:
                     res["est_seconds"] /= (1.0 - f)
