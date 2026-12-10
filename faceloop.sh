@@ -48,6 +48,41 @@ domain() {
 }
 loaded() { launchctl print "$(domain)/$LABEL" >/dev/null 2>&1; }
 
+# take the service out of launchd, in either domain (one installed over ssh with nobody
+# logged in is in the user's own), and wait until launchd has really let go: bootout
+# returns before that, and loading it again too soon fails with "5: Input/output error"
+unload() {
+    local uid d; uid="$(id -u)"
+    for d in "gui/$uid" "user/$uid"; do
+        launchctl print "$d/$LABEL" >/dev/null 2>&1 && launchctl bootout "$d/$LABEL" 2>/dev/null
+    done
+    for _ in $(seq 1 30); do
+        launchctl print "gui/$uid/$LABEL" >/dev/null 2>&1 || launchctl print "user/$uid/$LABEL" >/dev/null 2>&1 || return 0
+        sleep 0.5
+    done
+    echo "launchd is still holding the old $LABEL after 15 seconds"
+    return 1
+}
+
+# load the service: enabled first (launchd refuses a disabled one with the same error 5),
+# and a few tries, for launchd still letting go of an old one
+load() {
+    local err=""
+    launchctl enable "$(domain)/$LABEL" 2>/dev/null
+    for _ in 1 2 3 4 5; do
+        err="$(launchctl bootstrap "$(domain)" "$PLIST" 2>&1)" && return 0
+        loaded && return 0   # it got there anyway
+        sleep 1
+    done
+    echo "$err"
+    echo "launchd refused $PLIST"
+    plutil -lint "$PLIST" 2>&1 | grep -v ': OK$'
+    echo "what launchd has for it:"
+    launchctl print "$(domain)/$LABEL" 2>&1 | head -n 15
+    echo "if it keeps refusing: ./faceloop.sh uninstall, log out of the Mac and back in, then ./faceloop.sh install"
+    return 1
+}
+
 wait_until_up() {   # pid-or-empty: prints dots until it answers (2 minutes)
     printf "starting"
     for _ in $(seq 1 120); do
@@ -74,7 +109,7 @@ start() {
     fi
     echo "--- started $(date '+%Y-%m-%d %H:%M:%S') ---" >> "$OUT"
     if installed; then   # the service: launchd starts it, and keeps it going
-        loaded || launchctl bootstrap "$(domain)" "$PLIST" 2>/dev/null
+        loaded || load || return 1
         launchctl kickstart "$(domain)/$LABEL" || { echo "launchd didn't start it; try ./faceloop.sh install again"; return 1; }
         wait_until_up "" && link_if_lan
         return
@@ -116,7 +151,7 @@ install() {
         echo "stopping the faceloop running now (a running pass stops at a resume point and continues)..."
         "$PY" -m faceloop stop --port "$PORT" || return 1
     fi
-    loaded && launchctl bootout "$(domain)/$LABEL" 2>/dev/null
+    unload || return 1
     mkdir -p "$AGENTS"
     {
         echo '<?xml version="1.0" encoding="UTF-8"?>'
@@ -143,8 +178,7 @@ install() {
         echo '</dict></plist>'
     } > "$PLIST.tmp" && mv "$PLIST.tmp" "$PLIST"
     echo "--- service installed $(date '+%Y-%m-%d %H:%M:%S') ---" >> "$OUT"
-    launchctl bootstrap "$(domain)" "$PLIST" || { echo "launchd refused $PLIST"; return 1; }
-    launchctl enable "$(domain)/$LABEL" 2>/dev/null
+    load || return 1
     echo "installed: $PLIST"
     echo "  it starts when you log in on this Mac and comes back if it crashes"
     install_command
@@ -169,7 +203,7 @@ uninstall() {
     command -v launchctl >/dev/null 2>&1 || { echo "uninstall needs macOS (launchd)"; return 1; }
     if ! installed; then echo "not installed as a service"; return 0; fi
     if answers; then "$PY" -m faceloop stop --port "$PORT" || return 1; fi
-    loaded && launchctl bootout "$(domain)/$LABEL" 2>/dev/null
+    unload
     rm -f "$PLIST"
     local d
     for d in /opt/homebrew/bin /usr/local/bin "$HOME/bin" "$HOME/.local/bin"; do
