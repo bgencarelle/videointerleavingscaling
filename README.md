@@ -682,8 +682,15 @@ A recipe is a JSON file with three parts:
     amount, not the detail itself: what's left is sharpened, and on fine
     grain it makes new grain. A loop smaller than the source can't hold
     detail finer than its own pixels. The source's lightness is read once at
-    up to 512 px wide for it (in `.work/`). Each adds to the name when it
-    isn't the default (`holdC`, `h50`, `b4`, `d50`).
+    up to 512 px wide for it (in `.work/`). `"hold_detail_mode": "copy"`
+    brings back the source's own fine detail instead: after every step the
+    frame's finest lightness detail is moved `hold_detail`% of the way to
+    the source frame's at that place, at the step's size (read from the
+    source frames as each batch runs, nothing kept). At 100% the finest
+    texture is the source's after every step; lower lets the loop's own wear
+    show through. Like the amount mode it runs in the lead-in and finish
+    too, so the saved frames get it at the saved size. Each adds to the name
+    when it isn't the default (`holdC`, `h50`, `b4`, `d50`, `dcopy50`).
   - `"curves"`: at the end of each cycle, ffmpeg's curves filter pulls each
     channel's tones (the levels below which 1, 10, 25, 50, 75, 90 and 99% of
     the pixels sit) back toward the frame's as the lead-in left it, by at
