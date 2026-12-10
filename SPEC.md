@@ -170,8 +170,14 @@ release or a fixed commit) and SHA-256 (`faceloop/models/catalog.json`).
   marks it complete. Frames are rounded to 8 bits after every step anyway,
   so this loses nothing (exact in sRGB rounding; in linear rounding the
   same linear 8-bit values are stored and re-encoded). The log says how much
-  disk it needs (2 stages × frames × the biggest stage size) and the pass
-  refuses to start without it. A saved loop (cXXXX) is complete for every
+  disk it needs (`engine.work_bytes`: 2 stages × frames × the biggest stage
+  size × 3, plus the source hold's reference) and the pass refuses to start
+  without it (10% to spare; what `.work/` already holds counts as room).
+  The GUI shows the same figure before queueing: in "This pass" (against
+  the output drive's free space), in the estimate (plus the saved loops and
+  the passes queued on that drive) and in the Queue tab per drive (saved
+  loops still to write added up, the biggest `.work/` once, since each is
+  deleted when its pass ends). A saved loop (cXXXX) is complete for every
   frame as soon as its cycle is done.
 - **In memory when it fits:** if two stages fit in 20% of RAM, stages live
   in memory instead, and `.work/` only gets resume points: the lead-in,
