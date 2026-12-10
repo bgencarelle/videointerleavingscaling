@@ -232,22 +232,24 @@ in front of the command turns that off, `=1` fuses everything fusable.
   (from `catalog.csv`, newest first), and Load puts that exact recipe back
   in Build. "Estimate & queue…" times one batch on
   the GPU, shows hours and disk space, and asks before adding the pass to
-  the queue.
-  - **Disk space:** besides the saved loops, a pass needs room while it
-    runs for the frames between cycles (in the pass folder's `.work/`,
-    deleted at the end). They're kept uncompressed, every frame at the loop
-    size, twice (the cycle being read and the one being written), so they
-    can be far bigger than the saved loops: 2,000 frames at 3840×2160 come
-    to about 93 GB. "This pass" in Build shows that and what's free on the
-    output folder's drive as soon as both folders are chosen (in red when
-    it won't fit); the estimate adds the saved loops and the passes already
-    queued on that drive, and the Queue tab totals what's still to run,
-    per drive. A pass without room stops at the start and says what helps:
-    fewer frames per pass, a smaller loop size, or an output folder on a
-    drive with more space. nnedi3 and EEDI2 get slower as a loop adds detail (nnedi3
+  the queue. nnedi3 and EEDI2 get slower as a loop adds detail (nnedi3
   best: 22 ms per frame in the first cycle, 81 by cycle 11), so with those
   in the cycles the estimate also runs a few frames on through the loop
   (up to 60 cycles, about half a minute) and uses the average over the pass.
+  - **Disk space:** besides the saved loops, a pass needs room while it
+    runs for the frames at the last save point, where the next cycles start
+    (in the pass folder's `.work/`, deleted at the end). They're kept
+    uncompressed, every frame at the loop size, once, so they can be far
+    bigger than the saved loops: 2,000 frames at 3840×2160 come to about
+    46 GB. Saved as PNG with nothing in the finish and no landing, nothing
+    is kept: the saved loop holds those frames exactly, so the next cycles
+    start from it. "This pass" in Build shows the figure and what's free on
+    the output folder's drive as soon as both folders are chosen (in red
+    when it won't fit); the estimate adds the saved loops and the passes
+    already queued on that drive, and the Queue tab totals what's still to
+    run, per drive. A pass without room stops at the start and says what
+    helps: fewer frames per pass, a smaller loop size, or an output folder
+    on a drive with more space.
   - **Quick try** runs the recipe on a few consecutive frames for a number
     of cycles right there (nothing queued; it shares the GPU with a running
     pass) and shows the frames; click one for the viewer.
@@ -267,17 +269,16 @@ in front of the command turns that off, `=1` fuses everything fusable.
     The output doesn't change, only the speed.
   - faceloop always leaves 4 GB of memory free, so the Mac doesn't start
     swapping.
-  - Passes run cycle by cycle: all frames go through cycle 1, then all
-    through cycle 2, and so on, so the progress reads "cycle 37 of 200" and
-    a saved loop is complete as soon as its cycle is done. Frames between
-    cycles stay in memory when they fit (otherwise in the pass folder's
-    `.work/`), with resume points written to `.work/` (deleted at the end).
-  - Each cycle's log line says where its time went (read, steps, write,
-    finish, saves).
-  - Pause/Resume holds without losing anything; Stop and Continue picks up
-    where it stopped (from the last finished cycle when frames are in memory).
-  - Stop ends after the current step; Continue picks up where it stopped
-    (finished frames are skipped).
+  - Passes run save point to save point: a batch of frames goes through
+    every cycle up to the next save point on the GPU and is saved there,
+    then the next batch, so the progress reads "cycles 25–48 of 200: 800 of
+    2,000 frames", and a saved loop is complete once every frame is in it,
+    before the next cycles start. Only the frames at the last save point are
+    kept in between (see Disk space).
+  - Each stretch's log line says where its time went (read, steps, finish,
+    saves); a long one also logs how far it's got every ten minutes.
+  - Pause/Resume holds without losing anything; Stop ends after the current
+    step and Continue picks up from the last batch that was saved.
 - **Results:** every pass in an output folder, filterable and sortable
   (newest, oldest, name, starred). Each card shows a contact sheet per cycle
   and the last saved frame as thumbnails (click for full size).

@@ -276,7 +276,7 @@
     <div class="hint">The folder name below is made from the recipe: the same recipe always goes to the same folder, so a longer run continues it.</div>
     <div class="fname" id="fname">–</div>
     <div class="muted" id="saveName" style="font-family:var(--mono);font-size:11px;margin-top:4px;word-break:break-all" title="each saved loop's folder: the source, the recipe's name (or its steps, when it has none) and the cycle"></div>
-    <div class="muted" id="spaceNote" style="margin-top:4px" title="the frames between cycles are kept in the pass folder's .work/ while it runs, uncompressed, and deleted when it's done; Estimate & queue also counts the saved loops and the passes already queued"></div>
+    <div class="muted" id="spaceNote" style="margin-top:4px" title="the frames at the last save point, where the next cycles start, are kept in the pass folder's .work/ while it runs, uncompressed, and deleted when it's done (nothing is kept when the saves are PNG with nothing in the finish and no landing: the saved loop is the copy); Estimate & queue also counts the saved loops and the passes already queued"></div>
     <div id="errors" class="err" style="margin-top:8px"></div>
     <div class="row" style="margin-top:12px">
       <button class="primary" id="estimate">Estimate & queue…</button></div>
@@ -1752,7 +1752,7 @@ async function doPreview() {
     + (sz.src && (sz.saved[0] !== sz.src[0] || sz.saved[1] !== sz.src[1]) ? ` (source is ${sz.src[0]}×${sz.src[1]})` : "") : "";
   const sp = p.space, sn = $("#spaceNote");
   sn.className = sp && sp.short ? "err" : "muted";
-  sn.textContent = sp ? `while it runs: about ${fmtBytes(sp.work)} for the frames between cycles (deleted at the end)`
+  sn.textContent = sp ? (sp.work ? `while it runs: about ${fmtBytes(sp.work)} for the frames at the last save point (deleted at the end)` : "while it runs: nothing besides the saved loops (PNG, no finish: each one is where the next cycles start)")
     + ` · ${fmtBytes(sp.free)} free on ${sp.drive}${sp.short ? ": not enough, the pass would stop at the start" : ""}` : "";
   const out = $("#out").value.trim();
   markPresetState();
@@ -2230,7 +2230,7 @@ async function estimateAndQueue() {
   }
   d.close();
   const est = st.result, sp = est.space;
-  const spaceRows = (est.work_bytes ? `<span>While running</span><span>${fmtBytes(est.work_bytes)} more for the frames between cycles (in .work/, deleted at the end)</span>` : "")
+  const spaceRows = (est.work_bytes ? `<span>While running</span><span>${fmtBytes(est.work_bytes)} more for the frames at the last save point (in .work/, deleted at the end)</span>` : "")
     + (sp ? `<span>Free on ${esc(sp.drive)}</span><span class="${sp.short ? "err" : ""}">${fmtBytes(sp.free)}; ${sp.passes > 1 ? `with the ${sp.passes - 1} pass${sp.passes > 2 ? "es" : ""} already queued there, about` : "this pass needs about"} ${fmtBytes(sp.need)}${sp.short ? ": not enough" : ""}${sp.unknown ? ` (${sp.unknown} queued without an estimate: their saved loops aren't counted)` : ""}</span>` : "");
   const ok = await dialog(sp && sp.short ? "Not enough disk space: queue anyway?" : "Queue this pass?", `<div class="kv">
       <span>Estimated time</span><b>${esc(est.est_text)}${est.reserve_note ? ` <span class="muted">(${esc(est.reserve_note)})</span>` : ""}</b>
@@ -2323,6 +2323,12 @@ function liveLook(j) {
     <div class="muted">latest save c${String(last.cycle).padStart(4, "0")} (${last.count} frames)<br>
     <button class="small" data-live="${esc(j.id)}">View saves</button></div></div>`;
 }
+// the stretch a pass is on: every frame goes through these cycles, then is saved
+function stretchText(p, total) {
+  if (p.cycle_to == null) return p.cycle ? `cycle ${p.cycle} of ${total}` : "lead-in";
+  const cyc = p.cycle_to > Math.max(1, p.cycle) ? `cycles ${Math.max(1, p.cycle)}–${p.cycle_to}` : `cycle ${p.cycle_to}`;
+  return (p.cycle === 0 ? `lead-in and ${cyc}` : cyc) + ` of ${total}`;
+}
 let QJOBS = [];
 async function loadQueue() {
   let r; try { r = await api("/api/queue"); } catch (e) { return; }
@@ -2337,7 +2343,7 @@ async function loadQueue() {
   }
   QJOBS = r.jobs; watchJobs(r.jobs);
   $("#qSpace").innerHTML = (r.space || []).map(g => `<div class="${g.short ? "err" : "muted"}" style="margin-bottom:6px"
-      title="saved loops still to write, plus the biggest pass's frames between cycles (deleted after each pass)">${esc(g.drive)}:
+      title="saved loops still to write, plus the biggest pass's frames kept between save points (deleted after each pass)">${esc(g.drive)}:
     the ${g.passes === 1 ? "pass" : g.passes + " passes"} to run need about ${fmtBytes(g.need)}
     (saved loops ${fmtBytes(g.saved) || "0"}, ${fmtBytes(g.work)} while running), ${fmtBytes(g.free)} free${g.short ? ": not enough" : ""}${g.unknown ? ` · ${g.unknown} without an estimate: ${g.unknown === 1 ? "its" : "their"} saved loops aren't counted` : ""}</div>`).join("");
   const active = r.jobs.filter(j => ["queued", "running", "paused"].includes(j.status)).length;
@@ -2348,7 +2354,7 @@ async function loadQueue() {
         <div class="muted">${(p.fraction * 100).toFixed(1)}% · ${esc(p.elapsed)} elapsed${p.eta ? " · " + esc(p.eta) + " left" : ""}${p.eta_seconds ? " · done around " + clockIn(p.eta_seconds) : ""}</div>
         ${doingLine(p)}
         ${p.split ? `<div class="muted" title="where the last cycle's time went">${esc(p.split)}</div>` : ""}
-        <div class="muted">${p.cycle ? `cycle ${p.cycle} of ${j.iterations}` : "lead-in"}: ${p.stage_frames.toLocaleString()} of ${p.frames.toLocaleString()} frames</div>
+        <div class="muted">${stretchText(p, j.iterations)}: ${p.stage_frames.toLocaleString()} of ${p.frames.toLocaleString()} frames saved${p.cycle_to != null && p.stage_frames < p.frames ? ` · the next ${Math.min(p.frames - p.stage_frames, Math.ceil(p.frames / p.batches)).toLocaleString()} ${p.at_cycle ? `at cycle ${p.at_cycle}` : "in the lead-in"}` : ""}</div>
         <div class="muted">${p.frame_cycles.toLocaleString()} frame-cycles this run · ${p.images.toLocaleString()} images saved</div>`
         + liveLook(j)
       : (j.took ? `<span class="muted">ran for ${esc(j.took)}${j.estimate ? " (estimate was " + esc(j.estimate.text) + ")" : ""}</span>`
@@ -2625,7 +2631,7 @@ async function pollTry() {
   let t; try { t = await api("/api/try/status?id=" + TRY); } catch (e) { clearInterval(tryTimer); $("#tryStop").style.display = "none"; return; }
   const running = ["waiting", "running"].includes(t.status);
   $("#tryNote").innerHTML = running
-    ? `<span class="spin"></span> ${t.stopping ? "stopping… (at the end of the step it's in)" : t.status === "waiting" ? "waiting for the GPU" : (t.cycle ? `cycle ${t.cycle} of ${t.cycles}` : "lead-in")} · ${(t.fraction * 100).toFixed(0)}% · ${t.seconds}s`
+    ? `<span class="spin"></span> ${t.stopping ? "stopping… (at the end of the step it's in)" : t.status === "waiting" ? "waiting for the GPU" : stretchText(t, t.cycles)} · ${(t.fraction * 100).toFixed(0)}% · ${t.seconds}s`
     : (t.status === "failed" ? `<span class="err">${esc(t.error || "failed")}</span>` : `${t.status} in ${t.seconds}s · click a frame for the viewer (↑ ↓ cycles)`);
   if (running && !t.stopping) $("#tryNote").innerHTML += doingLine(t);
   // the source frames first: "before", for reference, in the viewer too (B = before: side by side or wipe)

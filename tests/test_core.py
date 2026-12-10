@@ -244,94 +244,192 @@ def _frames(folder):
     return {f"{c}/{p.name}": np.asarray(Image.open(p)) for c, d in save_dirs(folder).items() for p in sorted(d.glob("*.webp"))}
 
 
+def _stop_after(monkeypatch, eng, ctl, to, i):
+    """Stop once the batch at frame i of the stretch up to `to` is being saved
+    (it's kept; the next batch stops at its first step)."""
+    real = eng.finish_chunked
+
+    def finish(x, recipe, ctx, *a, first=0, **k):
+        out = real(x, recipe, ctx, *a, first=first, **k)
+        if ctx.cycle == to and first == i:
+            ctl.stop()
+        return out
+    monkeypatch.setattr(eng, "finish_chunked", finish)
+    return real
+
+
 def test_stop_and_resume(tmp_path, monkeypatch):
+    """Save point to save point: Stop keeps the batches done so far, and the
+    resumed pass gives the same frames as one that ran straight through."""
     import faceloop.engine as eng
-    monkeypatch.setattr(eng, "WORK_RAM_SHARE", 0)      # stages on disk: resumes mid-cycle
     src, _ = _make_source(tmp_path)
-    r = _recipe(iterations=4, save_every=4)
-    # uninterrupted, everything on the GPU at once
+    r = _recipe(iterations=4, save_every=2)
     whole = run_pass(r, src, tmp_path / "a", device=torch.device("cpu"), batch_size=8)
     assert not (whole.folder / ".work").exists()  # temporary frames are gone
-    # stopped half-way through cycle 2 (after its first 4 frames are written)
+    # stopped half-way through cycles 3-4 (after their first 4 frames are kept)
     ctl = Controls()
-    real_mark = eng.Work.mark
-
-    def mark(self, k, done):
-        real_mark(self, k, done)
-        if k == 2 and done == 4:
-            ctl.stop()
-    monkeypatch.setattr(eng.Work, "mark", mark)
+    real = _stop_after(monkeypatch, eng, ctl, 4, 0)
     lines = []
     res = run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), batch_size=4, controls=ctl, log=lines.append)
     assert res.stopped and (res.folder / ".work").exists()
-    assert any("cycle 1/4" in l for l in lines) and not any("cycle 2/4" in l for l in lines)
-    monkeypatch.setattr(eng.Work, "mark", real_mark)
+    assert any("the lead-in and cycles 1–2 done" in l for l in lines)
+    assert any("stopped in cycles 3–4; it continues from frame 5 of 8" in l for l in lines), lines
+    # one copy: cycles 3-4 end at the size 1-2 did, so they're written over it
+    assert [p.name for p in (res.folder / ".work").glob("stage_*.npy")] == ["stage_0002.npy"]
+    assert len(list(save_dir(res.folder, 4).glob("*.webp"))) == 4
+    monkeypatch.setattr(eng, "finish_chunked", real)
     lines.clear()
     res2 = run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), batch_size=4, log=lines.append)
-    assert not res2.stopped and any("resuming at cycle 2, frame 5 of 8" in l for l in lines)
+    assert not res2.stopped and any("resuming cycles 3–4 at frame 5 of 8" in l for l in lines), lines
     assert len(list((save_dir(res2.folder, 4)).glob("*.webp"))) == 8
     a, b = _frames(whole.folder), _frames(res2.folder)
-    assert a.keys() == b.keys() and all((a[k] == b[k]).all() for k in a)
+    assert a.keys() == b.keys() and len(a) == 16 and all((a[k] == b[k]).all() for k in a)
     # run again: nothing to do
     lines.clear()
     run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), log=lines.append)
     assert any("already complete" in l for l in lines)
 
 
-def test_stop_and_resume_in_memory(tmp_path, monkeypatch):
-    """Stages in RAM: Stop keeps the last finished cycle as the resume point,
-    and the resumed pass gives the same frames."""
+def test_stop_and_resume_in_the_first_stretch(tmp_path, monkeypatch):
+    """Before the first save point the source is where it starts again: nothing
+    else is kept, and the colour hold's reference comes back from .work/."""
+    import faceloop.engine as eng
+    src, _ = _make_source(tmp_path)
+    r = _recipe(iterations=4, save_every=2, colour_hold=True, hold_method="curves")
+    whole = run_pass(r, src, tmp_path / "a", device=torch.device("cpu"), batch_size=4)
+    ctl = Controls()
+    real = _stop_after(monkeypatch, eng, ctl, 2, 0)
+    res = run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), batch_size=4, controls=ctl)
+    assert res.stopped and (res.folder / ".work" / "marks.npy").exists()
+    monkeypatch.setattr(eng, "finish_chunked", real)
+    lines = []
+    res2 = run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), batch_size=4, log=lines.append)
+    assert any("resuming the lead-in and cycles 1–2 at frame 5 of 8" in l for l in lines), lines
+    a, b = _frames(whole.folder), _frames(res2.folder)
+    assert a.keys() == b.keys() and all((a[k] == b[k]).all() for k in a)
+
+
+def test_a_crash_while_writing_over_the_kept_frames(tmp_path, monkeypatch):
+    """Written over in place through a journal: a crash half-way through
+    putting a batch back can't leave it half old and half new."""
+    import faceloop.engine as eng
+    src, _ = _make_source(tmp_path)
+    r = _recipe(iterations=6, save_every=2)
+    whole = run_pass(r, src, tmp_path / "a", device=torch.device("cpu"), batch_size=4)
+    real_put = eng.Checkpoints._put
+
+    def put(self, name, i, u8):
+        if self.state["to"] == 4 and i == 4 and self.state["dst"].get("inplace"):
+            self._file(name)[i:i + 2] = u8[:2]      # half of it, then the power goes
+            raise KeyboardInterrupt
+        real_put(self, name, i, u8)
+    monkeypatch.setattr(eng.Checkpoints, "_put", put)
+    with pytest.raises(KeyboardInterrupt):
+        run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), batch_size=4)
+    monkeypatch.setattr(eng.Checkpoints, "_put", real_put)
+    work = next((tmp_path / "b").rglob(".work"))
+    assert (work / "journal.json").exists()
+    res = run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), batch_size=4)
+    a, b = _frames(whole.folder), _frames(res.folder)
+    assert a.keys() == b.keys() and all((a[k] == b[k]).all() for k in a)
+
+
+def _pngs(folder):
+    from faceloop.engine import save_dirs
+    return {f"{c}/{p.name}": np.asarray(Image.open(p)) for c, d in save_dirs(folder).items() for p in sorted(d.glob("*.png"))}
+
+
+def test_exact_png_saves_are_where_the_next_stretch_starts(tmp_path, monkeypatch):
+    """PNG with nothing in the finish: the saved loop holds the frames exactly,
+    so nothing else is kept, and the frames are the same as when kept raw."""
+    import faceloop.engine as eng
+    src, _ = _make_source(tmp_path)
+    r = _recipe(iterations=6, save_every=2, finish=[], land_on_source=False, output={"format": "png"})
+    assert eng.saves_exact(r) and eng.work_bytes(r, Size(64, 48), 8) == 0
+    seen = []
+    real_adv = eng.Checkpoints.advance
+
+    def advance(self, done):
+        real_adv(self, done)
+        seen.append(sorted(p.name for p in self.path.glob("*.npy")))
+    monkeypatch.setattr(eng.Checkpoints, "advance", advance)
+    lines = []
+    exact = run_pass(r, src, tmp_path / "a", device=torch.device("cpu"), batch_size=4, log=lines.append)
+    assert seen and all(s == [] for s in seen)          # no frames kept besides the saved loops
+    assert any("each stretch starts from the last one" in l for l in lines)
+    monkeypatch.setattr(eng, "saves_exact", lambda rec: False)
+    raw = run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), batch_size=4)
+    a, b = _pngs(exact.folder), _pngs(raw.folder)
+    assert a.keys() == b.keys() and len(a) == 24 and all((a[k] == b[k]).all() for k in a)
+
+
+def test_saves_that_turn_out_not_exact_run_the_stretch_again_kept_raw(tmp_path, monkeypatch):
+    import faceloop.engine as eng
+    src, _ = _make_source(tmp_path)
+    r = _recipe(iterations=4, save_every=2, finish=[], land_on_source=False, output={"format": "png"})
+    plain = run_pass(r, src, tmp_path / "a", device=torch.device("cpu"), batch_size=4)
+    real_fin = eng.finish_chunked
+
+    def off_by_one(x, *a, **k):   # a finish that changes the frames after all
+        u8 = real_fin(x, *a, **k)
+        return u8 ^ 1
+    monkeypatch.setattr(eng, "finish_chunked", off_by_one)
+    lines = []
+    res = run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), batch_size=4, log=lines.append)
+    assert any("runs again from frame 1, keeping the frames in .work/" in l for l in lines), lines
+    a, b = _pngs(plain.folder), _pngs(res.folder)
+    assert a.keys() == b.keys() and all(((a[k] ^ 1) == b[k]).all() for k in a)
+
+
+def test_a_pass_begun_cycle_by_cycle_continues(tmp_path, monkeypatch):
+    """.work/ from before save-point runs: the newest complete stage is where it continues."""
+    import json as _json
     import faceloop.engine as eng
     src, _ = _make_source(tmp_path)
     r = _recipe(iterations=4, save_every=2)
     whole = run_pass(r, src, tmp_path / "a", device=torch.device("cpu"), batch_size=4)
     ctl = Controls()
-    real_write = eng.Work.write
-
-    def write(self, k, i, x, n):
-        real_write(self, k, i, x, n)
-        assert self.in_memory(k)                                   # every stage runs in memory
-        if k == 3 and i == 0:
-            ctl.stop()                                             # takes effect before cycle 3's 2nd batch
-    monkeypatch.setattr(eng.Work, "write", write)
+    real = _stop_after(monkeypatch, eng, ctl, 4, 0)
+    res = run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), batch_size=4, controls=ctl)
+    monkeypatch.setattr(eng, "finish_chunked", real)
+    work = res.folder / ".work"
+    # what an older faceloop left: stage 2 complete, stage 3 part-way, no ckpt.json
+    # (stage 2 here is already partly written over, so take it from a run stopped there)
+    (work / "ckpt.json").unlink()
+    first = run_pass(r, src, tmp_path / "c", device=torch.device("cpu"), batch_size=4, controls=(c2 := Controls()),
+                     log=lambda m: c2.stop() if "cycles 1–2 done" in m else None)
+    np.save(work / "stage_0002.npy", np.load(first.folder / ".work" / "stage_0002.npy"))
+    (work / "stage_0002.json").write_text(_json.dumps({"done": 8, "complete": True}))
+    (work / "stage_0003.json").write_text(_json.dumps({"done": 4}))
     lines = []
-    res = run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), batch_size=4, controls=ctl, log=lines.append)
-    assert res.stopped
-    assert sorted(p.name for p in (res.folder / ".work").glob("stage_*.npy")) == ["stage_0002.npy"]
-    monkeypatch.setattr(eng.Work, "write", real_write)
-    lines.clear()
     res2 = run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), batch_size=4, log=lines.append)
-    assert any("resuming at cycle 3, frame 1 of 8" in l for l in lines), lines
+    assert any("resuming after cycle 2" in l for l in lines), lines
     a, b = _frames(whole.folder), _frames(res2.folder)
     assert a.keys() == b.keys() and all((a[k] == b[k]).all() for k in a)
 
 
-def test_in_memory_and_on_disk_agree(tmp_path, monkeypatch):
-    import faceloop.engine as eng
+def test_batch_sizes_agree(tmp_path):
     src, _ = _make_source(tmp_path)
     r = _recipe(iterations=4, save_every=1)
-    mem = run_pass(r, src, tmp_path / "a", device=torch.device("cpu"), batch_size=3)
-    monkeypatch.setattr(eng, "WORK_RAM_SHARE", 0)
-    disk = run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), batch_size=3)
-    a, b = _frames(mem.folder), _frames(disk.folder)
+    small = run_pass(r, src, tmp_path / "a", device=torch.device("cpu"), batch_size=3)
+    big = run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), batch_size=8)
+    a, b = _frames(small.folder), _frames(big.folder)
     assert a.keys() == b.keys() and len(a) == 32 and all((a[k] == b[k]).all() for k in a)
 
 
-def test_temporary_frames_are_exact_in_linear_rounding(tmp_path):
-    from faceloop.engine import Work
+def test_kept_frames_are_exact_in_linear_rounding(tmp_path):
+    from faceloop.engine import Checkpoints
     from faceloop.colour import quantize
     r = _recipe(iterations=1)
     r.rounding = "linear"
-    w = Work(tmp_path / ".work", r, ["a", "b"], Transfer())
+    w = Checkpoints(tmp_path / ".work", r, ["a", "b"], Transfer())
     x = quantize(torch.rand(2, 3, 5, 7), "linear", Transfer())
-    w.write(1, 0, x, 2)
-    back = w.to_tensor(w.read(1, 0, 2), torch.device("cpu"))
+    back = w.to_tensor(w.stage_u8(x), torch.device("cpu"))
     assert (back - x).abs().max() < 1e-6  # same 8-bit codes; float rounding only
     r.rounding = "srgb"
-    w = Work(tmp_path / ".work2", r, ["a", "b"], Transfer())
+    w = Checkpoints(tmp_path / ".work2", r, ["a", "b"], Transfer())
     x = quantize(torch.rand(2, 3, 5, 7), "srgb", Transfer())
-    w.write(1, 0, x, 2)
-    assert torch.equal(w.to_tensor(w.read(1, 0, 2), torch.device("cpu")), x)
+    assert torch.equal(w.to_tensor(w.stage_u8(x), torch.device("cpu")), x)
 
 
 def test_linear_light_differs_from_encoded(tmp_path):
@@ -774,3 +872,12 @@ def test_save_folder_names(tmp_path):
     mid = tmp_path / "src" / "lead_A_ef56"
     (mid / "lead_A_ef56_c0002").mkdir(parents=True)
     assert save_dir(mid, 4, "src_ef56") == mid / "lead_A_ef56_c0004"
+
+
+def test_progress_counts_each_cycle_of_the_batch_in_a_stretch():
+    import faceloop.engine as eng
+    p = eng.Progress(frames_total=10, cycles=6)          # 70 frame-steps with the lead-in
+    p.cycle, p.cycle_to = 1, 3                            # cycles 1-3 (after the lead-in)
+    p.stage_frames = 4                                    # 4 frames through all three
+    p.in_batch = 6                                        # the next batch: 6 frame-cycles in
+    assert abs(p.fraction() - (10 + 12 + 6) / 70) < 1e-9

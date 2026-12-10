@@ -64,5 +64,5 @@ def test_a_pass_stops_at_the_start_without_room(tmp_path, monkeypatch):
     for i in range(4):
         Image.fromarray(np.zeros((64, 48, 3), np.uint8)).save(src / f"f{i}.png")
     monkeypatch.setattr(shutil, "disk_usage", lambda p: Usage(10, 10, 10))
-    with pytest.raises(engine.RecipeError, match="frames between cycles"):
+    with pytest.raises(engine.RecipeError, match="frames kept between save points"):
         engine.run_pass(Recipe.from_dict(RECIPE), src, tmp_path / "out", device=torch.device("cpu"), log=lambda m: None)

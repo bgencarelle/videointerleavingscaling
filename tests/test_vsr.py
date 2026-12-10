@@ -167,9 +167,9 @@ def test_in_a_pass(tmp_path, net, memory):
                    batch_size=4)
     out = sorted(p.name for p in (save_dir(res.folder, 2)).glob("*.webp"))
     assert out == [f"frame{i + 1}.webp" for i in range(5)]
-    # batches of 4 then 1; windows of 3 cut at the batch edge: 3, 1 | 1
-    want = [1] * 5 if memory == 1 else [3, 1, 1]
-    assert fm.seen == want * 2
+    # batches of 4 then 1, each through both cycles; windows of 3 cut at the batch edge: 3, 1 | 1
+    want = [1] * 10 if memory == 1 else [3, 1, 3, 1, 1, 1]
+    assert fm.seen == want
 
 
 def _weights():
