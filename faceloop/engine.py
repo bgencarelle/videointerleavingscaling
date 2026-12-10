@@ -633,8 +633,9 @@ def _held(y: torch.Tensor, x: torch.Tensor, ctx) -> torch.Tensor:
 
 
 def run_steps(x: torch.Tensor, steps: list[dict], ctx: StepContext, land: Size | None,
-              capture: Callable[[int, torch.Tensor], None] | None = None) -> torch.Tensor:
-    """Run steps; then area-land on `land` if the last step didn't end there.
+              capture: Callable[[int, torch.Tensor], None] | None = None, land_method: str = "area") -> torch.Tensor:
+    """Run steps; then land on `land` (with `land_method`, area by default) if
+    the last step didn't end there.
     Frames turned by rotate steps are turned back at the end (before landing)."""
     ctx.turn, ctx.undo, ctx.recolour, ctx.recolour_in = 0, [], [], None
     try:
@@ -655,7 +656,7 @@ def run_steps(x: torch.Tensor, steps: list[dict], ctx: StepContext, land: Size |
     finally:
         ctx.turn, ctx.undo, ctx.recolour, ctx.recolour_in = 0, [], [], None
     if land is not None and (x.shape[-1], x.shape[-2]) != (land.width, land.height):
-        x = quantize(_kernel(x, land, "area", ctx), ctx.rounding, ctx.transfer)
+        x = quantize(_kernel(x, land, land_method, ctx), ctx.rounding, ctx.transfer)
         if capture:
             capture(len(steps), x)
     return x
@@ -804,7 +805,8 @@ def run_finish(x: torch.Tensor, recipe: Recipe, ctx: StepContext) -> torch.Tenso
     Runs with cycle 0 (no colour hold but the source hold: the finish runs once per save)."""
     was, ctx.cycle, ctx.finishing = ctx.cycle, 0, ctx.cycle
     try:
-        return run_steps(x, recipe.finish, ctx, ctx.src if recipe.land_on_source else None)
+        return run_steps(x, recipe.finish, ctx, ctx.src if recipe.land_on_source else None,
+                         land_method=recipe.land_method)
     finally:
         ctx.cycle, ctx.finishing = was, None
 
@@ -1306,7 +1308,7 @@ def describe_plan(recipe: Recipe, src: Size, models=None, cycles: dict | None = 
     lines.append(f"  pattern {pattern_text(recipe.pattern)}: {recipe.iterations} cycles, saving every {recipe.save_every}")
     fin, fend = walk(recipe.finish, cur, loop)
     if recipe.land_on_source and (fend.width, fend.height) != (src.width, src.height):
-        fin.append(f"resize area -> {src.width}x{src.height}")
+        fin.append(f"resize {recipe.land_method} -> {src.width}x{src.height}")
     lines.append(f"  finish (each save): " + (" | ".join(fin) if fin else "nothing"))
     sets = ["8-bit rounding " + ("in linear light" if recipe.rounding == "linear" else "in sRGB"),
             "resizes " + ("in linear light" if recipe.light == "linear" else "on the stored values")]
@@ -2143,7 +2145,8 @@ def _update_catalog(out_root: Path, source_label: str, folder: Path, recipe: Rec
 def describe_recipe(recipe: Recipe) -> str:
     """One line for the catalog and the results cards: lead-in | each cycle | finish."""
     fin = ", ".join(_describe_step(s) for s in recipe.finish)
-    fin = (fin or "area") if recipe.land_on_source else (fin + ", no landing" if fin else "none")
+    lm = recipe.land_method
+    fin = ((f"{fin}, {lm} to the source" if fin and lm != "area" else fin) or lm) if recipe.land_on_source else (fin + ", no landing" if fin else "none")
     return ("lead-in: " + ", ".join(_describe_step(s) for s in recipe.lead_in) + " | "
             + " | ".join(f"{k}: " + ", ".join(_describe_step(s) for s in recipe.cycles[k])
                          for k in dict.fromkeys(recipe.pattern))

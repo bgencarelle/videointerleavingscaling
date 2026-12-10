@@ -87,6 +87,8 @@ ENGINE_PIXELS_VERSION = 5
 RINGING = ("bicubic", "lanczos", "lanczos2", "lanczos4", "lanczos8", "mitchell", "magic",
            "ewa_lanczos", "ewa_robidoux", "ewa_robidouxsharp", "dct", "fft", "wavelet97", "fit_bicubic", "fit_lanczos")
 BLURRABLE = ("bilinear", "bicubic", "lanczos", "lanczos2", "lanczos4", "lanczos8", "mitchell", "bspline", "hermite", "magic")
+# filters the finish can land on the source size with
+LAND_METHODS = ("area", "fit_lanczos", "fit_bicubic", "lanczos", "bicubic", "mitchell")
 KERNEL_SHORT = {"nearest": "near", "area": "area", "bilinear": "bil",
                 "bicubic": "bic", "lanczos": "lanc", "dpid": "dpid", "perceptual": "perc",
                 "lanczos2": "lanc2", "lanczos4": "lanc4", "lanczos8": "lanc8", "mitchell": "mitch",
@@ -286,7 +288,8 @@ class Recipe:
     output: dict[str, Any] = field(default_factory=lambda: {
         "format": "webp", "quality": 95, "sharp_yuv": True})
     name: str = ""                  # optional label, shown in the slug
-    land_on_source: bool = True     # finish ends with an area resize to the source size
+    land_on_source: bool = True     # finish ends with a resize to the source size (if not there already)
+    land_method: str = "area"       # ... with this filter (LAND_METHODS)
     colour_hold: int = 3            # curves: levels each cycle's tones may be pulled back toward where the loop starts (hold.py)
     hold_method: str = "source"     # the colour hold: source | classic | curves | grey | grayworld | off (engine.py, hold.py)
     hold_space: str = "rgb"         # source / old-style hold: what it holds (HOLD_SPACES)
@@ -308,7 +311,7 @@ class Recipe:
         if "cycles" in d:
             d["cycles"] = {k: tools(use_twins(split_landing(v))) for k, v in d["cycles"].items()}
         known = {"lead_in", "cycles", "pattern", "iterations", "save_every", "finish",
-                 "rounding", "light", "precision", "output", "name", "land_on_source",
+                 "rounding", "light", "precision", "output", "name", "land_on_source", "land_method",
                  "colour_hold", "hold_method", "soft_clip", *HOLD_DEFAULTS}
         extra = set(d) - known - {"version", "code", "slug", "engine", "source"}
         if extra:
@@ -330,6 +333,7 @@ class Recipe:
             output=dict(d.get("output") or {"format": "webp", "quality": 95, "sharp_yuv": True}),
             name=d.get("name", ""),
             land_on_source=bool(d.get("land_on_source", True)),
+            land_method=d.get("land_method", "area"),
             soft_clip=d.get("soft_clip", 0),
         )
         r.hold_method, r.colour_hold = _hold_as_saved(d)
@@ -354,6 +358,7 @@ class Recipe:
             "save_every": self.save_every,
             "finish": copy.deepcopy(self.finish),
             "land_on_source": self.land_on_source,
+            **({"land_method": self.land_method} if self.land_method != "area" else {}),
             "hold_method": self.hold_method,
             "colour_hold": self.colour_hold,
             **{k: getattr(self, k) for k in HOLD_DEFAULTS},
@@ -396,6 +401,8 @@ class Recipe:
     def validate(self, known_models: set[str] | None = None) -> None:
         if not self.pattern:
             raise RecipeError("pattern is empty")
+        if self.land_method not in LAND_METHODS:
+            raise RecipeError(f"land_method is one of {', '.join(LAND_METHODS)}")
         for c in self.pattern:
             if c not in self.cycles:
                 raise RecipeError(f"pattern uses cycle {c!r}, which is not defined")
@@ -645,6 +652,7 @@ class Recipe:
             "output": self.output,
             # absent when on (the default) so old codes stay
             **({} if self.land_on_source else {"land_on_source": False}),
+            **({"land_method": self.land_method} if self.land_on_source and self.land_method != "area" else {}),
             # only matters when a model is used; absent for fp32 so old codes stay
             **({"precision": self.precision} if self.model_ids() else {}),
             # only matters with AI steps; recipes without any keep their old codes
@@ -708,7 +716,9 @@ class Recipe:
         lead = "-".join(_step_slug(s) for s in self.lead_in) or "src"   # no lead-in: loop at the source size
         cyc = "+".join("-".join(_step_slug(s) for s in self.cycles[k]) for k in _unique(self.pattern))
         fin = "-".join(_step_slug(s) for s in self.finish)
-        if self.land_on_source:
+        if self.land_on_source and self.land_method != "area":
+            fin = (fin + "-" if fin else "") + "to" + KERNEL_SHORT.get(self.land_method, self.land_method)
+        elif self.land_on_source:
             fin = fin or "area"
         else:
             fin = (fin + "-free") if fin else "free"
@@ -937,7 +947,7 @@ def model_short(mid: str) -> str:
 
 # ------------------------------------------------------- comparing recipes
 _FIELD_LABEL = {"name": "name", "iterations": "cycles total", "save_every": "save every", "pattern": "pattern",
-                "land_on_source": "ends at the source size", "hold_method": "colour hold",
+                "land_on_source": "ends at the source size", "land_method": "lands on the source size with", "hold_method": "colour hold",
                 "colour_hold": "curves hold levels", "hold_space": "what the hold holds", "hold_strength": "hold strength",
                 "hold_block": "hold block size", "hold_detail": "detail hold", "hold_ramp": "hold strength ramp", "soft_clip": "soft clip", "rounding": "rounding", "light": "plain resizes",
                 "precision": "AI models", "output": "saved as"}
@@ -998,7 +1008,7 @@ def recipe_differences(a: dict, b: dict) -> list[dict]:
             continue
         if f in HOLD_DEFAULTS and not {ra["hold_method"], rb["hold_method"]} & {"source", "classic"}:
             continue
-        va, vb = ra[f], rb[f]
+        va, vb = (ra.get(f, "area"), rb.get(f, "area")) if f == "land_method" else (ra[f], rb[f])
         if f == "pattern":
             va, vb = pattern_text(va), pattern_text(vb)
         elif f == "output":
