@@ -203,9 +203,14 @@
     <div class="row"><button class="small" data-add="finish">+ step</button></div>
     <div class="row"><label class="f">Ends at</label>
       <select id="land" data-def="1"><option value="1">the source size (area lands it there if the steps don't)</option>
+        <option value="1:fit_lanczos">the source size, landed with fit Lanczos (sharpest faithful when shrinking)</option>
+        <option value="1:fit_bicubic">the source size, landed with fit bicubic</option>
+        <option value="1:lanczos">the source size, landed with Lanczos</option>
+        <option value="1:bicubic">the source size, landed with bicubic</option>
+        <option value="1:mitchell">the source size, landed with Mitchell</option>
         <option value="0">wherever the last step ends</option></select>
       <span class="muted" id="savedSize"></span></div>
-    <div class="hint">The size of the saved copies. The source size keeps them lined up with your source frames for masking.</div>
+    <div class="hint">The size of the saved copies. The source size keeps them lined up with your source frames for masking. When the steps end at another size, the landing resizes it there: area is the softest and cleanest; fit Lanczos keeps the most detail without inventing any when shrinking (an AI ×4 landing on the source size, say); plain Lanczos and bicubic are sharper but can ring.</div>
     <div class="row"><label class="f">Saved as</label>
       <select id="format" data-def="webp"><option value="webp">WebP</option><option value="png">PNG (lossless)</option></select>
       <span id="webpOpts"><label class="muted">quality <input id="outQ" class="num" type="number" min="0" max="100" step="1" style="width:56px" data-def="95"></label>
@@ -1025,7 +1030,7 @@ function recipe() {
   return {name: state.name, lead_in: withRampStarts(state.lead_in),
           cycles: Object.fromEntries(Object.entries(state.cycles).map(([k, v]) => [k, withRampStarts(v)])), pattern: state.pattern,
           iterations: state.iterations, save_every: state.save_every, finish: withRampStarts(state.finish),
-          land_on_source: state.land_on_source, rounding: state.rounding, light: state.light, hold_method: state.hold_method, colour_hold: state.colour_hold,
+          land_on_source: state.land_on_source, ...(state.land_on_source && state.land_method && state.land_method !== "area" ? {land_method: state.land_method} : {}), rounding: state.rounding, light: state.light, hold_method: state.hold_method, colour_hold: state.colour_hold,
           hold_space: state.hold_space, hold_strength: state.hold_strength, hold_block: state.hold_block, hold_detail: state.hold_detail, hold_ramp: state.hold_ramp, soft_clip: state.soft_clip, precision: "fp16", output: state.output};
 }
 
@@ -1294,7 +1299,10 @@ function stepHTML(s, i, n) {
     <span class="size" data-size></span>
     <span class="btns"><button class="small" data-mv="-1" ${i === 0 ? "disabled" : ""}>↑</button>
     <button class="small" data-mv="1" ${i === n - 1 ? "disabled" : ""}>↓</button>
-    ${OWN_SIZE.includes(s.op) ? `<button class="small" data-rafter title="this step keeps its own size; add a resize step after it to change it">+ resize</button>` : ""}
+    ${OWN_SIZE.includes(s.op) ? `<select class="small" data-rafter title="this step keeps its own size; add a resize step after it to change it" style="width:92px">
+      <option value="">+ resize…</option><option value="source:fit_lanczos">to the source size · fit Lanczos</option><option value="source:area">to the source size · area</option>
+      <option value="loop:fit_lanczos">to the loop size · fit Lanczos</option><option value="loop:area">to the loop size · area</option>
+      <option value="here:area">here (choose the size and filter after)</option></select>` : ""}
     ${s.op === "resize" ? `<button class="small" data-eafter title="add a sharpen step (ffmpeg's unsharp) right after this resize">+ sharpen</button>` : ""}
     <button class="small" data-dup title="duplicate this step">⧉</button>
     <button class="small" data-del>✕</button></span>
@@ -1533,9 +1541,11 @@ function renderSteps(el, list, empty = "no steps") {
     const ea = row.querySelector("[data-eafter]");
     if (ea) ea.addEventListener("click", () => { list.splice(i + 1, 0, {op: "enhance", mode: "unsharp"}); render(); });
     const ra = row.querySelector("[data-rafter]");
-    if (ra) ra.addEventListener("click", () => {
-      const out = SIZES.get(list[i]);
-      list.splice(i + 1, 0, {op: "resize", method: "area", width: out ? out.width : "loop"}); render();
+    if (ra) ra.addEventListener("change", () => {
+      if (!ra.value) return;
+      const [where, method] = ra.value.split(":"), out = SIZES.get(list[i]);
+      const st = {op: "resize", method, width: where === "here" ? (out ? out.width : "loop") : where};
+      list.splice(i + 1, 0, forList(list, st, i + 1)); render();
     });
   });
 }
@@ -1591,7 +1601,7 @@ function render() {
   $("#format").value = state.output.format;
   $("#outQ").value = state.output.quality ?? 95; $("#outSharp").checked = state.output.sharp_yuv !== false;
   $("#webpOpts").style.display = state.output.format === "png" ? "none" : "";
-  $("#land").value = state.land_on_source === false ? "0" : "1";
+  $("#land").value = state.land_on_source === false ? "0" : (state.land_method && state.land_method !== "area" ? "1:" + state.land_method : "1");
   markStatic();
   changed();
 }
@@ -1779,7 +1789,7 @@ function bind() {
     let v = Math.round(parseFloat(e.target.value)); if (isNaN(v)) v = 100;
     state.hold_strength = Math.max(0, Math.min(100, v)); e.target.value = state.hold_strength; changed();
   };
-  $("#land").onchange = e => { state.land_on_source = e.target.value === "1"; changed(); };
+  $("#land").onchange = e => { const v = e.target.value; state.land_on_source = v !== "0"; state.land_method = v.startsWith("1:") ? v.slice(2) : "area"; changed(); };
   $("#format").onchange = e => { state.output = e.target.value === "png" ? {format: "png"} : {format: "webp", quality: 95, sharp_yuv: true};
     $("#outQ").value = 95; $("#outSharp").checked = true; $("#webpOpts").style.display = e.target.value === "png" ? "none" : ""; changed(); };
   $("#outQ").onchange = e => { const v = parseInt(e.target.value, 10); state.output.quality = isNaN(v) ? 95 : Math.max(0, Math.min(100, v)); e.target.value = state.output.quality; changed(); };
@@ -1905,7 +1915,7 @@ function loadRecipe(r) {
     say("This recipe was set to full precision for its AI steps. faceloop now always runs AI at its native precision (the fastest, with the Neural Engine where it's faster), so its passes go to a new folder.");
   state = {name: r.name || "", lead_in: r.lead_in, cycles: r.cycles, pattern: r.pattern,
            iterations: r.iterations, save_every: r.save_every, finish: r.finish || [],
-           land_on_source: r.land_on_source !== false, rounding: r.rounding || "srgb", light: r.light || "linear", ...holdAsSaved(r),
+           land_on_source: r.land_on_source !== false, land_method: r.land_method || "area", rounding: r.rounding || "srgb", light: r.light || "linear", ...holdAsSaved(r),
            hold_space: r.hold_space || "rgb", hold_strength: r.hold_strength ?? 100, hold_block: r.hold_block || 8, hold_detail: r.hold_detail || 0, hold_ramp: r.hold_ramp || null, soft_clip: r.soft_clip || 0, precision: "fp16",
            output: r.output || {format: "webp", quality: 95, sharp_yuv: true}};
   render();

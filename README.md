@@ -581,6 +581,13 @@ A recipe is a JSON file with three parts:
   resize). Area lands them exactly on the source size; `[]` means just area.
 - `land_on_source`: `true` (default) or `false`: save at whatever size the
   finish ends (`[]` then saves the loop frames as they are).
+- `land_method`: the filter that lands the finish on the source size when
+  its steps end elsewhere: `"area"` (default), `"fit_lanczos"` (keeps the
+  most detail when shrinking, e.g. an AI ×4 landing on the source size, without
+  inventing any), `"fit_bicubic"`, `"lanczos"`, `"bicubic"` or `"mitchell"`.
+  In the GUI: Finish, "Ends at". To land an AI or edge step mid-recipe, its
+  "+ resize…" menu adds a resize to the source or loop size, with fit
+  Lanczos or area.
 - `rounding`: `"srgb"` (default) or `"linear"` (harsh shadow banding).
 - `precision`: `"fp16"` (default): AI models at their native precision,
   half where the model holds up in it (else bf16 or full by itself), on the
