@@ -181,6 +181,40 @@ def hold_detail(y: torch.Tensor, ctx) -> torch.Tensor:
     return (y + (y - _blur(y, sigma)) * (g - 1)).clamp_(0, 1)
 
 
+def source_luma(arrs) -> np.ndarray:
+    """(N, 1, H, W) float16 lightness (Rec. 709 luma of the stored values) of
+    source frames as loaded ((H, W, 3) uint8): the detail hold's copy mode."""
+    a = np.stack(arrs).astype(np.float32)
+    return ((a[..., 0] * 0.2126 + a[..., 1] * 0.7152 + a[..., 2] * 0.0722) / 255.0)[:, None].astype(np.float16)
+
+
+def copy_detail(y: torch.Tensor, ctx) -> torch.Tensor:
+    """The detail hold's copy mode (hold_detail %, with the source hold): the
+    frame's finest lightness detail (the frame minus a slight blur) is moved
+    hold_detail % of the way to the source frame's own finest detail at that
+    place, at the step's size, the same on the three colours. Unlike the
+    amount mode it brings back the source's texture itself, not just how
+    strong it was; at 100% the finest detail is the source's after every
+    step. The band averages out over a block, so the colour hold's block
+    averages stay. Frames bigger than the source get the source's finest
+    detail as it is at that size (it has nothing finer). y: the held output
+    (encoded 0..1)."""
+    first, lum = ctx.src_luma
+    k0 = ctx.frame0 - first
+    ref = torch.from_numpy(np.asarray(lum[k0:k0 + y.shape[0]], dtype=np.float32)).to(y.device)
+    for st in ctx.undo:
+        ref = _orient(ref, st)
+    hy, wy = y.shape[-2:]
+    hr, wr = ref.shape[-2:]
+    if (wr, hr) != (wy, hy):
+        ref = ctx.resizer.resize(ref, wy, hy, "area" if wy * hy < wr * hr else "bicubic")
+    sigma = DETAIL_SIGMA * max(1.0, wy / wr)
+    w = torch.tensor([0.2126, 0.7152, 0.0722], device=y.device, dtype=y.dtype).view(1, 3, 1, 1)
+    lum_y = (y * w).sum(1, keepdim=True)
+    d = (ref - _blur(ref, sigma)) - (lum_y - _blur(lum_y, sigma))
+    return (y + d * (ctx.hold_detail / 100)).clamp_(0, 1)
+
+
 def _held_part(want: torch.Tensor, have: torch.Tensor, space: str, tr, lin: bool) -> torch.Tensor:
     """The block averages' correction (want - have, same scale as the blocks),
     keeping only what the hold holds. "rgb": all of it. "colour" / "lightness":
@@ -219,6 +253,8 @@ class StepContext:
     hold_ramp: dict | None = None   # hold_strength moving to {"to": %} by {"cycles": n} (ramp.py)
     soft_clip: int = 0        # resizes: overshoot past black and white rolled off over this many levels (0: cut flat)
     src_detail: object | None = None   # its reference: (n, 1, h, w) source lightness at up to DETAIL_REF_W, stored values
+    hold_detail_mode: str = "amount"   # "copy": toward the source's own detail (copy_detail)
+    src_luma: tuple | None = None   # copy mode: (first frame, (n, 1, H, W) float16 source lightness) of the batch running
     marks: object | None = None   # each frame's reference after the lead-in (hold.reference: curves' marks, grey's means)
     check: Callable[[], None] | None = None  # called before every step; may raise to stop
     cycle: int = 1            # which cycle is running (1-based; 0 in the lead-in)
@@ -586,7 +622,9 @@ def _held_step(y: torch.Tensor, x: torch.Tensor, ctx, stored: bool) -> torch.Ten
         # fresh fine noise every step, and sharp resizes grow it (a Lanczos loop:
         # the finest detail at 117% of the source's after 40 cycles, rounded 47%)
         held = quantize(held, ctx.rounding, ctx.transfer)
-        if ctx.hold_detail and ctx.src_detail is not None:
+        if ctx.hold_detail and ctx.hold_detail_mode == "copy" and ctx.src_luma is not None:
+            held = quantize(copy_detail(held, ctx), ctx.rounding, ctx.transfer)
+        elif ctx.hold_detail and ctx.hold_detail_mode != "copy" and ctx.src_detail is not None:
             held = quantize(hold_detail(held, ctx), ctx.rounding, ctx.transfer)
         return held
     if ctx.rounding != "srgb":   # rounding in linear light: levels aren't even steps of the stored values
@@ -1825,7 +1863,7 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
                       resizer=KernelResizer(), models=models, precision=recipe.precision,
                       colour_hold=recipe.colour_hold, hold_method=recipe.hold_method,
                       hold_space=recipe.hold_space, hold_strength=recipe.hold_strength, hold_block=recipe.hold_block, hold_detail=recipe.hold_detail,
-                      hold_ramp=recipe.hold_ramp, soft_clip=recipe.soft_clip)
+                      hold_ramp=recipe.hold_ramp, soft_clip=recipe.soft_clip, hold_detail_mode=recipe.hold_detail_mode)
     from .nesteps import for_device
     ctx.ne = for_device(device, getattr(models, "weights_dir", None))
 
@@ -1945,7 +1983,7 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
             del r
             ctx.src_ref = np.load(ref_file, mmap_mode="r")
             _log(f"colour hold: the source colours of {n} frames, scaled for the reference ({time.time() - t1:.1f} s)")
-        if recipe.hold_detail:   # the detail hold's reference: each source frame's lightness, larger
+        if recipe.hold_detail and recipe.hold_detail_mode != "copy":   # the detail hold's reference: each source frame's lightness, larger
             dw = min(DETAIL_REF_W, w0)
             dh = max(1, round(dw * h0 / w0))
             dfile = work.path / "srcdetail.npy"
@@ -2027,11 +2065,17 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
     if recorder is not None:
         recorder.cycles, recorder.auto, recorder.n_lead = cycles, auto, len(recipe.lead_in)
 
+    ctx_luma: dict = {}   # batch start -> its source frames' lightness, read ahead
+    copying = recipe.hold_method == "source" and recipe.hold_detail and recipe.hold_detail_mode == "copy" \
+        and recipe.holds_colour()
+
     def read(a, i):
         """Frames i.. of the batch at stage a (a future): the source when a < 0."""
         names = frames[i:min(n, i + bs)]
         if a < 0:
             return [loader.submit(load_frame, p) for p in names]
+        if copying:   # the detail hold copies from the source frames: theirs for the batch too
+            ctx_luma[i] = loader.submit(lambda: source_luma([load_frame(p)[0] for p in names]))
         if work.state["src"]["kind"] == "raw":
             return loader.submit(work.read_raw, i, i + len(names))
         d = save_dir(folder, a, stem)
@@ -2056,6 +2100,8 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
             for p, arr in zip(names, arrs):
                 if arr.shape[:2] != (h0, w0):
                     raise RecipeError(f"{p.name} is {arr.shape[1]}x{arr.shape[0]}, expected {w0}x{h0}")
+            if copying:
+                ctx.src_luma = (i, source_luma(arrs))
             tm["read"] += time.time() - t1
             t1 = time.time()
             progress.at_cycle = 0
@@ -2066,6 +2112,8 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
             del arrs
         else:
             x = work.to_tensor(got.result(), device)
+            if copying:
+                ctx.src_luma = (i, ctx_luma.pop(i).result())
             tm["read"] += time.time() - t1
             t1 = time.time()
         for ci in range(max(1, a + 1), b + 1):
@@ -2116,6 +2164,8 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
         _log(f"running the lead-in again on {marks_missing} frames for the colour hold's reference")
         for i in range(0, marks_missing, chunk):
             arrs = [arr for arr, _icc in loader.map(load_frame, frames[i:min(marks_missing, i + chunk)])]
+            if copying:
+                ctx.src_luma = (i, source_luma(arrs))
             lead_in_marks(i, lead_in_chunked(arrs, recipe, ctx, chunk, device, lock, first=i))
         if write and work.state["stage"] < 0:
             np.save(marks_file, ctx.marks)

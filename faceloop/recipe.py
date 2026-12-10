@@ -118,7 +118,10 @@ HOLD_METHODS = ("source", "classic", "curves", "grey", "grayworld", "off")
 HOLD_SPACES = ("rgb", "colour", "lightness")   # what is held: all of it, the colour only (OKLab a, b), the lightness only (OKLab L)
 HOLD_BLOCKS = (4, 8, 16, 32)                    # block size, in pixels at the smaller size the step meets: smaller holds finer
 SOFT_CLIP_MAX = 16
-HOLD_DEFAULTS = {"hold_space": "rgb", "hold_strength": 100, "hold_block": 8, "hold_detail": 0, "hold_ramp": None}   # hold_detail: the source hold only
+HOLD_DEFAULTS = {"hold_space": "rgb", "hold_strength": 100, "hold_block": 8, "hold_detail": 0, "hold_ramp": None,
+                 "hold_detail_mode": "amount"}   # hold_detail(_mode): the source hold only
+DETAIL_MODES = ("amount", "copy")   # the detail hold: turn the frame's own fine detail up or down to the
+                                    # source's amount, or move it toward the source's own fine detail
 
 
 def _hold_as_saved(d: dict) -> tuple[str, object]:
@@ -296,6 +299,7 @@ class Recipe:
     hold_strength: int = 100        # source / old-style hold: how much of the drift it takes back, %
     hold_block: int = 8             # source / old-style hold: block size, pixels at the smaller size a step meets
     hold_detail: int = 0            # source hold: % of each block's detail put back toward the source's (0: off)
+    hold_detail_mode: str = "amount"   # "amount": the frame's own detail scaled to the source's amount; "copy": toward the source's own detail
     hold_ramp: dict | None = None   # source / old-style hold: {"to": %, "cycles": n}, the strength reaching that by cycle n
     soft_clip: int = 0              # resizes: overshoot past black and white rolled off over this many levels (0: cut flat)
 
@@ -438,6 +442,8 @@ class Recipe:
         if self.hold_ramp is not None:
             from .ramp import check_hold
             check_hold(self.hold_ramp)
+        if self.hold_detail_mode not in DETAIL_MODES:
+            raise RecipeError(f"hold_detail_mode must be one of {', '.join(DETAIL_MODES)}")
         if self.hold_block not in HOLD_BLOCKS:
             raise RecipeError(f"hold_block must be one of {', '.join(map(str, HOLD_BLOCKS))}")
         if not isinstance(self.colour_hold, int) or isinstance(self.colour_hold, bool) or not 1 <= self.colour_hold <= WINDOW_MAX:
@@ -685,7 +691,8 @@ class Recipe:
         if self.hold_method not in ("source", "classic"):
             return {}
         return {k: getattr(self, k) for k, v in HOLD_DEFAULTS.items()
-                if getattr(self, k) != v and (k != "hold_detail" or self.hold_method == "source")}
+                if getattr(self, k) != v and (k != "hold_detail" or self.hold_method == "source")
+                and (k != "hold_detail_mode" or (self.hold_method == "source" and self.hold_detail))}
 
     def holds_colour(self) -> bool:
         """Any step or cycle the colour hold runs on: the old-style hold runs
@@ -737,7 +744,7 @@ class Recipe:
             ex = self._hold_extras()
             flags += ([{"colour": "holdC", "lightness": "holdL"}[ex["hold_space"]]] if "hold_space" in ex else []) \
                 + ([f"h{ex['hold_strength']}"] if "hold_strength" in ex else []) + ([f"b{ex['hold_block']}"] if "hold_block" in ex else []) \
-                + ([f"d{ex['hold_detail']}"] if "hold_detail" in ex else []) \
+                + ([f"d{'copy' if 'hold_detail_mode' in ex else ''}{ex['hold_detail']}"] if "hold_detail" in ex else []) \
                 + ([f"h{ex['hold_ramp']['to']}by{ex['hold_ramp']['cycles']}"] if "hold_ramp" in ex else [])
         if self.soft_clip:
             flags.append(f"sc{self.soft_clip}")
@@ -956,7 +963,7 @@ def model_short(mid: str) -> str:
 _FIELD_LABEL = {"name": "name", "iterations": "cycles total", "save_every": "save every", "pattern": "pattern",
                 "land_on_source": "ends at the source size", "land_method": "lands on the source size with", "hold_method": "colour hold",
                 "colour_hold": "curves hold levels", "hold_space": "what the hold holds", "hold_strength": "hold strength",
-                "hold_block": "hold block size", "hold_detail": "detail hold", "hold_ramp": "hold strength ramp", "soft_clip": "soft clip", "rounding": "rounding", "light": "plain resizes",
+                "hold_block": "hold block size", "hold_detail": "detail hold", "hold_detail_mode": "detail hold mode", "hold_ramp": "hold strength ramp", "soft_clip": "soft clip", "rounding": "rounding", "light": "plain resizes",
                 "precision": "AI models", "output": "saved as"}
 _NO_PIXELS = {"name", "iterations", "save_every"}   # change how long and how often, not what a cycle makes
 
