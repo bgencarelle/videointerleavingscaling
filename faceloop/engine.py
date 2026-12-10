@@ -1600,6 +1600,55 @@ def default_batch_size(src: Size, recipe: Recipe, ram: int | None = None, models
 SAVE_DIR = re.compile(r"(?:.+_)?c(\d{4})")   # a saved loop: <source>_<recipe>_c0024 (passes before: c0024)
 
 
+LOOP_MARK = ".faceloop.json"   # in a saved loop: its frames are exactly where its cycles left them
+
+
+def _names_key(names: list[str]) -> str:
+    import hashlib
+    return hashlib.sha1("\n".join(names).encode()).hexdigest()[:16]
+
+
+def mark_exact(cdir: Path, recipe: Recipe, stage: int, names: list[str], loop: Size | None) -> None:
+    """Note in a saved loop (a dot file: Finder, players and editors don't
+    show it) that its frames are exactly the frames after cycle `stage`, so
+    a longer run of the recipe can continue from it."""
+    info = {"faceloop": __version__, "code": recipe.code(), "stage": stage, "frames": len(names),
+            "names": _names_key(names), "loop": [loop.width, loop.height] if loop else None, "exact": True}
+    tmp = Path(cdir) / (LOOP_MARK + ".tmp")
+    tmp.write_text(json.dumps(info))
+    os.replace(tmp, Path(cdir) / LOOP_MARK)
+
+
+def continue_point(folder: Path, recipe: Recipe, names: list[str]) -> dict | None:
+    """A finished pass of this recipe in `folder`: {done: cycles it ran,
+    complete: whether that's enough, from: the newest saved loop (cycle) it
+    can continue from, or None, loop: [w, h]}. None when it isn't finished."""
+    try:
+        info = json.loads((Path(folder) / ".done.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    if info.get("code") != recipe.code():
+        return None
+    done = int(info.get("iterations", 0))
+    out = {"done": done, "complete": recipe.iterations <= done, "from": None, "loop": None}
+    if out["complete"]:
+        return out
+    key = _names_key(names)
+    for c, d in sorted(save_dirs(folder).items(), reverse=True):
+        if c > done:
+            continue
+        try:
+            m = json.loads((d / LOOP_MARK).read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        if (m.get("exact") and m.get("code") == recipe.code() and m.get("stage") == c and m.get("loop")
+                and m.get("names") == key and m.get("frames") == len(names)
+                and all((d / (Path(nm).stem + ".png")).exists() for nm in names)):
+            out["from"], out["loop"] = c, m["loop"]
+            break
+    return out
+
+
 def save_dirs(folder: Path) -> dict[int, Path]:
     """The saved loops of a pass folder: {cycle: folder}."""
     out = {}
@@ -1798,13 +1847,24 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
     import tempfile
     work = Checkpoints(folder / ".work" if write else Path(tempfile.mkdtemp(prefix="faceloop-")) / ".work",
                        recipe, [p.name for p in frames], transfer)
-    if write and (folder / ".done.json").exists():
-        try:
-            if json.loads((folder / ".done.json").read_text()).get("code") == recipe.code():
-                _log("already complete")
-                return PassResult(folder=folder, frames=len(frames), seconds=0.0, skipped_frames=len(frames))
-        except (json.JSONDecodeError, OSError):
-            pass
+    extending = False
+    cp = continue_point(folder, recipe, [p.name for p in frames]) if write else None
+    if cp is not None:
+        if cp["complete"]:
+            _log("already complete")
+            return PassResult(folder=folder, frames=len(frames), seconds=0.0, skipped_frames=len(frames))
+        if cp["from"] is not None:   # a longer run: on from the newest exact saved loop
+            _log(f"this pass finished {cp['done']} cycles; it continues to {recipe.iterations} from "
+                 f"{save_dir(folder, cp['from'], stem).name}, whose frames are exactly where its cycles left them")
+            work.state = {"stage": cp["from"], "src": {"kind": "saved"}, "to": None, "done": 0}
+            work._save()
+            work.set_loop(Size(*cp["loop"]))
+            extending = True
+        else:
+            _log(f"this pass finished {cp['done']} cycles, but its saved loops aren't exact copies of the "
+                 "frames (only PNG with nothing in the finish and no landing are), so running it to "
+                 f"{recipe.iterations} starts again from the source (the saved loops it has come out the same)")
+        (folder / ".done.json").unlink()
     n = len(frames)
     if write and (folder / ".batches").is_dir():  # a pass from before cycle-by-cycle runs
         old = set()
@@ -1829,7 +1889,7 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
             work = Checkpoints(work.path, recipe, [p.name for p in frames], transfer)
     resume_stage = work.state["stage"]
     resume_done = work.state["done"] if work.state.get("to") is not None else 0
-    if resume_stage >= 0:
+    if resume_stage >= 0 and not extending:
         _log(f"resuming after cycle {resume_stage} (the frames kept at it)")
 
     # the colour hold's reference (curves: tone marks, grey: channel averages;
@@ -2164,6 +2224,8 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
                 if ctx.marks is not None and write:
                     np.save(marks_file, ctx.marks)
             work.end()
+            if kind == "saved" and write:
+                mark_exact(save_dir(folder, b, stem), recipe, b, [p.name for p in frames], ctx.loop)
             if recorder is not None:
                 recorder.build(b)
             _free_gpu(device)

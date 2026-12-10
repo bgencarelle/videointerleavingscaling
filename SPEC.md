@@ -307,7 +307,17 @@ release or a fixed commit) and SHA-256 (`faceloop/models/catalog.json`).
   pixels: lead-in, cycles, pattern, finish, rounding, light and output
   settings. Iterations
   and save-every are not part of it, so a longer run of the same recipe
-  reuses the folder.
+  reuses the folder. An unfinished pass just continues (`.work/`). A finished
+  one (`.done.json` with the cycles it ran) continues from its newest saved
+  loop that holds a `.faceloop.json` (a dot file, so Finder and other
+  programs don't show it) matching the recipe's code, the cycle, the frames'
+  names and count, with every frame there as PNG: written at the end of a
+  stretch kept as "saved" (`engine.mark_exact`, `engine.continue_point`).
+  The colour hold's reference comes back by running the lead-in again (as
+  for any resume without it). Without such a loop (WebP, a finish, landing)
+  it runs again from the source; the saved loops it had come out the same.
+  The Build tab says which before queueing, and the estimate counts only the
+  new cycles and saves.
 - The `slug` is readable: `<lead-in>_<cycles>_<finish>`. Steps are written
   like `area162`, `near54`, `w2xcunetn1`, `areaL` (L = loop size,
   S = source); cycles are joined with `+`; the finish is written the same way (`area` if empty).

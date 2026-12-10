@@ -250,6 +250,14 @@ in front of the command turns that off, `=1` fuses everything fusable.
     run, per drive. A pass without room stops at the start and says what
     helps: fewer frames per pass, a smaller loop size, or an output folder
     on a drive with more space.
+  - **Longer runs:** the same recipe with more cycles goes to the same pass
+    folder and continues it. An unfinished pass picks up where it stopped. A
+    finished one continues from its last saved loop when that holds the
+    frames exactly (PNG, nothing in the finish, no landing): faceloop leaves
+    a hidden `.faceloop.json` in such loops to know it. Otherwise it runs
+    again from the source, and the saved loops it already has come out the
+    same. The Build tab says which, and the estimate counts only the new
+    cycles.
   - **Quick try** runs the recipe on a few consecutive frames for a number
     of cycles right there (nothing queued; it shares the GPU with a running
     pass) and shows the frames; click one for the viewer.

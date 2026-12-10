@@ -273,9 +273,10 @@
    <section>
     <h2>This pass</h2>
     <div class="row"><span class="muted">Loop size</span> <b id="loopSize">–</b> <span id="ganBadge"></span></div>
-    <div class="hint">The folder name below is made from the recipe: the same recipe always goes to the same folder, so a longer run continues it.</div>
+    <div class="hint">The folder name below is made from the recipe: the same recipe always goes to the same folder, so a longer run continues it (a finished one only when saved as PNG with nothing in the finish and no landing; otherwise it runs again from the source).</div>
     <div class="fname" id="fname">–</div>
     <div class="muted" id="saveName" style="font-family:var(--mono);font-size:11px;margin-top:4px;word-break:break-all" title="each saved loop's folder: the source, the recipe's name (or its steps, when it has none) and the cycle"></div>
+    <div class="muted" id="contNote" style="margin-top:4px"></div>
     <div class="muted" id="spaceNote" style="margin-top:4px" title="the frames at the last save point, where the next cycles start, are kept in the pass folder's .work/ while it runs, uncompressed, and deleted when it's done (nothing is kept when the saves are PNG with nothing in the finish and no landing: the saved loop is the copy); Estimate & queue also counts the saved loops and the passes already queued"></div>
     <div id="errors" class="err" style="margin-top:8px"></div>
     <div class="row" style="margin-top:12px">
@@ -1750,6 +1751,10 @@ async function doPreview() {
   putSizes($("#finish"), sz && sz.finish, state.finish);
   $("#savedSize").textContent = sz && sz.saved ? `· saved at ${sz.saved[0]}×${sz.saved[1]}`
     + (sz.src && (sz.saved[0] !== sz.src[0] || sz.saved[1] !== sz.src[1]) ? ` (source is ${sz.src[0]}×${sz.src[1]})` : "") : "";
+  const cp = p.continues, cn = $("#contNote");
+  cn.textContent = !cp ? "" : cp.complete ? `this recipe already ran ${cp.done} cycles here: queueing it does nothing (more cycles continue it)`
+    : cp.from != null ? `continues the pass here that finished ${cp.done} cycles, from c${String(cp.from).padStart(4, "0")}: only cycles ${cp.from + 1}–${state.iterations} run`
+    : `this recipe finished ${cp.done} cycles here, but its saved loops aren't exact copies of the frames (only PNG with nothing in the finish and no landing are), so ${state.iterations} cycles run again from the source`;
   const sp = p.space, sn = $("#spaceNote");
   sn.className = sp && sp.short ? "err" : "muted";
   sn.textContent = sp ? (sp.work ? `while it runs: about ${fmtBytes(sp.work)} for the frames at the last save point (deleted at the end)` : "while it runs: nothing besides the saved loops (PNG, no finish: each one is where the next cycles start)")
