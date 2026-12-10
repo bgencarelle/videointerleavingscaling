@@ -161,38 +161,49 @@ release or a fixed commit) and SHA-256 (`faceloop/models/catalog.json`).
 
 ## Engine
 
-- **Cycle by cycle:** every frame finishes a cycle before any frame starts
-  the next (stage 0 is the lead-in, stage N is cycle N). Between stages the
-  frames live in the pass folder's `.work/` as raw 8-bit arrays
-  (`stage_NNNN.npy`, a memory-mapped file per stage, plus how many frames
-  of it are written). Only the stage being read and the one being written
-  are kept; `.work/` is deleted when the pass completes and `.done.json`
-  marks it complete. Frames are rounded to 8 bits after every step anyway,
-  so this loses nothing (exact in sRGB rounding; in linear rounding the
-  same linear 8-bit values are stored and re-encoded). The log says how much
-  disk it needs (`engine.work_bytes`: 2 stages × frames × the biggest stage
-  size × 3, plus the source hold's reference) and the pass refuses to start
-  without it (10% to spare; what `.work/` already holds counts as room).
-  The GUI shows the same figure before queueing: in "This pass" (against
-  the output drive's free space), in the estimate (plus the saved loops and
-  the passes queued on that drive) and in the Queue tab per drive (saved
-  loops still to write added up, the biggest `.work/` once, since each is
-  deleted when its pass ends). A saved loop (cXXXX) is complete for every
-  frame as soon as its cycle is done.
-- **In memory when it fits:** if two stages fit in 20% of RAM, stages live
-  in memory instead, and `.work/` only gets resume points: the lead-in,
-  every save point, at least every two minutes, and on Stop. An older one
-  is deleted only once a newer one is written, so a crash resumes from the
-  last of them (from a whole cycle, not mid-cycle). Same pixels either way.
-  On disk, copying into the files and flushing them run on a writer thread.
+- **Save point to save point:** a batch of frames goes through every cycle
+  up to the next save point on the GPU and is saved there; then the next
+  batch; once every frame is saved there, the next stretch (stage -1 is the
+  source, stage k the frames after cycle k; the first stretch runs the
+  lead-in too). Frames are independent, so this gives the same pixels as
+  running every frame through a cycle before any starts the next (checked
+  against that on the presets' kinds of recipe). Between save points only
+  the frames at the last one are kept (`engine.Checkpoints`, in the pass
+  folder's `.work/`, `ckpt.json` saying which stage, the stretch running
+  and how many of its frames are done):
+  - **source** before the first save point: nothing is kept; a resumed
+    stretch runs the lead-in again (the colour hold's marks are kept in
+    `.work/`).
+  - **raw:** 8-bit codes as the cycles left them (linear-light codes in
+    "linear" rounding), one copy; the next stretch writes each batch over its
+    own frames in the same file, through `journal.npy` (written and synced
+    first, so a crash mid-copy is finished on resume), or into a new file when
+    its frames end at another size (then two, until that stretch is done).
+  - **saved:** the saved loop itself, when it holds the frames exactly (PNG,
+    nothing in the finish, no landing, not "linear" rounding;
+    `engine.saves_exact`): nothing else is kept. Every batch's saved frames
+    are compared with the frames themselves; if they ever differ, that
+    stretch runs again from its first frame kept raw.
+  A batch counts as done (ckpt.json) only once its saves are on disk, in
+  order, on a writer thread. `.work/` is deleted when the pass completes and
+  `.done.json` marks it complete. A `.work/` from before (stage files of a
+  cycle-by-cycle run) continues from its newest complete stage. The log says
+  how much disk is kept (`engine.work_bytes`: frames × the biggest stage size
+  × 3, once or twice, or none; plus the source hold's reference) and the pass
+  refuses to start without it (10% to spare; what `.work/` already holds
+  counts as room). The GUI shows the same figure before queueing: in "This
+  pass" (against the output drive's free space), in the estimate (plus the
+  saved loops and the passes queued on that drive) and in the Queue tab per
+  drive (saved loops still to write added up, the biggest `.work/` once,
+  since each is deleted when its pass ends).
 - **Saves:** at a save point the finish runs a chunk at a time and each
   chunk goes to the encoders (all cores but one) at once; frames waiting to
-  be encoded are capped at a tenth of RAM (at most 2 GB), and the next cycle
-  starts while the last ones encode. A cycle only counts as done (as a
-  resume point) once its saves are on disk.
-- **Timing:** each lead-in / cycle line in the log ends with where its time
-  went: read, steps (GPU synced after them), write, finish, waiting for
-  saves.
+  be encoded (and batches waiting to be kept) are capped at a tenth of RAM
+  (at most 2 GB), and the next batch starts while the last ones encode. A
+  batch only counts as done once its saves are on disk.
+- **Timing:** each stretch's line in the log ends with where its time went:
+  read, steps (GPU synced after them), finish, waiting for saves; a long
+  stretch also logs how far it's got every ten minutes.
 - **Colour conversion:** in linear light, a resize step's 8-bit input is
   decoded through a 256-entry table made with the curve itself on the same
   device (identical values, without the arithmetic).
@@ -265,11 +276,9 @@ release or a fixed commit) and SHA-256 (`faceloop/models/catalog.json`).
   for their working memory (2 GB per piece; xBR counts ~24 float copies per
   output pixel, DPID ~32, resizes ~6), halving the piece if the GPU still
   runs out of memory. Same pixels either way: frames are independent.
-- Stop or crash: the next run continues from the last frames written to
-  `.work/` (and confirmed saved, at a save point): mid-cycle when stages are
-  on disk, from the last resume point when they're in memory (Stop writes
-  one). Pause
-  (GUI) holds between batches without losing anything. Passes started
+- Stop or crash: the next run continues from the last batch kept (its
+  saves confirmed on disk), in the stretch it was in. Pause
+  (GUI) holds between steps without losing anything. Passes started
   before cycle-by-cycle runs (`.batches/` markers) count as complete if
   every frame was done; otherwise they start again (same pixels).
 - **Leave for the Mac** (Queue tab: Off / 10% / 25%; remembered; can be

@@ -461,7 +461,7 @@ class Queue:
                                      "frames_done": p.frames_done, "frames": p.frames_total,
                                      "batch": p.batch, "batches": p.batches, "cycle": p.cycle,
                                      "frame_cycles": p.frame_cycles, "images": p.images_saved,
-                                     "stage_frames": p.stage_frames,
+                                     "stage_frames": p.stage_frames, "cycle_to": p.cycle_to, "at_cycle": p.at_cycle,
                                      "total_frame_cycles": p.frames_total * p.cycles,
                                      "elapsed": _fmt_secs(time.time() - p.started),
                                      "eta_seconds": p.eta_seconds(), "split": p.split, **_doing(p)}
@@ -1572,7 +1572,7 @@ class App:
         p = t["progress"]
         folder = t["folder"] or p.folder or None
         return {"id": t["id"], "status": t["status"], "error": t["error"], "fraction": p.fraction(),
-                "cycle": p.cycle, "cycles": t["cycles"], "frames": t["frames"],
+                "cycle": p.cycle, "cycle_to": p.cycle_to, "cycles": t["cycles"], "frames": t["frames"],
                 "stopping": t["status"] in ("waiting", "running") and t["controls"].stop_requested,
                 **_doing(p),
                 "seconds": t.get("seconds", round(time.time() - t["started"], 1)),
@@ -1624,7 +1624,7 @@ class App:
     def queue_space(self, extra: dict | None = None) -> list[dict]:
         """Disk the passes still to run need, per drive, against what's free:
         the saved loops still to write (those with an estimate) add up; the
-        frames between cycles are deleted after each pass, so only the
+        frames kept between save points are deleted after each pass, so only the
         biggest counts. extra: one more pass ({out, bytes, work})."""
         drives: dict = {}
         pending = []
