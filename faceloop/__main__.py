@@ -424,6 +424,29 @@ def cmd_gui(args):
     return 0
 
 
+def cmd_convert(args):
+    """A folder of frames (and every folder under it) to side-by-side JPEGs,
+    JPEGs or smaller WebP: see convert.py."""
+    from .convert import ConvertJob, plan
+    try:
+        p = plan(args.folder, args.to, args.quality, args.size, args.out, full_chroma=args.full_colour)
+    except ValueError as e:
+        print(f"error: {e}")
+        return 1
+    print(f"{p['frames']} frames in {p['folders']} folder(s), {p['bytes'] / 1e6:.0f} MB -> {p['out']}"
+          + (f" ({p['done']} done already{', converting again' if args.overwrite else ', skipped'})" if p["done"] else ""))
+    job = ConvertJob(p, overwrite=args.overwrite, workers=args.workers, log=print)
+    try:
+        job.run()
+    except KeyboardInterrupt:
+        job.cancel()
+        print("stopped; run it again to continue")
+        return 1
+    for e in job.errors[:10]:
+        print(f"  {e}")
+    return 0 if job.state == "done" else 1
+
+
 def cmd_mattes(args):
     """The GUI on its Mattes tab: if faceloop is running already, only the
     browser opens on it; otherwise it starts the way `gui` does."""
@@ -724,6 +747,18 @@ def main(argv=None):
     g.add_argument("--new-key", action="store_true", help="with --lan: make a new access key (old links stop working)")
     g.add_argument("--tab", default="", choices=["", "build", "queue", "results", "models", "mattes", "log"],
                    help="the tab the browser opens on")
+    cv = sub.add_parser("convert", help="a folder of frames to side-by-side JPEGs (colour | alpha), JPEGs or smaller WebP")
+    cv.add_argument("folder", help="frames to convert; folders under it too, mirrored")
+    cv.add_argument("--to", choices=("sbs", "jpg", "webp"), default="sbs",
+                    help="sbs: JPEG twice as wide, colour left, alpha right (default); jpg: alpha dropped; webp: alpha kept exact")
+    cv.add_argument("-q", "--quality", type=int, default=None, help="1-100 (default 90 for JPEG, 85 for WebP)")
+    cv.add_argument("--size", type=int, default=100, choices=(100, 75, 50, 25), help="%% of the width and height")
+    cv.add_argument("-o", "--out", default=None, help="output folder (default: next to it, folder_sbs, folder_webp85 …)")
+    cv.add_argument("-w", "--workers", type=int, default=None, help="threads (default: every core)")
+    cv.add_argument("--overwrite", action="store_true", help="convert again what's converted already")
+    cv.add_argument("--full-colour", action="store_true",
+                    help="JPEG colour at full resolution (4:4:4): no tint on the matte next to the seam, sharper red "
+                         "edges; files about half as big again")
     mt = sub.add_parser("mattes", help="the GUI on its Mattes tab (opens just the tab if it's running already)")
     mt.add_argument("--port", type=int, default=8765)
     u = sub.add_parser("update", help="tell the running GUI to update from GitHub and restart (e.g. over ssh)")
@@ -765,7 +800,7 @@ def main(argv=None):
     t.add_argument("--limit", type=float, default=300, help="with --engines / --tiles / --neural: seconds Core ML may take preparing a network (default 300)")
     args = p.parse_args(argv)
     return {"models": cmd_models, "selftest": cmd_selftest, "bench": cmd_bench, "run": cmd_run, "gui": cmd_gui, "mattes": cmd_mattes,
-            "update": cmd_update, "speedtest": cmd_speedtest, "stop": cmd_stop, "status": cmd_status}[args.cmd](args)
+            "update": cmd_update, "speedtest": cmd_speedtest, "stop": cmd_stop, "status": cmd_status, "convert": cmd_convert}[args.cmd](args)
 
 
 if __name__ == "__main__":

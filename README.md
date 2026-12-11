@@ -69,8 +69,34 @@ matte frame it's on and a bar for each folder) writes
 25_b …` (alpha = matte inverted) next to the parent (or in the **Destination**
 you pick; the menu keeps the last three), the folders numbered by
 creation date, oldest first, from 24 (the start and on/off are in the tab), as WebP at 95% (the default; **effort** 0 is fastest,
-1 the default), lossless WebP or PNG. It uses every core unless Queue's
+1 the default), lossless WebP, PNG, or **JPEG, side by side**: each frame
+twice as wide, the colour on the left and the matte as grey on the right
+(white = kept), for players and VJ / media-server software that take
+"packed alpha" (quality 90 unless you change it). It uses every core unless Queue's
 "Spare for other apps" is set.
+
+**Convert a folder** (under Mattes, or `.venv/bin/python -m faceloop convert
+<folder>`): every frame in a folder and the folders under it, to
+- **side-by-side JPEG** (colour | alpha, as above; frames without alpha
+  get a white right half), saved to `<folder>_sbs/` with the same folders
+  inside: what `reencode_for_jps_sbs.py` did, which this replaces;
+- **JPEG** with the alpha dropped (composited over black), `<folder>_jpg90/`;
+- **smaller WebP** at the quality you set, the alpha kept exact, `<folder>_webp85/`.
+
+**Compare qualities** converts the folder's middle frame at 70, 80, 90 (and
+yours) and shows each with its size and what the whole folder would come
+to; flip between them and the original. For pictures like these about 80 is
+where most people stop seeing a difference, 85–90 is safe; gradients and
+fine grain show it first, and each lossy save adds its own damage, so
+convert once from the best copy. **size** shrinks to 75/50/25%. **full
+colour detail** (JPEG) keeps colour at full resolution (4:4:4): JPEG
+normally halves it, which lets the picture's colour tint the first few
+columns of the matte next to the seam (up to 35 levels in red where the
+subject reaches the frame's left edge) and softens saturated edges; files
+are about half as big again. Frames converted already are skipped, so a
+stopped run continues; the originals aren't touched; colour profiles are
+kept. On the command line: `--to sbs|jpg|webp`, `-q 80`, `--size 50`,
+`--full-colour`, `-o <folder>`, `--overwrite`.
 
 **Numbering folders cut before the numbering existed:** double-click
 `number-folders.command` (or run `./number-folders.command`). It asks for

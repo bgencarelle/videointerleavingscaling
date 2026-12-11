@@ -35,8 +35,9 @@ from PIL import Image
 from .imageio import _natural_key, list_frames
 
 CLEAN = (8, 247)   # default: matte values <= 8 become 0, >= 247 become 255, the rest stretched between
-FORMATS = ("webp95", "webp", "png")    # lossless WebP, WebP at quality 95, PNG
-EXT = {"webp": "webp", "webp95": "webp", "png": "png"}
+FORMATS = ("webp95", "webp", "png", "sbs")   # WebP at quality 95, lossless WebP, PNG, JPEG side by side
+EXT = {"webp": "webp", "webp95": "webp", "png": "png", "sbs": "jpg"}
+SBS_QUALITY = 90   # "sbs": JPEG twice as wide, colour | alpha as grey (white = kept), as convert.py makes them
 EFFORTS = (0, 1, 2, 4)   # libwebp method for WebP 95%; measured at 1080p: 0 fastest (files ~8% bigger), 1 the
                          # same size as 4 and ~2.7x faster than the old 4, 2 a little smaller and slower
 
@@ -395,8 +396,13 @@ def cut(target: Path, alpha: np.ndarray, recover: bool = False) -> tuple[np.ndar
     return out_k, out_c
 
 
-def _save(arr: np.ndarray, path: Path, fmt: str, effort: int = 1) -> None:
+def _save(arr: np.ndarray, path: Path, fmt: str, effort: int = 1, quality: int = SBS_QUALITY) -> None:
     tmp = path.with_name("." + path.name + ".part")
+    if fmt == "sbs":        # JPEG has no alpha: the matte goes beside the colour, for players that take packed alpha
+        sbs = np.concatenate([arr[..., :3], np.repeat(arr[..., 3:4], 3, 2)], 1)
+        Image.fromarray(sbs).save(tmp, "JPEG", quality=int(quality), optimize=True)
+        os.replace(tmp, path)
+        return
     im = Image.frombuffer("RGBA", (arr.shape[1], arr.shape[0]), arr, "raw", "RGBA", 0, 1)
     if fmt == "webp":       # method 1: measured as small as 4, about 7x faster
         im.save(tmp, "WEBP", lossless=True, exact=True, method=1, quality=0)
@@ -424,7 +430,7 @@ class MatteJob:
     frame of every folder."""
 
     def __init__(self, p: dict, fmt: str = "webp95", recover: bool = False, skip_done: bool = True,
-                 test: int = 0, workers: int | None = None, log=None, effort: int = 1):
+                 test: int = 0, workers: int | None = None, log=None, effort: int = 1, quality: int = SBS_QUALITY):
         if not p.get("ok"):
             raise ValueError(p.get("problem") or "the folders don't match the matte")
         if fmt not in FORMATS:
@@ -433,6 +439,9 @@ class MatteJob:
             raise ValueError(f"effort must be one of {', '.join(map(str, EFFORTS))}")
         self.plan, self.fmt, self.recover, self.skip_done = p, fmt, recover, skip_done
         self.effort = int(effort)
+        self.quality = int(quality)
+        if not 1 <= self.quality <= 100:
+            raise ValueError("JPEG quality goes from 1 to 100")
         self.clean = tuple(p["matte"].get("clean") or (0, 255))   # as checked
         self.test = max(0, int(test or 0))
         self.workers = workers or default_workers()
@@ -471,7 +480,8 @@ class MatteJob:
         return [(i, mattes[i], per[i]) for i in idx]
 
     def start(self) -> "MatteJob":
-        opts = [self.fmt + (f" effort {self.effort}" if self.fmt == "webp95" else "")]
+        opts = [self.fmt + (f" effort {self.effort}" if self.fmt == "webp95" else
+                            f" (JPEG, colour | matte, quality {self.quality})" if self.fmt == "sbs" else "")]
         opts.append(f"matte cleaned {self.clean[0]}/{self.clean[1]}" if self.clean != (0, 255) else "matte as it is")
         if self.recover:
             opts.append("recover over black")
@@ -522,8 +532,8 @@ class MatteJob:
                 kept, inv = cut(src, alpha, self.recover)
                 ok_path.parent.mkdir(parents=True, exist_ok=True)
                 cut_path.parent.mkdir(parents=True, exist_ok=True)
-                _save(kept, ok_path, self.fmt, self.effort)
-                _save(inv, cut_path, self.fmt, self.effort)
+                _save(kept, ok_path, self.fmt, self.effort, self.quality)
+                _save(inv, cut_path, self.fmt, self.effort, self.quality)
                 n = ok_path.stat().st_size + cut_path.stat().st_size
                 with self._lock:
                     self.cut += 1
