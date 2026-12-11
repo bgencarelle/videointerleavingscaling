@@ -348,6 +348,11 @@ in front of the command turns that off, `=1` fuses everything fusable.
     saves); a long one also logs how far it's got every ten minutes.
   - Pause/Resume holds without losing anything; Stop ends after the current
     step and Continue picks up from the last batch that was saved.
+  - **Stop after next save** lets the running stretch finish, writes that
+    saved loop (all its frames), then stops: for when the loop you have is
+    enough. It ends as stopped, not done, so Continue still runs the rest
+    from there; click it again before then to let the pass run on. Asked
+    during the last stretch, the pass simply finishes.
 - **Results:** every pass in an output folder, filterable and sortable
   (newest, oldest, name, starred). Each card shows a contact sheet per cycle
   and the last saved frame as thumbnails (click for full size).

@@ -881,3 +881,47 @@ def test_progress_counts_each_cycle_of_the_batch_in_a_stretch():
     p.stage_frames = 4                                    # 4 frames through all three
     p.in_batch = 6                                        # the next batch: 6 frame-cycles in
     assert abs(p.fraction() - (10 + 12 + 6) / 70) < 1e-9
+
+
+def test_stop_after_next_save(tmp_path):
+    """The queue's "Stop after next save": the stretch running finishes and
+    is saved, then the pass stops there (stopped, not done); continuing
+    runs the rest and gives the same frames as a pass run straight through."""
+    src, _ = _make_source(tmp_path)
+    r = _recipe(iterations=6, save_every=2)
+    whole = run_pass(r, src, tmp_path / "a", device=torch.device("cpu"), batch_size=4)
+    ctl = Controls()
+    ctl.stop_after_save = True
+    lines = []
+    res = run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), batch_size=4, controls=ctl, log=lines.append)
+    assert res.stopped and ctl.stopped_at_save == save_dir(res.folder, 2).name
+    assert len(list(save_dir(res.folder, 2).glob("*.webp"))) == 8 and not save_dir(res.folder, 4).exists()
+    assert any(f"stopped after saving {ctl.stopped_at_save}, as asked; continuing runs cycles 3–6" in l for l in lines), lines
+    assert not any("stopped in" in l for l in lines)
+    res2 = run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), batch_size=4)
+    assert not res2.stopped
+    a, b = _frames(whole.folder), _frames(res2.folder)
+    assert a.keys() == b.keys() and all((a[k] == b[k]).all() for k in a)
+    ctl3 = Controls()                                    # asked during the last stretch: it just finishes
+    ctl3.stop_after_save = True
+    r1 = _recipe(iterations=2, save_every=2)
+    assert not run_pass(r1, src, tmp_path / "c", device=torch.device("cpu"), batch_size=4, controls=ctl3).stopped
+
+
+def test_queue_stop_after_next_save(tmp_path):
+    from faceloop.gui import App
+    app = App(state_dir=tmp_path / "state", device=torch.device("cpu"), presets_dir=tmp_path / "presets")
+    q = app.queue
+    job = {"id": "j1", "status": "running", "message": "", "recipe": {"iterations": 4}, "source": "s", "out": "o",
+           "created": "", "estimate": None, "folder": None, "started": None, "finished": None}
+    ctl = Controls()
+    with q.lock:
+        q.jobs.append(job)
+        q.current, q.controls = job, ctl
+    q.action("j1", "after_save")
+    assert ctl.stop_after_save and not ctl.stop_requested and job["message"] == "stops after the next save"
+    assert q.snapshot()[0]["stop_after_save"] is True
+    q.action("j1", "after_save_off")
+    assert not ctl.stop_after_save and job["message"] == ""
+    with q.lock:
+        q.current = q.controls = None

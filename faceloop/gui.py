@@ -558,6 +558,11 @@ class Queue:
             elif what == "stop" and running and self.controls:
                 self.controls.stop()
                 j["message"] = "stopping after the current step..."
+            elif what in ("after_save", "after_save_off") and running and self.controls:
+                self.controls.stop_after_save = what == "after_save"
+                to = self.progress.cycle_to if self.progress is not None else None
+                j["message"] = ((f"stops after saving cycle {to}" if to else "stops after the next save")
+                                if what == "after_save" else "")
             elif what == "requeue" and j["status"] in ("stopped", "failed", "done"):
                 j["status"] = "queued"
                 j["message"] = ""
@@ -582,6 +587,8 @@ class Queue:
                 d["name"] = j["recipe"].get("name") or ""
                 d["slug"] = j["recipe"].get("slug", "")
                 d["iterations"] = j["recipe"]["iterations"]
+                if j is self.current and self.controls is not None:
+                    d["stop_after_save"] = self.controls.stop_after_save
                 if j is self.current and self.progress is not None:
                     p = self.progress
                     d["progress"] = {"fraction": p.fraction(), "eta": _fmt_secs(p.eta_seconds()),
@@ -641,7 +648,9 @@ class Queue:
                 with self.lock:
                     job["folder"] = str(res.folder)
                     job["status"] = "stopped" if res.stopped else "done"
-                    job["message"] = ("stopped; requeue to continue" if res.stopped
+                    job["message"] = (f"stopped after saving {ctl.stopped_at_save}, as asked; Continue runs the rest"
+                                      if res.stopped and ctl.stopped_at_save else
+                                      "stopped; requeue to continue" if res.stopped
                                       else f"done in {_fmt_secs(res.seconds)}")
                 book.add(job["message"], who)
             except StopRequested:
