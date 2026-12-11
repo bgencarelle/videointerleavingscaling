@@ -89,7 +89,7 @@ RINGING = ("bicubic", "lanczos", "lanczos2", "lanczos4", "lanczos8", "mitchell",
 BLURRABLE = ("bilinear", "bicubic", "lanczos", "lanczos2", "lanczos4", "lanczos8", "mitchell", "bspline", "hermite", "magic")
 # filters the finish can land on the source size with
 LAND_METHODS = ("area", "fit_lanczos", "fit_bicubic", "lanczos", "bicubic", "mitchell")
-KERNEL_SHORT = {"nearest": "near", "area": "area", "bilinear": "bil",
+KERNEL_SHORT = {"nearest": "near", "area": "area", "drop": "drop", "gaps": "gap", "bilinear": "bil",
                 "bicubic": "bic", "lanczos": "lanc", "dpid": "dpid", "perceptual": "perc",
                 "lanczos2": "lanc2", "lanczos4": "lanc4", "lanczos8": "lanc8", "mitchell": "mitch",
                 "bspline": "bspl", "hermite": "herm", "gaussian": "gauss", "magic": "mks", "ewa_lanczos": "ewaL",
@@ -469,7 +469,7 @@ class Recipe:
                 raise RecipeError("output WebP quality must be 0 to 100")
             if not isinstance(self.output.get("sharp_yuv", True), bool):
                 raise RecipeError("output sharp_yuv is true or false")
-        from .kernels import METHODS
+        from .kernels import GAP_LINES, METHODS
         from .ramp import check as ramp_check, ends as ramp_ends
         checks = []
         for where, s in self.all_steps():
@@ -522,6 +522,18 @@ class Recipe:
                         raise RecipeError(f"{where}: anti-ringing is only for {', '.join(RINGING)}")
                     if not isinstance(a, (int, float)) or isinstance(a, bool) or not 0 <= a <= 1:
                         raise RecipeError(f"{where}: antiring must be 0 (off) to 1 (full)")
+                if "keep" in s and (s.get("method") != "drop" or s["keep"] not in ("first", "last")):
+                    raise RecipeError(f"{where}: keep is only for drop: \"first\" or \"last\" pixel of each group")
+                for k, ok in (("gap", lambda v: isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 16),
+                              ("gap_level", lambda v: isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 255),
+                              ("gap_lines", lambda v: v in GAP_LINES)):
+                    if k in s:
+                        if s.get("method") != "gaps":
+                            raise RecipeError(f"{where}: {k} is only for the gaps method")
+                        if not ok(s[k]):
+                            raise RecipeError(f"{where}: " + {"gap": "gap must be 1 to 16 pixels",
+                                                              "gap_level": "gap_level must be 0 (black) to 255 (white)",
+                                                              "gap_lines": f"gap_lines must be one of {', '.join(GAP_LINES)}"}[k])
                 if s.get("method") == "perceptual" and s.get("patch", 2) not in (2, 3, 4):
                     raise RecipeError(f"{where}: perceptual patch must be 2, 3 or 4")
                 if s.get("method") == "dpid":
@@ -833,6 +845,9 @@ def _ident_step(s: dict) -> dict:
         return {**s, "_v": 2}
     if s.get("op") == "chroma" and s.get("up") == "nearest":   # the default, as before there was a choice
         return {k: v for k, v in s.items() if k != "up"}
+    if s.get("op") == "resize" and s.get("method") in ("drop", "gaps"):   # defaults written out or not: the same pixels
+        dflt = {"keep": "first", "gap": 1, "gap_level": 0, "gap_lines": "grid"}
+        return {k: v for k, v in s.items() if dflt.get(k, object()) != v}
     return s
 
 
@@ -849,6 +864,11 @@ def _plain_step_slug(s: dict) -> str:
             m += f"{s['lambda']:g}"
         if s["method"] == "gaussian" and s.get("sigma", 0.5) != 0.5:
             m += f"{s['sigma']:g}"
+        if s["method"] == "drop" and s.get("keep") == "last":
+            m += "L"
+        if s["method"] == "gaps":
+            m += f"{s.get('gap', 1)}" + ("" if not s.get("gap_level") else f"v{s['gap_level']}") \
+                + {"grid": "", "rows": "r", "columns": "c"}[s.get("gap_lines", "grid")]
         if s["method"] == "perceptual" and s.get("patch", 2) != 2:
             m += f"p{s['patch']}"
         if s.get("blur", 1.0) != 1.0:
