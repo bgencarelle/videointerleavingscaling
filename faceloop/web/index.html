@@ -267,10 +267,12 @@
         <input type="number" id="holdRampBy" class="num" min="1" step="1" style="width:68px" placeholder="cycle"></label>
       <label id="holdDetailL" title="source colours only: the finest detail, put back toward the source's">detail <input type="number" id="holdDetail" class="num" min="0" max="100" step="5" style="width:60px" data-def="0">%
         <select id="holdDetailMode" data-def="amount" title="amount: the loop's own fine detail turned up or down to how much the source had there · copy: the source's own fine detail brought back"><option value="amount">amount (the loop's own, turned up)</option><option value="copy">copy (the source's own)</option></select></label>
-      <label>blocks <select id="holdBlock" data-def="8"><option value="4">4 px (finer)</option><option value="8">8 px</option><option value="16">16 px</option><option value="32">32 px (coarser)</option></select></label></div></div>
+      <label>blocks <select id="holdBlock" data-def="8"><option value="4">4 px (finer)</option><option value="8">8 px</option><option value="16">16 px</option><option value="32">32 px (coarser)</option></select></label>
+      <label title="source pixels less visible than this are left out of the hold: it neither counts them nor changes them (needs sources with an alpha channel; 0: off)">leave out see-through below <input type="number" id="holdAlpha" class="num" min="0" max="100" step="5" style="width:60px" data-def="0">% visible</label>
+      <label title="source pixels this dark (every channel below the level) are left out of the hold, e.g. the black a matte leaves where it cut">and black <select id="holdBlack" data-def="0"><option value="0">counted</option><option value="1">pure black left out</option><option value="4">below 4 left out</option><option value="8">below 8 left out</option><option value="16">below 16 left out</option></select></label></div></div>
     <div class="hint">Every kind of step shifts colour a little on each pass, and a loop piles that up (AI models: waifu2x darkens, IRN turns pink; old video codecs: Cinepak turns green, MPEG-1 darkens; classic filters in combination: nearest shrink then bicubic grow lifts the darks, Super Eagle and hq2x darken). The hold pulls it back. The steps whose point is the colour are left alone: GIF, 16-bit colour, fixed palettes and fax.
       <ul><li><b>source colours</b> (default): after every step, in the lead-in and finish too, the frame's coarse colour (averages over blocks of 8 pixels, or the size set under Blocks, at the smaller of the step's input and output sizes, in the stored values) is put back to the frame's own source, scaled to that size, as whole levels on a share of the pixels; detail, edges and noise stay the step's. Against a fixed reference no shift in that coarse colour can pile up, not even one from what steps do to each other. On the GPU.</li>
-        <li>For these two: <b>holds</b> what is put back: <b>all of it</b> (as always), <b>the colour only</b> (hue and saturation, in OKLab, a perceptual colour space; light and dark areas are free to move, so contrast and tone changes get through) or <b>the lightness only</b> (colours are free to drift). On strongly saturated pictures that the loop also pales a lot, holding the colour alone can let the lightness run off: hold all of it there. <b>Strength</b>: the share of each step's drift taken back; it works every step, so even 50% stays close (10% takes back about half over a long loop). With <b>→ % by cycle</b> it moves over the run, e.g. 100 → 0 by cycle 40 lets the drift in slowly. <b>Detail</b> (source colours only, off by default): the colour hold keeps each area's average, so contrast between areas stays, but the finest detail still wears away. Two ways to put it back, after every step: <b>amount</b> measures how much fine detail each area had in the source and turns up whatever fine detail the loop still has there to match (never past the source's amount): no detail comes from the source, only how strong it should be, so it sharpens what is left, codec blocks and grain included. <b>copy</b> brings back the source's own fine detail (its lightness, at the step's size), that share of the way each step: at 100% the finest texture is the source's after every step, lower lets the loop's own wear show through. Both run in the finish too, at the saved size. A loop smaller than the source can't hold detail finer than its own pixels between saves. <b>Blocks</b>: the size of the areas whose average is held, in pixels at the smaller size a step meets; smaller holds finer colour areas but fights the steps more.</li>
+        <li>For these two: <b>holds</b> what is put back: <b>all of it</b> (as always), <b>the colour only</b> (hue and saturation, in OKLab, a perceptual colour space; light and dark areas are free to move, so contrast and tone changes get through) or <b>the lightness only</b> (colours are free to drift). On strongly saturated pictures that the loop also pales a lot, holding the colour alone can let the lightness run off: hold all of it there. <b>Strength</b>: the share of each step's drift taken back; it works every step, so even 50% stays close (10% takes back about half over a long loop). With <b>→ % by cycle</b> it moves over the run, e.g. 100 → 0 by cycle 40 lets the drift in slowly. <b>Detail</b> (source colours only, off by default): the colour hold keeps each area's average, so contrast between areas stays, but the finest detail still wears away. Two ways to put it back, after every step: <b>amount</b> measures how much fine detail each area had in the source and turns up whatever fine detail the loop still has there to match (never past the source's amount): no detail comes from the source, only how strong it should be, so it sharpens what is left, codec blocks and grain included. <b>copy</b> brings back the source's own fine detail (its lightness, at the step's size), that share of the way each step: at 100% the finest texture is the source's after every step, lower lets the loop's own wear show through. Both run in the finish too, at the saved size. A loop smaller than the source can't hold detail finer than its own pixels between saves. <b>Blocks</b>: the size of the areas whose average is held, in pixels at the smaller size a step meets; smaller holds finer colour areas but fights the steps more. <b>Leave out</b>: source pixels less visible than the % you set (sources with an alpha channel, e.g. from Mattes), or black ones (what a matte leaves where it cut, once the alpha is gone), aren't counted in the averages and aren't changed, so a background doesn't pull the picture's colour. Gaps steps always leave their gaps out.</li>
         <li><b>old style</b>: after every step in the cycles, the frame's coarse colour is put back to the step's input the same way. What each step leaves behind, and what steps do to each other, still piles up slowly; the lead-in and finish are left alone. On the GPU.</li>
         <li><b>curves</b>: at the end of each cycle, ffmpeg's curves pull each colour's shadows, darks, mids and highlights back toward the frame as the lead-in left it, by at most the levels set beside it. Drift stays pinned; what a tool really does, usually far more, gets through. On the CPU (ffmpeg).</li>
         <li><b>grey balance</b>: at the end of each cycle, one gain per colour (ffmpeg's colorchannelmixer) brings each colour's average back to the frame's as the lead-in left it, like a white balance off a grey card. On the CPU (ffmpeg).</li>
@@ -1095,7 +1097,7 @@ let state = {
   pattern: ["A"], iterations: 200, save_every: 25,
   finish: [{op: "resize", method: "bicubic", width: "source"}],
   land_on_source: true,
-  rounding: "srgb", light: "encoded", colour_hold: 3, hold_method: "source", hold_space: "rgb", hold_strength: 100, hold_block: 8, hold_detail: 0, hold_detail_mode: "amount", hold_ramp: null, soft_clip: 0, precision: "fp16", output: {format: "webp", quality: 95, sharp_yuv: true},
+  rounding: "srgb", light: "encoded", colour_hold: 3, hold_method: "source", hold_space: "rgb", hold_strength: 100, hold_block: 8, hold_detail: 0, hold_detail_mode: "amount", hold_alpha: 0, hold_black: 0, hold_ramp: null, soft_clip: 0, precision: "fp16", output: {format: "webp", quality: 95, sharp_yuv: true},
 };
 let preview = null;
 
@@ -1104,7 +1106,7 @@ function recipe() {
           cycles: Object.fromEntries(Object.entries(state.cycles).map(([k, v]) => [k, withRampStarts(v)])), pattern: state.pattern,
           iterations: state.iterations, save_every: state.save_every, finish: withRampStarts(state.finish),
           land_on_source: state.land_on_source, ...(state.land_on_source && state.land_method && state.land_method !== "area" ? {land_method: state.land_method} : {}), rounding: state.rounding, light: state.light, hold_method: state.hold_method, colour_hold: state.colour_hold,
-          hold_space: state.hold_space, hold_strength: state.hold_strength, hold_block: state.hold_block, hold_detail: state.hold_detail, hold_detail_mode: state.hold_detail_mode || "amount", hold_ramp: state.hold_ramp, soft_clip: state.soft_clip, precision: "fp16", output: state.output};
+          hold_space: state.hold_space, hold_strength: state.hold_strength, hold_block: state.hold_block, hold_detail: state.hold_detail, hold_detail_mode: state.hold_detail_mode || "amount", hold_alpha: state.hold_alpha || 0, hold_black: state.hold_black || 0, hold_ramp: state.hold_ramp, soft_clip: state.soft_clip, precision: "fp16", output: state.output};
 }
 
 function defaultStep(op) {
@@ -1703,6 +1705,7 @@ function render() {
   $("#holdWin").style.display = state.hold_method === "curves" ? "" : "none";
   $("#holdOpts").style.display = ["source", "classic"].includes(state.hold_method) ? "" : "none";
   $("#holdSpace").value = state.hold_space; $("#holdStrength").value = state.hold_strength; $("#holdBlock").value = state.hold_block;
+  $("#holdAlpha").value = state.hold_alpha || 0; $("#holdBlack").value = String(state.hold_black || 0);
   $("#softClip").value = state.soft_clip;
   $("#holdRampTo").value = state.hold_ramp ? state.hold_ramp.to : ""; $("#holdRampBy").value = state.hold_ramp ? state.hold_ramp.cycles : "";
   $("#holdDetail").value = state.hold_detail; $("#holdDetailMode").value = state.hold_detail_mode || "amount"; $("#holdDetailL").style.display = state.hold_method === "source" ? "" : "none";
@@ -1915,6 +1918,11 @@ function bind() {
   };
   $("#holdRampTo").onchange = holdRamp; $("#holdRampBy").onchange = holdRamp;
   $("#holdBlock").onchange = e => { state.hold_block = +e.target.value; changed(); };
+  $("#holdBlack").onchange = e => { state.hold_black = +e.target.value; changed(); };
+  $("#holdAlpha").onchange = e => {
+    let v = Math.round(parseFloat(e.target.value)); if (isNaN(v)) v = 0;
+    state.hold_alpha = Math.max(0, Math.min(100, v)); e.target.value = state.hold_alpha; changed();
+  };
   $("#holdDetailMode").onchange = e => { state.hold_detail_mode = e.target.value; changed(); };
   $("#holdDetail").onchange = e => {
     let v = Math.round(parseFloat(e.target.value)); if (isNaN(v)) v = 0;
@@ -2051,7 +2059,7 @@ function loadRecipe(r) {
   state = {name: r.name || "", lead_in: r.lead_in, cycles: r.cycles, pattern: r.pattern,
            iterations: r.iterations, save_every: r.save_every, finish: r.finish || [],
            land_on_source: r.land_on_source !== false, land_method: r.land_method || "area", rounding: r.rounding || "srgb", light: r.light || "linear", ...holdAsSaved(r),
-           hold_space: r.hold_space || "rgb", hold_strength: r.hold_strength ?? 100, hold_block: r.hold_block || 8, hold_detail: r.hold_detail || 0, hold_detail_mode: r.hold_detail_mode || "amount", hold_ramp: r.hold_ramp || null, soft_clip: r.soft_clip || 0, precision: "fp16",
+           hold_space: r.hold_space || "rgb", hold_strength: r.hold_strength ?? 100, hold_block: r.hold_block || 8, hold_detail: r.hold_detail || 0, hold_detail_mode: r.hold_detail_mode || "amount", hold_alpha: r.hold_alpha || 0, hold_black: r.hold_black || 0, hold_ramp: r.hold_ramp || null, soft_clip: r.soft_clip || 0, precision: "fp16",
            output: r.output || {format: "webp", quality: 95, sharp_yuv: true}};
   render();
 }

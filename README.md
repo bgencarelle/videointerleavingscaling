@@ -568,7 +568,7 @@ A recipe is a JSON file with three parts:
     until it's saved, so this works only on the finish's last step, done
     in one go, and the frames must be saved at that step's size (it ends
     at the source size, or landing on the source is off). The colour hold
-    counts only the pixels that show (otherwise it would brighten them to
+    counts only the pixels, see-through gaps or not (otherwise it would brighten them to
     make up for black gaps nobody sees). A pass chained from such frames
     reads their colour only.
 - `{"op": "xbr", "scale": 2}`: xBR pixel-art upscale (2, 3 or 4).
@@ -815,7 +815,15 @@ A recipe is a JSON file with three parts:
     `"hold_ramp": {"to": 0, "cycles": 40}` moves it (see ramps). `hold_block`
     (4, 8, 16 or 32 pixels, 8 by default) is the size of the blocks whose
     averages are held; smaller holds finer colour areas but fights the steps
-    more. `hold_detail` (0-100, 0 = off; the source hold only): the colour
+    more. `hold_alpha` (0-100 %, 0 = off) and `hold_black` (0 = off, 1 =
+    pure black, up to 32: every channel below that level) leave source
+    pixels out of the hold: less visible than that (sources with an alpha
+    channel, e.g. from Mattes; a pass itself works on the colour only) or
+    that dark (what a matte leaves where it cut, once the alpha is gone).
+    They're counted in neither side's block averages and aren't changed, so
+    a background doesn't pull the picture's colour; the pass reads which
+    pixels those are once, up to 512 px wide (in `.work/`). Gaps steps
+    always leave their own gaps out. `hold_detail` (0-100, 0 = off; the source hold only): the colour
     hold keeps each block's average, so contrast between areas stays, but the
     finest detail (the frame minus a slight blur) still wears away; this
     scales it back, block by block, toward how much of it the source has at
