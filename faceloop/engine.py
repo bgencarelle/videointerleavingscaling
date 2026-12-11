@@ -850,15 +850,38 @@ def run_finish(x: torch.Tensor, recipe: Recipe, ctx: StepContext) -> torch.Tenso
     Runs with cycle 0 (no colour hold but the source hold: the finish runs once per save)."""
     was, ctx.cycle, ctx.finishing = ctx.cycle, 0, ctx.cycle
     try:
+        if transparent_gaps(recipe):   # the last step's gaps become transparent: (N, 4, H, W)
+            from .kernels import gap_alpha
+            y = run_steps(x, recipe.finish[:-1], ctx, None)
+            step = recipe.finish[-1]
+            if "ramp" in step:
+                from .ramp import resolve
+                step = resolve(step, ramp_cycle(ctx))
+            z = run_steps(y, [step], ctx, None)
+            if recipe.land_on_source and (z.shape[-1], z.shape[-2]) != (ctx.src.width, ctx.src.height):
+                raise RecipeError(TRANSPARENT_LANDING)
+            a = gap_alpha(step, y.shape[-2], y.shape[-1], z.shape[-2], z.shape[-1]).to(z)
+            return torch.cat([z, a.expand(z.shape[0], 1, -1, -1)], 1)
         return run_steps(x, recipe.finish, ctx, ctx.src if recipe.land_on_source else None,
                          land_method=recipe.land_method)
     finally:
         ctx.cycle, ctx.finishing = was, None
 
 
+TRANSPARENT_LANDING = ("transparent gaps end the finish, so the frames can't be resized after them: "
+                       "make the gaps step end at the source size, or turn off landing on the source size")
+
+
+def transparent_gaps(recipe: Recipe) -> bool:
+    """The finish ends with a gaps step whose gaps are transparent: the saved
+    frames get an alpha channel (passes are colour only until then)."""
+    f = recipe.finish
+    return bool(f) and f[-1].get("op") == "resize" and f[-1].get("method") == "gaps" and bool(f[-1].get("transparent"))
+
+
 # ------------------------------------------------------------- output
 def to_uint8(x: torch.Tensor) -> np.ndarray:
-    """(N,3,H,W) encoded floats -> (N,H,W,3) uint8."""
+    """(N,C,H,W) encoded floats -> (N,H,W,C) uint8 (C: 3, or 4 with alpha)."""
     return (x.clamp(0, 1) * 255.0).round().to(torch.uint8).permute(0, 2, 3, 1).cpu().numpy()
 
 
@@ -1355,6 +1378,10 @@ def check_pattern(recipe: Recipe, src: Size, models=None) -> tuple[dict, set]:
                           "give a cycle a step with a fixed size, like the loop size")
     if sim["too_big"]:
         raise RecipeError(f"frames would get bigger than {MAX_GROWTH}x the source's pixels inside the loop")
+    if transparent_gaps(recipe) and recipe.land_on_source:
+        rows, fend = walk_steps(recipe.finish, sim["end"], src, sim["loop"], _scale_lookup(models))
+        if (fend.width, fend.height) != (src.width, src.height):
+            raise RecipeError(TRANSPARENT_LANDING)
     # the lead-in: one whole frame at its biggest size, a few times over, must fit in memory
     need = sim["lead_biggest"] * 3 * 4 * LEAD_COPIES
     if need > total_ram_bytes() * LEAD_RAM_SHARE:
@@ -2234,7 +2261,7 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
                             saved_size = Size(u8.shape[2], u8.shape[1])
                             if meter is not None and meter.wants(i + c, i + c + u8.shape[0]):
                                 t1 = time.time()
-                                meter.take(b, i + c, u8)
+                                meter.take(b, i + c, u8[..., :3])
                                 tm["drift"] = tm.get("drift", 0.0) + time.time() - t1
                             cf = []
                             for p, img in zip(frames[i + c:i + c + u8.shape[0]], u8):

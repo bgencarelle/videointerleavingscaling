@@ -553,7 +553,13 @@ A recipe is a JSON file with three parts:
     (darker with black ones). With no `width` ("keep the size" in the
     menu) it doesn't resize: it draws the gaps over the frame at its own
     size, the last `"gap"` of every `"cell"` pixels (2-64, default 3),
-    counted from the top-left.
+    counted from the top-left. `"transparent": true` makes the gaps
+    see-through: the saved frames get an alpha channel (PNG, or WebP with
+    the alpha kept exact; the colour stays lossy). A pass is colour only
+    until it's saved, so this works only on the finish's last step, done
+    in one go, and the frames must be saved at that step's size (it ends
+    at the source size, or landing on the source is off). A pass chained
+    from such frames reads their colour only.
 - `{"op": "xbr", "scale": 2}`: xBR pixel-art upscale (2, 3 or 4).
 - `{"op": "edi", "method": "hqx", "scale": 3}`: edge-directed and pixel-art
   upscalers: `dcci`, `nedi`, `icbi`, `eedi2`, `nnedi3`, `mmpx`,

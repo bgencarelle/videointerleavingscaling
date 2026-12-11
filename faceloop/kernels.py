@@ -642,6 +642,20 @@ def grid_gaps(x: torch.Tensor, cell: int = 3, gap: int = 1, level: int = 0, line
     return torch.where(my[:, None] & mx[None, :], x, torch.full_like(x, level / 255.0))
 
 
+def gap_alpha(step: dict, h_in: int, w_in: int, h_out: int, w_out: int) -> torch.Tensor:
+    """(h_out, w_out) float, 1 where a gaps step shows a pixel, 0 in its
+    gaps: the alpha of a transparent gaps step."""
+    gap, lines = int(step.get("gap", 1)), step.get("gap_lines", "grid")
+    gx, gy = (gap if lines in ("grid", "columns") else 0), (gap if lines in ("grid", "rows") else 0)
+    if step.get("width") is None:
+        cell = int(step.get("cell", 3))
+        mx = (torch.arange(w_out) % cell) < cell - min(gx, cell - 1)
+        my = (torch.arange(h_out) % cell) < cell - min(gy, cell - 1)
+    else:
+        mx, my = torch.tensor(gap_mask(w_in, w_out, gx)), torch.tensor(gap_mask(h_in, h_out, gy))
+    return (my[:, None] & mx[None, :]).float()
+
+
 def gaps(x: torch.Tensor, width: int, height: int, gap: int = 1, level: int = 0, lines: str = "grid") -> torch.Tensor:
     """The gaps method (see the module notes): pixels copied into blocks,
     `gap` pixels of `level` (0-255, a stored value) between them."""
