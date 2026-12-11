@@ -563,14 +563,13 @@ A recipe is a JSON file with three parts:
     its pixels instead (left and top edges; a mask of N rows every 2N from
     the top is `"cell": 2N, "gap": N, "gap_lines": "rows", "gap_at":
     "start"`). `"transparent": true` makes the gaps
-    see-through: the saved frames get an alpha channel (PNG, or WebP with
-    the alpha kept exact; the colour stays lossy). A pass is colour only
-    until it's saved, so this works only on the finish's last step, done
-    in one go, and the frames must be saved at that step's size (it ends
-    at the source size, or landing on the source is off). The colour hold
-    counts only the pixels, see-through gaps or not (otherwise it would brighten them to
-    make up for black gaps nobody sees). A pass chained from such frames
-    reads their colour only.
+    see-through: from that step on the frames carry an alpha channel (see
+    `alpha` below), saved with them (PNG, or WebP with the alpha kept
+    exact; the colour stays lossy). It works anywhere, done in one go;
+    steps after it move the alpha along, and the ones that blend (smooth
+    resizes, AI models) soften the gaps' edges, more with each cycle. The
+    colour hold counts only the pixels, see-through gaps or not (otherwise
+    it would brighten them to make up for black gaps nobody sees).
 - `{"op": "xbr", "scale": 2}`: xBR pixel-art upscale (2, 3 or 4).
 - `{"op": "edi", "method": "hqx", "scale": 3}`: edge-directed and pixel-art
   upscalers: `dcci`, `nedi`, `icbi`, `eedi2`, `nnedi3`, `mmpx`,
@@ -864,6 +863,23 @@ A recipe is a JSON file with three parts:
   the levels to the name, `grey` and `grayworld` their names.
 - `output`: default `{"format": "webp", "quality": 95, "sharp_yuv": true}`;
   `"png"` also works.
+- `alpha`: `"keep"` (default) or `"drop"`. With `keep`, sources with an
+  alpha channel (going by the first frame) keep it through the pass: every
+  step still works on the colour alone, and the alpha follows it. Turns
+  and mirrors turn it, steps that keep the size keep it, and steps that
+  change the size scale it: nearest, drop, gaps and area their own way
+  (a pixel's alpha stays with it), everything else (smooth filters, AI
+  models, edge upscalers, the landing) area-averaged when shrinking and
+  bicubic when enlarging. Saved loops, the frames kept between saves,
+  continuing a pass, contact sheets (on a checkerboard) and the saved
+  frames all have it, and the colour hold leaves out source pixels less
+  than half visible unless `hold_alpha` says otherwise. A pass that keeps
+  an alpha has `rgba` in its folder name and its own code, so it's never
+  taken for the same recipe run without it; sources without alpha give the
+  same folder either way. `drop`: the alpha is ignored, as passes always
+  did. The colour under see-through parts is processed like the rest (a
+  matte leaves it black), so blending steps still mix it into the edges,
+  where the alpha fades out.
 
 ## Models
 

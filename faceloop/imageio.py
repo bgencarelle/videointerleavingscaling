@@ -44,6 +44,21 @@ def load_frame(path: Path) -> tuple[np.ndarray, bytes | None]:
     return arr, icc
 
 
+def load_rgba(path: Path) -> tuple[np.ndarray, bytes | None]:
+    """(H, W, 4) uint8 RGBA (opaque where the file has no alpha) and the ICC profile."""
+    with Image.open(path) as im:
+        icc = im.info.get("icc_profile")
+        arr = np.asarray(im.convert("RGBA"), dtype=np.uint8).copy()
+    return arr, icc
+
+
+def load_as_saved(path: Path) -> np.ndarray:
+    """A saved loop's frame as it was saved: (H, W, 4) when it has alpha, else (H, W, 3)."""
+    with Image.open(path) as im:
+        alpha = im.mode in ("RGBA", "LA", "PA", "RGBa", "La") or "transparency" in im.info
+        return np.asarray(im.convert("RGBA" if alpha else "RGB"), dtype=np.uint8).copy()
+
+
 def load_alpha(path: Path) -> np.ndarray | None:
     """(H, W) uint8 alpha of an image, or None when it has none."""
     with Image.open(path) as im:

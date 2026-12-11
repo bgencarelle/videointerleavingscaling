@@ -32,7 +32,7 @@ from urllib.parse import parse_qs, urlparse
 
 from .engine import save_stem, work_bytes, WORK_MARGIN, _bytes_in, Controls, describe_recipe, Progress, StopRequested, pick_device, plan_sizes, run_pass, save_dirs, source_identity
 from .drift import read as drift_read
-from .imageio import _natural_key, list_frames, probe
+from .imageio import _natural_key, list_frames, load_alpha, probe
 from .matte import CLEAN as MATTE_CLEAN, NUMBER_FROM as MATTE_NUMBER_FROM, MatteJob, plan as matte_plan, recheck as matte_recheck
 from .models import ModelManager
 from .retain import trimmed_info
@@ -768,7 +768,8 @@ class App:
             ident = source_identity(p)
             self._probe_cache[key] = {"path": str(p), "frames": len(frames), "width": w, "height": h,
                                       "profile": bool(icc), "first": frames[0].name, "last": frames[-1].name,
-                                      "label": ident["label"], "chained": "chained_from" in ident}
+                                      "label": ident["label"], "chained": "chained_from" in ident,
+                                      "alpha": load_alpha(frames[0]) is not None}
         return self._probe_cache[key]
 
     # ---------------------------------------------------------- api
@@ -1592,6 +1593,11 @@ class App:
             r.validate(self.models.known_ids())
         except (RecipeError, KeyError, TypeError, ValueError) as e:
             return {"ok": False, "errors": [str(e)]}
+        try:   # the folder as the pass will name it: with the source's alpha kept, it says so
+            src = self.settings.read().get("source")
+            r.alpha_kept = bool(src) and r.alpha == "keep" and self.source_info(src)["alpha"]
+        except (OSError, ValueError):
+            pass
         gan = self.models.gan_ids()
         out.update({"slug": r.slug(gan), "code": r.code(), "ident": r.ident(), "folder": r.folder_name(gan),
                     "gan": r.uses_gan(gan), "saves": r.save_points(),
@@ -2312,7 +2318,7 @@ class App:
         if cached.exists():
             return cached.read_bytes()
         with Image.open(path) as im:
-            im = im.convert("RGB")
+            im = im.convert("RGBA" if im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info else "RGB")
             if im.width > width:
                 im = im.resize((width, max(1, round(im.height * width / im.width))), Image.LANCZOS)
             cached.parent.mkdir(parents=True, exist_ok=True)

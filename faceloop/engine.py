@@ -9,6 +9,7 @@ the first unfinished batch (and re-runs only that batch).
 from __future__ import annotations
 
 import contextlib
+import copy
 import csv
 import datetime as _dt
 import json
@@ -30,7 +31,7 @@ import torch.nn.functional as F
 
 from . import __version__, activity, stop
 from .colour import Transfer, curves_from_icc, quantize
-from .imageio import list_frames, load_frame, probe, save_frame, webp_backend
+from .imageio import list_frames, load_as_saved, load_frame, probe, save_frame, webp_backend
 from .kernels import KernelResizer
 from .recipe import Recipe, RecipeError, pattern_text
 from .sizes import Size, gradual_sizes, gradual_text, size_for
@@ -542,7 +543,60 @@ def _free_gpu(device):
         pass
 
 
+def makes_alpha(step: dict) -> bool:
+    """A step that gives frames see-through parts: gaps with transparent gaps."""
+    return step.get("op") == "resize" and step.get("method") == "gaps" and bool(step.get("transparent"))
+
+
 def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
+    """One step. Frames with an alpha channel (N, 4, H, W): the step works on
+    the colour only, as always, and the alpha follows (follow_alpha)."""
+    if x.shape[1] != 4 and not makes_alpha(step):
+        return _apply_colour(x, step, ctx)
+    rgb, a = (x[:, :3].contiguous(), x[:, 3:].contiguous()) if x.shape[1] == 4 else (x, None)
+    del x
+    h, w = rgb.shape[-2:]
+    y = _apply_colour(rgb, step, ctx)
+    del rgb
+    return torch.cat([y, follow_alpha(a, h, w, y, step, ctx)], 1)
+
+
+ALPHA_COPIES = ("nearest", "drop", "gaps", "area")   # resizes whose own way suits the alpha exactly
+
+
+def follow_alpha(a: torch.Tensor | None, h_in: int, w_in: int, y: torch.Tensor, step: dict, ctx) -> torch.Tensor:
+    """The alpha after a step that made colour y from frames h_in x w_in
+    (a: (N, 1, h_in, w_in), or None: opaque). Turns and mirrors turn it the
+    same way; a step that keeps the size keeps it; one that changes the size
+    scales it: hard-pixel resizes (nearest, drop, gaps, area) their own way,
+    so a pixel's alpha stays with it, everything else (smooth filters, AI
+    models, edge upscalers) area-averaged when shrinking, bicubic when
+    enlarging. Transparent gaps multiply their gaps in."""
+    op = step.get("op")
+    n, (h, w) = y.shape[0], y.shape[-2:]
+    if a is None:
+        a = torch.ones(n, 1, h_in, w_in, device=y.device, dtype=y.dtype)
+    if op in ORIENT_OPS:
+        a = _orient(a, step)
+    elif (h, w) != (h_in, w_in):
+        m = step.get("method") if op == "resize" else None
+        if m in ALPHA_COPIES:
+            kw = {k: step[k] for k in ("keep", "band") if m == "drop" and k in step}
+            a = ctx.resizer.resize(a, w, h, "drop" if m == "gaps" else m, **kw)
+        else:
+            a = ctx.resizer.resize(a, w, h, "area" if w * h < w_in * h_in else "bicubic")
+    if makes_alpha(step):
+        from .kernels import gap_alpha
+        a = a * gap_alpha(step, h_in, w_in, h, w).to(a)
+    return a.clamp_(0, 1).mul_(255).round_().div_(255)   # whole levels, as the colour
+
+
+def _split(x: torch.Tensor):
+    """(colour, alpha or None) of frames x."""
+    return (x[:, :3], x[:, 3:]) if x.shape[1] == 4 else (x, None)
+
+
+def _apply_colour(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
     op = step["op"]
     if op in ORIENT_OPS:   # lossless; sizes after a quarter turn are for the turned frame
         if op == "rotate":
@@ -787,14 +841,20 @@ def run_steps(x: torch.Tensor, steps: list[dict], ctx: StepContext, land: Size |
             if capture:
                 capture(i, x)
         if ctx.recolour:
-            x = _uncolour(x, ctx)
+            rgb, a = _split(x)
+            x = _uncolour(rgb.contiguous(), ctx) if a is None else torch.cat([_uncolour(rgb.contiguous(), ctx), a], 1)
         if orient_net(ctx.undo):
             for st in reversed(ctx.undo):
                 x = _orient(x, st, back=True)
     finally:
         ctx.turn, ctx.undo, ctx.recolour, ctx.recolour_in = 0, [], [], None
     if land is not None and (x.shape[-1], x.shape[-2]) != (land.width, land.height):
-        x = quantize(_kernel(x, land, land_method, ctx), ctx.rounding, ctx.transfer)
+        rgb, a = _split(x)
+        y = quantize(_kernel(rgb.contiguous(), land, land_method, ctx), ctx.rounding, ctx.transfer)
+        if a is not None:
+            y = torch.cat([y, follow_alpha(a.contiguous(), x.shape[-2], x.shape[-1], y,
+                                           {"op": "resize", "method": land_method}, ctx)], 1)
+        x = y
         if capture:
             capture(len(steps), x)
     return x
@@ -826,7 +886,8 @@ def run_cycle(x: torch.Tensor, steps: list[dict], ctx: StepContext,
     The old-style hold runs in apply_step, after every step."""
     y = run_steps(x, steps, ctx, None, capture)
     if ctx.hold_method in ("curves", "grey", "grayworld") and ctx.cycle >= 1 and cycle_held(steps):
-        y = _held(y, x, ctx)
+        (cy, a), (cx, _) = _split(y), _split(x)
+        y = _held(cy, cx, ctx) if a is None else torch.cat([_held(cy.contiguous(), cx.contiguous(), ctx), a], 1)
     return y
 
 
@@ -943,33 +1004,10 @@ def run_finish(x: torch.Tensor, recipe: Recipe, ctx: StepContext) -> torch.Tenso
     Runs with cycle 0 (no colour hold but the source hold: the finish runs once per save)."""
     was, ctx.cycle, ctx.finishing = ctx.cycle, 0, ctx.cycle
     try:
-        if transparent_gaps(recipe):   # the last step's gaps become transparent: (N, 4, H, W)
-            from .kernels import gap_alpha
-            y = run_steps(x, recipe.finish[:-1], ctx, None)
-            step = recipe.finish[-1]
-            if "ramp" in step:
-                from .ramp import resolve
-                step = resolve(step, ramp_cycle(ctx))
-            z = run_steps(y, [step], ctx, None)
-            if recipe.land_on_source and (z.shape[-1], z.shape[-2]) != (ctx.src.width, ctx.src.height):
-                raise RecipeError(TRANSPARENT_LANDING)
-            a = gap_alpha(step, y.shape[-2], y.shape[-1], z.shape[-2], z.shape[-1]).to(z)
-            return torch.cat([z, a.expand(z.shape[0], 1, -1, -1)], 1)
         return run_steps(x, recipe.finish, ctx, ctx.src if recipe.land_on_source else None,
                          land_method=recipe.land_method)
     finally:
         ctx.cycle, ctx.finishing = was, None
-
-
-TRANSPARENT_LANDING = ("transparent gaps end the finish, so the frames can't be resized after them: "
-                       "make the gaps step end at the source size, or turn off landing on the source size")
-
-
-def transparent_gaps(recipe: Recipe) -> bool:
-    """The finish ends with a gaps step whose gaps are transparent: the saved
-    frames get an alpha channel (passes are colour only until then)."""
-    f = recipe.finish
-    return bool(f) and f[-1].get("op") == "resize" and f[-1].get("method") == "gaps" and bool(f[-1].get("transparent"))
 
 
 # ------------------------------------------------------------- output
@@ -1129,11 +1167,13 @@ class Checkpoints:
     # ------------------------------------------------------------- frames
     def stage_u8(self, x: torch.Tensor) -> np.ndarray:
         """The 8-bit codes kept for frames x (exact: they're rounded to 8 bits already)."""
-        return to_uint8(self.transfer.decode(x) if self.linear else x)
+        if not self.linear:
+            return to_uint8(x)
+        return to_uint8(torch.cat([self.transfer.decode(x[:, :3]), x[:, 3:]], 1))   # the alpha as it is
 
     def to_tensor(self, u8: np.ndarray, device) -> torch.Tensor:
         x = torch.from_numpy(np.ascontiguousarray(u8)).to(device).permute(0, 3, 1, 2).float() / 255.0
-        return self.transfer.encode(x) if self.linear else x
+        return torch.cat([self.transfer.encode(x[:, :3]), x[:, 3:]], 1) if self.linear else x
 
     def _file(self, name: str, shape=None):
         if name not in self._mm:
@@ -1472,10 +1512,6 @@ def check_pattern(recipe: Recipe, src: Size, models=None) -> tuple[dict, set]:
                           "give a cycle a step with a fixed size, like the loop size")
     if sim["too_big"]:
         raise RecipeError(f"frames would get bigger than {MAX_GROWTH}x the source's pixels inside the loop")
-    if transparent_gaps(recipe) and recipe.land_on_source:
-        rows, fend = walk_steps(recipe.finish, sim["end"], src, sim["loop"], _scale_lookup(models))
-        if (fend.width, fend.height) != (src.width, src.height):
-            raise RecipeError(TRANSPARENT_LANDING)
     # the lead-in: one whole frame at its biggest size, a few times over, must fit in memory
     need = sim["lead_biggest"] * 3 * 4 * LEAD_COPIES
     if need > total_ram_bytes() * LEAD_RAM_SHARE:
@@ -1938,6 +1974,13 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
         frames = frames[:frame_limit]
     w0, h0, icc = probe(frames[0])
     src = Size(w0, h0)
+    # alpha "keep": sources with an alpha channel keep it through the pass
+    # (follow_alpha); the code says so, so such a pass isn't taken for one without
+    from .imageio import load_alpha, load_rgba
+    keeps_alpha = recipe.alpha == "keep" and load_alpha(frames[0]) is not None
+    if keeps_alpha != recipe.alpha_kept:
+        recipe = copy.copy(recipe)
+        recipe.alpha_kept = keeps_alpha
     curves, warn = curves_from_icc(icc)
     transfer = Transfer(curves)
 
@@ -2005,6 +2048,13 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
                       hold_space=recipe.hold_space, hold_strength=recipe.hold_strength, hold_block=recipe.hold_block, hold_detail=recipe.hold_detail,
                       hold_ramp=recipe.hold_ramp, soft_clip=recipe.soft_clip, hold_detail_mode=recipe.hold_detail_mode,
                       hold_alpha=recipe.hold_alpha, hold_black=recipe.hold_black)
+    # with the alpha kept, the hold leaves out what's less than half visible
+    load_src = load_rgba if keeps_alpha else load_frame
+    hold_alpha = recipe.hold_alpha or (50 if keeps_alpha else 0)
+    ctx.hold_alpha = hold_alpha
+    if keeps_alpha:
+        _log("the sources have an alpha channel: it's kept through the pass (each step works on the colour, "
+             "the alpha follows its size), and the saved frames have it")
     from .nesteps import for_device
     ctx.ne = for_device(device, getattr(models, "weights_dir", None))
 
@@ -2153,8 +2203,7 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
 
     # hold_alpha / hold_black: which source pixels the hold counts (source_seen),
     # at up to SEEN_REF_W; kept in .work/ for resuming
-    if (recipe.hold_alpha or recipe.hold_black) and recipe.hold_method in ("source", "classic") and recipe.holds_colour():
-        from .imageio import load_alpha
+    if (hold_alpha or recipe.hold_black) and recipe.hold_method in ("source", "classic") and recipe.holds_colour():
         sw = min(SEEN_REF_W, w0)
         sh = max(1, round(sw * h0 / w0))
         sfile = work.path / f"srcseen-k{recipe.hold_black}.npy"
@@ -2173,7 +2222,7 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
             alphas = 0
             for i in range(0, n, chunk):
                 arrs = [a for a, _icc in rd.map(load_frame, frames[i:i + chunk])]
-                als = list(rd.map(load_alpha, frames[i:i + chunk])) if recipe.hold_alpha else [None] * len(arrs)
+                als = list(rd.map(load_alpha, frames[i:i + chunk])) if hold_alpha else [None] * len(arrs)
                 alphas += sum(a is not None for a in als)
                 s = np.stack([source_seen(a, al, recipe.hold_black) for a, al in zip(arrs, als)])[:, None]
                 xs = torch.from_numpy(s).to(device).float() / 255.0
@@ -2182,13 +2231,13 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
             r.flush()
             del r
             ctx.src_seen = np.load(sfile, mmap_mode="r")
-            what = ([f"less than {recipe.hold_alpha}% visible" + ("" if alphas else " (none of the sources has an alpha channel)")]
-                    if recipe.hold_alpha else []) + ([f"black (below level {recipe.hold_black})"] if recipe.hold_black else [])
+            what = ([f"less than {hold_alpha}% visible" + ("" if alphas else " (none of the sources has an alpha channel)")]
+                    if hold_alpha else []) + ([f"black (below level {recipe.hold_black})"] if recipe.hold_black else [])
             _log(f"colour hold: leaving out source pixels {' or '.join(what)} ({time.time() - t1:.1f} s)")
 
     def lead_in_marks(i, x):
         """The reference of the lead-in's output for frames i.. (stored values)."""
-        a = (x.detach().clamp(0, 1) * 255).round().to(torch.uint8).permute(0, 2, 3, 1).cpu().numpy()
+        a = (x[:, :3].detach().clamp(0, 1) * 255).round().to(torch.uint8).permute(0, 2, 3, 1).cpu().numpy()
         for k in range(a.shape[0]):
             ctx.marks[i + k] = tone_marks(a[k])
 
@@ -2221,7 +2270,8 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
     # frames exactly: lossless, nothing in the finish, 8-bit codes as stored
     # (checked on every batch; if they ever differ the stretch runs again, kept raw)
     exact = write and saves_exact(recipe)
-    need = work_bytes(recipe, src, n, models, cycles=cycles, exact=exact)
+    alpha_share = 4 / 3 if keeps_alpha or recipe.makes_alpha() else 1   # work copies with a 4th channel
+    need = int(work_bytes(recipe, src, n, models, cycles=cycles, exact=exact) * alpha_share)
 
     def space_check(need):
         if write and need:
@@ -2249,7 +2299,7 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
         """Frames i.. of the batch at stage a (a future): the source when a < 0."""
         names = frames[i:min(n, i + bs)]
         if a < 0:
-            return [loader.submit(load_frame, p) for p in names]
+            return [loader.submit(load_src, p) for p in names]
         if copying:   # the detail hold copies from the source frames: theirs for the batch too
             ctx_luma[i] = loader.submit(lambda: source_luma([load_frame(p)[0] for p in names]))
         if work.state["src"]["kind"] == "raw":
@@ -2263,7 +2313,7 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
                 if not f.exists():
                     raise RecipeError(f"{f.name} is missing from {d.name}, the saved loop this pass continues "
                                       "from: put it back, or delete the pass folder's .work to start over")
-                out.append(load_frame(f)[0])
+                out.append(load_as_saved(f))
             return np.stack(out)
         return loader.submit(from_saved)
 
@@ -2339,7 +2389,7 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
     if marks_missing:   # a pass resumed without its marks (started before they were kept): the lead-in again
         _log(f"running the lead-in again on {marks_missing} frames for the colour hold's reference")
         for i in range(0, marks_missing, chunk):
-            arrs = [arr for arr, _icc in loader.map(load_frame, frames[i:min(marks_missing, i + chunk)])]
+            arrs = [arr for arr, _icc in loader.map(load_src, frames[i:min(marks_missing, i + chunk)])]
             if copying:
                 ctx.src_luma = (i, source_luma(arrs))
             lead_in_marks(i, lead_in_chunked(arrs, recipe, ctx, chunk, device, lock, first=i))
@@ -2442,7 +2492,7 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
                 work.state["to"] = None
                 work.state.pop("dst", None)
                 work._save()
-                space_check(work_bytes(recipe, src, n, models, cycles=cycles, exact=False))
+                space_check(int(work_bytes(recipe, src, n, models, cycles=cycles, exact=False) * alpha_share))
                 continue
             if a < 0:
                 if ctx.loop is not None:
