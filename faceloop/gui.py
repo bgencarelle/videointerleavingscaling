@@ -2140,7 +2140,7 @@ class App:
                 d = json.loads(p.read_text(encoding="utf-8"))
                 r = Recipe.from_dict(d)
                 info[p.stem] = {"ident": r.ident(), "iterations": r.iterations, "save_every": r.save_every}
-                raw[p.stem] = d
+                raw[p.stem] = {k: v for k, v in d.items() if k != "name"}   # each is named after its preset: not a difference
             except Exception:
                 info[p.stem] = {"ident": None}
         # the nearest other preset (fewest differences that change the pixels),
@@ -2164,12 +2164,18 @@ class App:
     def api_preset_compare(self, body):
         """What differs between two presets (recipe.recipe_differences)."""
         from .recipe import recipe_differences
-        a, b = (json.loads((self.presets_dir / (_safe_name(body[k]) + ".json")).read_text(encoding="utf-8"))
-                for k in ("a", "b"))
+        a, b = ({k2: v for k2, v in json.loads((self.presets_dir / (_safe_name(body[k]) + ".json")).read_text(encoding="utf-8")).items()
+                 if k2 != "name"} for k in ("a", "b"))   # names: the presets' own, not a difference
         return {"differences": recipe_differences(a, b)}
 
     def api_preset_load(self, body):
-        return json.loads((self.presets_dir / (_safe_name(body["name"]) + ".json")).read_text())
+        """A preset's recipe, named after the preset: its name is what the
+        pass folders and saved loops are called (a preset saved or renamed
+        before this kept the name it was first made with)."""
+        name = _safe_name(body["name"])
+        rec = json.loads((self.presets_dir / (name + ".json")).read_text())
+        rec["name"] = name
+        return rec
 
     def api_preset_save(self, body):
         """mode "new" (the default) only makes a preset that doesn't exist yet;
@@ -2189,6 +2195,7 @@ class App:
             raise ValueError(f"unknown save mode {mode!r}")
         self.presets_dir.mkdir(exist_ok=True)
         rec = {k: v for k, v in body["recipe"].items() if k not in ("code", "slug", "version")}
+        rec["name"] = name   # the preset's name is its recipe's name (folders, saved loops)
         (self.presets_dir / f"{name}.json").write_text(json.dumps(rec, indent=2), encoding="utf-8")
         return {"name": name}
 
@@ -2201,7 +2208,13 @@ class App:
             raise ValueError(f"there's no preset called \"{old}\"")
         if new != old and dst.exists():
             raise ValueError(f"there's already a preset called \"{new}\"")
-        src.rename(dst)
+        rec = json.loads(src.read_text(encoding="utf-8"))
+        rec["name"] = new
+        tmp = dst.with_suffix(".tmp")
+        tmp.write_text(json.dumps(rec, indent=2), encoding="utf-8")
+        os.replace(tmp, dst)
+        if dst != src:
+            src.unlink()
         return {"name": new}
 
     def api_preset_delete(self, body):
