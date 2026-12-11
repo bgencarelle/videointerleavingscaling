@@ -44,6 +44,14 @@ def load_frame(path: Path) -> tuple[np.ndarray, bytes | None]:
     return arr, icc
 
 
+def load_alpha(path: Path) -> np.ndarray | None:
+    """(H, W) uint8 alpha of an image, or None when it has none."""
+    with Image.open(path) as im:
+        if im.mode in ("RGBA", "LA", "PA", "RGBa", "La") or "transparency" in im.info:
+            return np.asarray(im.convert("RGBA"), dtype=np.uint8)[..., 3].copy()
+    return None
+
+
 def probe(path: Path) -> tuple[int, int, bytes | None]:
     with Image.open(path) as im:
         return im.width, im.height, im.info.get("icc_profile")

@@ -58,6 +58,7 @@ def total_ram_bytes() -> int:
 # ------------------------------------------------------------- steps
 HOLD_GRID = 8   # colour hold: block averages over blocks of 8 pixels at the smaller size the step meets
 SOURCE_REF_W = 192   # the source hold's reference: each source frame area-scaled to this width (run_pass)
+SEEN_REF_W = 512   # hold_alpha / hold_black: which source pixels the hold counts, at up to this width
 DETAIL_REF_W = 512   # the detail hold's reference: each source frame's lightness at up to this width
 DETAIL_GAIN_MAX = 1.5   # the detail hold changes a block's detail by at most this factor a step
 HOLD_ROUNDS = 4
@@ -90,7 +91,9 @@ def hold_colour(y: torch.Tensor, x: torch.Tensor, ctx, stored: bool = False,
     mask: (1, 1, h, w) of y, 1 where it shows, 0 where it is see-through
     (transparent gaps): the block averages are of what shows, and only that
     is corrected, so the hold doesn't brighten the picture to make up for
-    gaps nobody sees."""
+    gaps nobody sees. With hold_alpha / hold_black (ctx.src_seen) the same
+    goes for the source's see-through or black areas: they're left out of
+    both sides' averages and left as they are."""
     source = ctx.hold_method == "source" and ctx.src_ref is not None
     if ctx.cycle < 1 and not source:   # in cycles: the lead-in and finish run once, nothing piles up
         return y
@@ -101,6 +104,10 @@ def hold_colour(y: torch.Tensor, x: torch.Tensor, ctx, stored: bool = False,
     # cycle, and with WebP 60 cycles crushed a quarter of a face to black)
     lin = ctx.light == "linear" and not stored and not source
     hy, wy = y.shape[-2:]
+    seen = _seen(ctx, y.shape[0], hy, wy, y.device)
+    if seen is not None:
+        mask = seen if mask is None else seen * mask
+    n_x = None   # the share of each block counted on the reference's side
     if source:
         ref = np.array(ctx.src_ref[ctx.frame0:ctx.frame0 + y.shape[0]], dtype=np.float32)
         ref = torch.from_numpy(ref).to(y.device)
@@ -108,14 +115,16 @@ def hold_colour(y: torch.Tensor, x: torch.Tensor, ctx, stored: bool = False,
             ref = _orient(ref, st)
         cw = max(1, min(x.shape[-1], wy, ref.shape[-1]) // ctx.hold_block)
         ch = max(1, round(cw * hy / wy))
-        lo_x = ctx.resizer.resize(ref, cw, ch, "area")
+        m_x = None if seen is None else _seen(ctx, y.shape[0], ref.shape[-2], ref.shape[-1], y.device)
+        lo_x, n_x = _block_means(ctx, ref, m_x, cw, ch)
         del ref
         Y = tr.decode(y) if lin else y
     else:
         X, Y = (tr.decode(x), tr.decode(y)) if lin else (x, y)
         cw = max(1, min(X.shape[-1], wy) // ctx.hold_block)
         ch = max(1, round(cw * hy / wy))
-        lo_x = ctx.resizer.resize(X, cw, ch, "area")
+        m_x = None if seen is None else _seen(ctx, y.shape[0], X.shape[-2], X.shape[-1], y.device)
+        lo_x, n_x = _block_means(ctx, X, m_x, cw, ch)
         del X
     # a few rounds: the smooth (bilinear) correction and clipping at black and
     # white leave some of the difference the first time; steps that pile up
@@ -124,14 +133,23 @@ def hold_colour(y: torch.Tensor, x: torch.Tensor, ctx, stored: bool = False,
     if s <= 0:
         return tr.encode(Y) if lin else Y
     y0 = Y.clone() if s < 1 else None
-    shown = None if mask is None else ctx.resizer.resize(mask, cw, ch, "area").clamp_min_(1e-6)
+    shown = None if mask is None else ctx.resizer.resize(mask, cw, ch, "area")
+    # blocks with (next to) nothing counted on either side aren't held
+    ok = None if shown is None and n_x is None else \
+        ((shown if shown is not None else 1.0) > 1e-3) & ((n_x if n_x is not None else 1.0) > 1e-3)
+    if ok is not None:
+        ok = ok.float()
+        spread = F.interpolate(ok, size=(hy, wy), mode="bilinear", align_corners=False).clamp_min_(1e-6)
     for _ in range(HOLD_ROUNDS):
         if mask is None:
             lo_y = ctx.resizer.resize(Y, cw, ch, "area")
         else:   # the average of what shows
-            lo_y = ctx.resizer.resize(Y * mask, cw, ch, "area").div_(shown)
+            lo_y = ctx.resizer.resize(Y * mask, cw, ch, "area").div_(shown.clamp_min(1e-6))
         diff = _held_part(lo_x, lo_y, ctx.hold_space, tr, lin)   # always all rounds: frames stay independent of their batch
-        corr = F.interpolate(diff, size=(hy, wy), mode="bilinear", align_corners=False)
+        if ok is None:
+            corr = F.interpolate(diff, size=(hy, wy), mode="bilinear", align_corners=False)
+        else:   # spread from the blocks that are held only, so the picture next to a left-out area gets all of it
+            corr = F.interpolate(diff * ok, size=(hy, wy), mode="bilinear", align_corners=False).div_(spread)
         if mask is not None:
             corr = corr.mul_(mask)
         Y = Y.add_(corr).clamp_(0, 1)   # in place: frames here can be big
@@ -139,6 +157,40 @@ def hold_colour(y: torch.Tensor, x: torch.Tensor, ctx, stored: bool = False,
     if y0 is not None:   # only part of the way back
         Y = y0.add_(Y.sub_(y0).mul_(s))
     return tr.encode(Y) if lin else Y
+
+
+def _block_means(ctx, x: torch.Tensor, m: torch.Tensor | None, cw: int, ch: int):
+    """x's block averages (cw x ch blocks) of the pixels m counts (all
+    without m), and the share counted (None without m)."""
+    if m is None:
+        return ctx.resizer.resize(x, cw, ch, "area"), None
+    n = ctx.resizer.resize(m, cw, ch, "area")
+    return ctx.resizer.resize(x * m, cw, ch, "area").div_(n.clamp_min(1e-6)), n
+
+
+def _seen(ctx, n: int, h: int, w: int, device) -> torch.Tensor | None:
+    """(n, 1, h, w) 1 where the hold counts a pixel, 0 where it leaves it out
+    (hold_alpha / hold_black): the batch's frames' ctx.src_seen, turned as the
+    frames are, at h x w, against the threshold. None when nothing is left out."""
+    if ctx.src_seen is None:
+        return None
+    a = torch.from_numpy(np.array(ctx.src_seen[ctx.frame0:ctx.frame0 + n], dtype=np.float32) / 255.0).to(device)
+    for st in ctx.undo:
+        a = _orient(a, st)
+    if a.shape[-2:] != (h, w):
+        a = ctx.resizer.resize(a, w, h, "area" if w * h < a.shape[-1] * a.shape[-2] else "bilinear")
+    t = ctx.hold_alpha / 100 if ctx.hold_alpha else 0.5
+    return (a >= t - 0.5 / 255).float()
+
+
+def source_seen(arr: np.ndarray, alpha: np.ndarray | None, black: int) -> np.ndarray:
+    """(H, W) uint8 of one source frame: how much the hold counts each pixel,
+    its alpha (255 without one), 0 where all its channels are below `black`
+    (hold_black; 0: off)."""
+    s = alpha.copy() if alpha is not None else np.full(arr.shape[:2], 255, np.uint8)
+    if black:
+        s[arr.max(-1) < black] = 0
+    return s
 
 
 DETAIL_SIGMA = 1.0   # the detail hold's band: the frame minus a Gaussian blur of this many pixels
@@ -265,6 +317,9 @@ class StepContext:
     soft_clip: int = 0        # resizes: overshoot past black and white rolled off over this many levels (0: cut flat)
     src_detail: object | None = None   # its reference: (n, 1, h, w) source lightness at up to DETAIL_REF_W, stored values
     hold_detail_mode: str = "amount"   # "copy": toward the source's own detail (copy_detail)
+    hold_alpha: int = 0       # source / old-style hold: source pixels less visible than this % are left out (0: off)
+    hold_black: int = 0       # source / old-style hold: source pixels with every channel below this level are left out (0: off)
+    src_seen: object | None = None   # (n, 1, h, w) uint8, up to SEEN_REF_W: how much the hold counts each source pixel (source_seen)
     src_luma: tuple | None = None   # copy mode: (first frame, (n, 1, H, W) float16 source lightness) of the batch running
     marks: object | None = None   # each frame's reference after the lead-in (hold.reference: curves' marks, grey's means)
     check: Callable[[], None] | None = None  # called before every step; may raise to stop
@@ -513,7 +568,7 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
         # steps that work on the stored values drift there; resizes in the light they blend in
         stored = op in ("edi", "xbr", "compress", "chroma", "enhance") or (op == "video" and step["mode"] == "fields")
         mask = None
-        if op == "resize" and step.get("method") == "gaps" and step.get("transparent"):   # hold what shows
+        if op == "resize" and step.get("method") == "gaps":   # hold the pixels, not the gaps
             from .kernels import gap_alpha
             mask = gap_alpha(step, x_in.shape[-2], x_in.shape[-1], x.shape[-2], x.shape[-1]).to(x)[None, None]
         return _held_step(x, x_in, ctx, stored, mask)
@@ -1948,7 +2003,8 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
                       resizer=KernelResizer(), models=models, precision=recipe.precision,
                       colour_hold=recipe.colour_hold, hold_method=recipe.hold_method,
                       hold_space=recipe.hold_space, hold_strength=recipe.hold_strength, hold_block=recipe.hold_block, hold_detail=recipe.hold_detail,
-                      hold_ramp=recipe.hold_ramp, soft_clip=recipe.soft_clip, hold_detail_mode=recipe.hold_detail_mode)
+                      hold_ramp=recipe.hold_ramp, soft_clip=recipe.soft_clip, hold_detail_mode=recipe.hold_detail_mode,
+                      hold_alpha=recipe.hold_alpha, hold_black=recipe.hold_black)
     from .nesteps import for_device
     ctx.ne = for_device(device, getattr(models, "weights_dir", None))
 
@@ -2094,6 +2150,41 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
                 del r
                 ctx.src_detail = np.load(dfile, mmap_mode="r")
                 _log(f"detail hold: the source's lightness of {n} frames at {dw} px for the reference ({time.time() - t1:.1f} s)")
+
+    # hold_alpha / hold_black: which source pixels the hold counts (source_seen),
+    # at up to SEEN_REF_W; kept in .work/ for resuming
+    if (recipe.hold_alpha or recipe.hold_black) and recipe.hold_method in ("source", "classic") and recipe.holds_colour():
+        from .imageio import load_alpha
+        sw = min(SEEN_REF_W, w0)
+        sh = max(1, round(sw * h0 / w0))
+        sfile = work.path / f"srcseen-k{recipe.hold_black}.npy"
+        ctx.src_seen = None
+        try:
+            r = np.load(sfile, mmap_mode="r")
+            if r.shape == (n, 1, sh, sw):
+                ctx.src_seen = r
+        except (OSError, ValueError):
+            pass
+        if ctx.src_seen is None:
+            t1 = time.time()
+            work.path.mkdir(parents=True, exist_ok=True)
+            r = np.lib.format.open_memmap(sfile, mode="w+", dtype=np.uint8, shape=(n, 1, sh, sw))
+            rd = ThreadPoolExecutor(max_workers=4)
+            alphas = 0
+            for i in range(0, n, chunk):
+                arrs = [a for a, _icc in rd.map(load_frame, frames[i:i + chunk])]
+                als = list(rd.map(load_alpha, frames[i:i + chunk])) if recipe.hold_alpha else [None] * len(arrs)
+                alphas += sum(a is not None for a in als)
+                s = np.stack([source_seen(a, al, recipe.hold_black) for a, al in zip(arrs, als)])[:, None]
+                xs = torch.from_numpy(s).to(device).float() / 255.0
+                r[i:i + xs.shape[0]] = ctx.resizer.resize(xs, sw, sh, "area").mul_(255).round_().cpu().numpy().astype(np.uint8)
+            rd.shutdown()
+            r.flush()
+            del r
+            ctx.src_seen = np.load(sfile, mmap_mode="r")
+            what = ([f"less than {recipe.hold_alpha}% visible" + ("" if alphas else " (none of the sources has an alpha channel)")]
+                    if recipe.hold_alpha else []) + ([f"black (below level {recipe.hold_black})"] if recipe.hold_black else [])
+            _log(f"colour hold: leaving out source pixels {' or '.join(what)} ({time.time() - t1:.1f} s)")
 
     def lead_in_marks(i, x):
         """The reference of the lead-in's output for frames i.. (stored values)."""
