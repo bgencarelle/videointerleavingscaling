@@ -159,25 +159,24 @@ def test_transparent_gaps(tmp_path, fmt):
     assert load_frame(next(d.glob("*." + fmt)))[0].shape == (24, 24, 3)
 
 
-def test_transparent_gaps_only_at_the_end():
+def test_transparent_gaps_anywhere():
+    """Frames carry the alpha from the gaps on, so they can be anywhere, and land on the source size."""
     base = {"lead_in": [{"op": "resize", "method": "area", "width": 16}], "finish": [],
             "cycles": {"A": [{"op": "resize", "method": "area", "width": "loop"}]},
             "pattern": ["A"], "iterations": 1, "save_every": 1}
     gaps = {"op": "resize", "method": "gaps", "width": 48, "transparent": True}
-    Recipe.from_dict({**base, "finish": [gaps]}).validate()
-    Recipe.from_dict({**base, "finish": [{**gaps, "width": None, "cell": 4}]}).validate()   # at the same size too
-    for bad in ({**base, "finish": [gaps, {"op": "resize", "method": "area", "width": "source"}]},
-                {**base, "cycles": {"A": [gaps, {"op": "resize", "method": "area", "width": "loop"}]}},
-                {**base, "finish": [{"op": "resize", "method": "bicubic", "width": 48, "transparent": True}]},
+    for ok in ({**base, "finish": [gaps]}, {**base, "finish": [{**gaps, "width": None, "cell": 4}]},
+               {**base, "finish": [gaps, {"op": "resize", "method": "area", "width": "source"}]},
+               {**base, "cycles": {"A": [gaps, {"op": "resize", "method": "area", "width": "loop"}]}},
+               {**base, "lead_in": [{**gaps, "width": None}]}):
+        Recipe.from_dict(ok).validate()
+    for bad in ({**base, "finish": [{"op": "resize", "method": "bicubic", "width": 48, "transparent": True}]},
                 {**base, "finish": [{**gaps, "gradual": {"by": "steps", "amount": 2}}]}):
         with pytest.raises(RecipeError):
             Recipe.from_dict(bad).validate()
     from faceloop.engine import check_pattern
     from faceloop.sizes import Size
-    landing = Recipe.from_dict({**base, "finish": [gaps], "land_on_source": True})
-    with pytest.raises(RecipeError, match="landing"):
-        check_pattern(landing, Size(64, 64))
-    check_pattern(Recipe.from_dict({**base, "finish": [{**gaps, "width": "source"}], "land_on_source": True}), Size(64, 64))
+    check_pattern(Recipe.from_dict({**base, "finish": [gaps], "land_on_source": True}), Size(64, 64))
 
 
 def _slice_like(a, n, op):

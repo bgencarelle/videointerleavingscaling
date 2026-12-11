@@ -153,6 +153,22 @@ def capture_runs(recipe) -> set[int]:
     return {r for per in sheet_runs(recipe).values() for r in per.values()}
 
 
+CHECK = 8   # see-through parts on the sheets: a checkerboard of this many pixels
+
+
+def on_checks(im: Image.Image) -> Image.Image:
+    """RGB: a frame with alpha over a grey checkerboard, so its see-through
+    parts show as such; one without, as it is."""
+    if im.mode not in ("RGBA", "LA", "PA") and "transparency" not in im.info:
+        return im.convert("RGB")
+    im = im.convert("RGBA")
+    y, x = np.mgrid[:im.height, :im.width]
+    board = np.where(((y // CHECK + x // CHECK) % 2)[..., None] == 0, 104, 152).astype(np.uint8).repeat(3, -1)
+    bg = Image.fromarray(board, "RGB")
+    bg.paste(im, mask=im.getchannel("A"))
+    return bg
+
+
 class ContactRecorder:
     """Pass to run_pass(on_contact=...). Keeps captures on disk across batches."""
     per_run = True   # run_pass passes run=<cycle number> with each capture
@@ -249,7 +265,7 @@ def build_sheet(cdir: Path, labels: list[str] | None, title: str = "") -> Image.
         return None
     names = sorted(files)
     cols = sorted({k for v in files.values() for k in v})
-    ims = {n: {c: Image.open(files[n][c]).convert("RGB") for c in cols if c in files[n]} for n in names}
+    ims = {n: {c: on_checks(Image.open(files[n][c])) for c in cols if c in files[n]} for n in names}
     zooms = {n: Zoom([ims[n][c] for c in sorted(ims[n])]) for n in names}
     # column widths from the frames that have each column, and the zooms
     widths = {}

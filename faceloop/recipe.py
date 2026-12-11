@@ -310,6 +310,8 @@ class Recipe:
     hold_detail_mode: str = "amount"   # "amount": the frame's own detail scaled to the source's amount; "copy": toward the source's own detail
     hold_alpha: int = 0             # source / old-style hold: source pixels less visible than this % are left out (0: off)
     hold_black: int = 0             # source / old-style hold: source pixels with every channel below this level are left out (0: off; 1: pure black)
+    alpha: str = "keep"             # sources with an alpha channel: "keep" it through the pass (engine.follow_alpha) | "drop" it
+    alpha_kept: bool = False        # set for a pass whose sources have an alpha it keeps: part of the code, never saved
     hold_ramp: dict | None = None   # source / old-style hold: {"to": %, "cycles": n}, the strength reaching that by cycle n
     soft_clip: int = 0              # resizes: overshoot past black and white rolled off over this many levels (0: cut flat)
 
@@ -329,7 +331,7 @@ class Recipe:
             d["cycles"] = {k: tools(use_twins(split_landing(v))) for k, v in d["cycles"].items()}
         known = {"lead_in", "cycles", "pattern", "iterations", "save_every", "finish",
                  "rounding", "light", "precision", "output", "name", "land_on_source", "land_method",
-                 "colour_hold", "hold_method", "soft_clip", *HOLD_DEFAULTS}
+                 "colour_hold", "hold_method", "soft_clip", "alpha", *HOLD_DEFAULTS}
         extra = set(d) - known - {"version", "code", "slug", "engine", "source"}
         if extra:
             raise RecipeError(f"unknown recipe keys: {sorted(extra)}")
@@ -352,6 +354,7 @@ class Recipe:
             land_on_source=bool(d.get("land_on_source", True)),
             land_method=d.get("land_method", "area"),
             soft_clip=d.get("soft_clip", 0),
+            alpha=d.get("alpha", "keep"),
         )
         r.hold_method, r.colour_hold = _hold_as_saved(d)
         for k, v in HOLD_DEFAULTS.items():
@@ -380,6 +383,7 @@ class Recipe:
             "colour_hold": self.colour_hold,
             **{k: getattr(self, k) for k in HOLD_DEFAULTS},
             "soft_clip": self.soft_clip,
+            "alpha": self.alpha,
             "rounding": self.rounding,
             "light": self.light,
             "precision": self.precision,
@@ -462,6 +466,8 @@ class Recipe:
         if not isinstance(self.hold_black, int) or isinstance(self.hold_black, bool) or not 0 <= self.hold_black <= HOLD_BLACK_MAX:
             raise RecipeError(f"hold_black: source pixels with every channel below this level are left out of the hold: "
                               f"0 (off), 1 (pure black) to {HOLD_BLACK_MAX}")
+        if self.alpha not in ("keep", "drop"):
+            raise RecipeError("alpha is keep (sources with an alpha channel keep it through the pass) or drop")
         if self.hold_block not in HOLD_BLOCKS:
             raise RecipeError(f"hold_block must be one of {', '.join(map(str, HOLD_BLOCKS))}")
         if not isinstance(self.colour_hold, int) or isinstance(self.colour_hold, bool) or not 1 <= self.colour_hold <= WINDOW_MAX:
@@ -550,9 +556,6 @@ class Recipe:
                 if "transparent" in s:
                     if s.get("method") != "gaps" or not isinstance(s["transparent"], bool):
                         raise RecipeError(f"{where}: transparent (true or false) is only for gaps")
-                    if s["transparent"] and where.split(" (")[0] != f"finish step {len(self.finish)}":
-                        raise RecipeError(f"{where}: transparent gaps only work as the finish's last step: passes carry "
-                                          "colour only, so anything after them would blend the gaps into the picture")
                     if s["transparent"] and s.get("gradual"):
                         raise RecipeError(f"{where}: transparent gaps are done in one go (no gradual)")
                 if w is None and s.get("method") != "gaps":
@@ -726,6 +729,8 @@ class Recipe:
             **({"colour_hold": self._hold_ident()} if self.holds_colour() else {}),
             # absent when off (the default) so old codes stay
             **({"soft_clip": self.soft_clip} if self.soft_clip else {}),
+            # only a pass that keeps its sources' alpha: the same pass without it keeps its code
+            **({"alpha": "kept"} if self.alpha_kept else {}),
         }
 
     def hold_strength_at(self, cycle: int) -> int:
@@ -754,6 +759,11 @@ class Recipe:
         return {k: getattr(self, k) for k, v in HOLD_DEFAULTS.items()
                 if getattr(self, k) != v and (k != "hold_detail" or self.hold_method == "source")
                 and (k != "hold_detail_mode" or (self.hold_method == "source" and self.hold_detail))}
+
+    def makes_alpha(self) -> bool:
+        """A step gives the frames see-through parts (transparent gaps)."""
+        from .engine import makes_alpha
+        return any(makes_alpha(s) for _, s in self.all_steps())
 
     def holds_colour(self) -> bool:
         """Any step or cycle the colour hold runs on: the old-style hold runs
@@ -797,6 +807,8 @@ class Recipe:
             flags.append("rlin")
         if self.light == "encoded":
             flags.append("enc")
+        if self.alpha_kept:
+            flags.append("rgba")
         if self.precision == "fp32" and self.model_ids():   # half precision is the default
             flags.append("f32")
         if self.holds_colour():
@@ -1036,7 +1048,7 @@ _FIELD_LABEL = {"name": "name", "iterations": "cycles total", "save_every": "sav
                 "land_on_source": "ends at the source size", "land_method": "lands on the source size with", "hold_method": "colour hold",
                 "colour_hold": "curves hold levels", "hold_space": "what the hold holds", "hold_strength": "hold strength",
                 "hold_block": "hold block size", "hold_detail": "detail hold", "hold_detail_mode": "detail hold mode", "hold_ramp": "hold strength ramp",
-                "hold_alpha": "hold leaves out source pixels less visible than (%)", "hold_black": "hold leaves out source pixels darker than level", "soft_clip": "soft clip", "rounding": "rounding", "light": "plain resizes",
+                "alpha": "the sources' alpha", "hold_alpha": "hold leaves out source pixels less visible than (%)", "hold_black": "hold leaves out source pixels darker than level", "soft_clip": "soft clip", "rounding": "rounding", "light": "plain resizes",
                 "precision": "AI models", "output": "saved as"}
 _NO_PIXELS = {"name", "iterations", "save_every"}   # change how long and how often, not what a cycle makes
 

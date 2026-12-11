@@ -224,6 +224,10 @@
       <span id="webpOpts"><label class="muted">quality <input id="outQ" class="num" type="number" min="0" max="100" step="1" style="width:56px" data-def="95"></label>
       <label class="muted" title="a slower, sharper colour conversion: thin coloured edges stay crisp"><input type="checkbox" id="outSharp" data-def="1"> sharp colour edges (sharp_yuv)</label></span></div>
     <div class="hint">WebP files are much smaller and at q95 with sharp_yuv look the same; lower quality saves smaller files but adds WebP's own blocks to every saved frame. PNG keeps every value exactly.</div>
+    <div class="row"><label class="f">Alpha</label>
+      <select id="alpha" data-def="keep"><option value="keep">kept: sources with an alpha channel keep it</option><option value="drop">dropped: colour only</option></select>
+      <span class="muted" id="alphaNote"></span></div>
+    <div class="hint">With the alpha kept, every step still works on the colour, as always; the see-through parts follow each step's size (hard-pixel resizes copy them exactly, everything else scales them smoothly), the colour hold leaves out what's less than half visible (or what you set under the hold), and the saved frames have the alpha (WebP keeps it exact beside the lossy colour). Transparent gaps add to it anywhere; steps after them soften their edges. The folder name says <b>rgba</b> when a pass keeps an alpha. Dropped: the alpha is ignored, as passes always did.</div>
    </section>
    <section>
     <h2>Pass settings <small class="muted">for the whole pass</small></h2>
@@ -1097,7 +1101,7 @@ let state = {
   pattern: ["A"], iterations: 200, save_every: 25,
   finish: [{op: "resize", method: "bicubic", width: "source"}],
   land_on_source: true,
-  rounding: "srgb", light: "encoded", colour_hold: 3, hold_method: "source", hold_space: "rgb", hold_strength: 100, hold_block: 8, hold_detail: 0, hold_detail_mode: "amount", hold_alpha: 0, hold_black: 0, hold_ramp: null, soft_clip: 0, precision: "fp16", output: {format: "webp", quality: 95, sharp_yuv: true},
+  rounding: "srgb", light: "encoded", colour_hold: 3, hold_method: "source", hold_space: "rgb", hold_strength: 100, hold_block: 8, hold_detail: 0, hold_detail_mode: "amount", hold_alpha: 0, hold_black: 0, hold_ramp: null, soft_clip: 0, alpha: "keep", precision: "fp16", output: {format: "webp", quality: 95, sharp_yuv: true},
 };
 let preview = null;
 
@@ -1106,7 +1110,7 @@ function recipe() {
           cycles: Object.fromEntries(Object.entries(state.cycles).map(([k, v]) => [k, withRampStarts(v)])), pattern: state.pattern,
           iterations: state.iterations, save_every: state.save_every, finish: withRampStarts(state.finish),
           land_on_source: state.land_on_source, ...(state.land_on_source && state.land_method && state.land_method !== "area" ? {land_method: state.land_method} : {}), rounding: state.rounding, light: state.light, hold_method: state.hold_method, colour_hold: state.colour_hold,
-          hold_space: state.hold_space, hold_strength: state.hold_strength, hold_block: state.hold_block, hold_detail: state.hold_detail, hold_detail_mode: state.hold_detail_mode || "amount", hold_alpha: state.hold_alpha || 0, hold_black: state.hold_black || 0, hold_ramp: state.hold_ramp, soft_clip: state.soft_clip, precision: "fp16", output: state.output};
+          hold_space: state.hold_space, hold_strength: state.hold_strength, hold_block: state.hold_block, hold_detail: state.hold_detail, hold_detail_mode: state.hold_detail_mode || "amount", hold_alpha: state.hold_alpha || 0, hold_black: state.hold_black || 0, hold_ramp: state.hold_ramp, soft_clip: state.soft_clip, alpha: state.alpha || "keep", precision: "fp16", output: state.output};
 }
 
 function defaultStep(op) {
@@ -1218,10 +1222,8 @@ function stepHTML(s, i, n) {
       <select data-k="gap_at" title="where each gap sits: after each pixel (right and bottom edges) or before it (left and top edges)">${[["end", "gap after"], ["start", "gap first"]].map(([v, t]) => `<option ${(s.gap_at || "end") === v ? "selected" : ""} value="${v}">${t}</option>`).join("")}</select>
       ${s.transparent ? "" : `<label class="muted" title="the gaps' grey level: 0 black, 255 white">level
         <input data-k="gap_level" type="number" min="0" max="255" step="1" style="width:60px" value="${s.gap_level ?? 0}"></label>`}
-      ${(() => { const last = state.finish.length && state.finish[state.finish.length - 1] === s;
-        return `<label class="muted" title="${last ? "the gaps are see-through: the saved frames get an alpha channel (PNG, or WebP with its alpha kept exact)"
-          : "only the finish's last step can make its gaps see-through: a pass is colour only until it's saved, so anything after the gaps would blend them into the picture"}">
-          <input type="checkbox" data-k="transparent" ${s.transparent ? "checked" : ""} ${last || s.transparent ? "" : "disabled"}> transparent</label>`; })()}`;
+      <label class="muted" title="the gaps are see-through: the frames get an alpha channel from here on, saved with them (PNG, or WebP with its alpha kept exact). Steps after this one work on the colour and move the alpha along; ones that blend (smooth resizes, AI models) soften the gaps' edges, more each cycle">
+        <input type="checkbox" data-k="transparent" ${s.transparent ? "checked" : ""}> transparent</label>`;
     if (s.method === "perceptual") f += `
       <label class="muted" title="patch size in the small image; 2 is the paper's">patch
         <select data-k="patch">${[2, 3, 4].map(k => `<option ${(s.patch || 2) === k ? "selected" : ""} value="${k}">${k}×${k}</option>`).join("")}</select></label>`;
@@ -1707,6 +1709,7 @@ function render() {
   $("#holdSpace").value = state.hold_space; $("#holdStrength").value = state.hold_strength; $("#holdBlock").value = state.hold_block;
   $("#holdAlpha").value = state.hold_alpha || 0; $("#holdBlack").value = String(state.hold_black || 0);
   $("#softClip").value = state.soft_clip;
+  $("#alpha").value = state.alpha || "keep";
   $("#holdRampTo").value = state.hold_ramp ? state.hold_ramp.to : ""; $("#holdRampBy").value = state.hold_ramp ? state.hold_ramp.cycles : "";
   $("#holdDetail").value = state.hold_detail; $("#holdDetailMode").value = state.hold_detail_mode || "amount"; $("#holdDetailL").style.display = state.hold_method === "source" ? "" : "none";
   $("#format").value = state.output.format;
@@ -1909,6 +1912,7 @@ function bind() {
   };
   $("#holdSpace").onchange = e => { state.hold_space = e.target.value; changed(); };
   $("#softClip").onchange = e => { state.soft_clip = +e.target.value; changed(); };
+  $("#alpha").onchange = e => { state.alpha = e.target.value; changed(); };
   const holdRamp = () => {   // both set: a ramp; either empty: none
     const to = parseInt($("#holdRampTo").value), by = parseInt($("#holdRampBy").value);
     if (isNaN(to)) { state.hold_ramp = null; $("#holdRampBy").value = ""; }
@@ -2059,7 +2063,7 @@ function loadRecipe(r) {
   state = {name: r.name || "", lead_in: r.lead_in, cycles: r.cycles, pattern: r.pattern,
            iterations: r.iterations, save_every: r.save_every, finish: r.finish || [],
            land_on_source: r.land_on_source !== false, land_method: r.land_method || "area", rounding: r.rounding || "srgb", light: r.light || "linear", ...holdAsSaved(r),
-           hold_space: r.hold_space || "rgb", hold_strength: r.hold_strength ?? 100, hold_block: r.hold_block || 8, hold_detail: r.hold_detail || 0, hold_detail_mode: r.hold_detail_mode || "amount", hold_alpha: r.hold_alpha || 0, hold_black: r.hold_black || 0, hold_ramp: r.hold_ramp || null, soft_clip: r.soft_clip || 0, precision: "fp16",
+           hold_space: r.hold_space || "rgb", hold_strength: r.hold_strength ?? 100, hold_block: r.hold_block || 8, hold_detail: r.hold_detail || 0, hold_detail_mode: r.hold_detail_mode || "amount", hold_alpha: r.hold_alpha || 0, hold_black: r.hold_black || 0, hold_ramp: r.hold_ramp || null, soft_clip: r.soft_clip || 0, alpha: r.alpha || "keep", precision: "fp16",
            output: r.output || {format: "webp", quality: 95, sharp_yuv: true}};
   render();
 }
@@ -2070,7 +2074,9 @@ async function loadSource() {
   try {
     const i = await api("/api/source", {path: p});
     $("#srcInfo").textContent = `${i.frames} frames · ${i.width}×${i.height} · ${i.profile ? "colour profile embedded" : "no colour profile (treated as sRGB)"} · ${i.first} … ${i.last}`
-      + (i.chained ? ` · output of an earlier pass: results filed under ${i.label}` : "");
+      + (i.chained ? ` · output of an earlier pass: results filed under ${i.label}` : "")
+      + (i.alpha ? " · with an alpha channel" : "");
+    $("#alphaNote").textContent = i.alpha ? "this source has an alpha channel" : "this source has no alpha channel (nothing to keep)";
     $("#srcInfo").className = "muted";
   } catch (e) { $("#srcInfo").textContent = e.message; $("#srcInfo").className = "err"; }
   changed();
