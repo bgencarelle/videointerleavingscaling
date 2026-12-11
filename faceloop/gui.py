@@ -700,6 +700,8 @@ class App:
         self._speed_lock = threading.Lock()
         self.matte_job: MatteJob | None = None
         self._matte_lock = threading.Lock()
+        self.convert_job = None            # convert.ConvertJob
+        self._convert_lock = threading.Lock()
         self.restart = {"state": "idle", "message": "", "boot": BOOT_ID}
         self._restart_lock = threading.Lock()
         self._session_lock = threading.Lock()
@@ -1442,7 +1444,7 @@ class App:
                           body.get("keep_suffix") or "float", body.get("cut_suffix") or "face",
                           self._matte_clean(body), self._matte_number(body), body.get("dest") or None)
 
-    MATTE_KEYS = ("matte", "parent", "keep_suffix", "cut_suffix", "format", "effort", "clean", "number", "number_from",
+    MATTE_KEYS = ("matte", "parent", "keep_suffix", "cut_suffix", "format", "effort", "quality", "clean", "number", "number_from",
                   "recover", "skip_done", "test", "dest")
     MATTE_DESTS = 3   # destinations remembered for the menu
 
@@ -1477,10 +1479,65 @@ class App:
                 raise ValueError("a matte run is going already; stop it first")
             p = self._matte_plan(body)
             self.matte_job = MatteJob(p, fmt=body.get("format", "webp95"), recover=bool(body.get("recover")),
-                                      effort=int(body.get("effort", 1)),
+                                      effort=int(body.get("effort", 1)), quality=int(body.get("quality") or 90),
                                       skip_done=body.get("skip_done", True), test=int(body.get("test") or 0),
                                       log=lambda m: self.logbook.add(m, "mattes")).start()
             return self.matte_job.status()
+
+    # ---------------------------------------------------------- convert a folder
+    CONVERT_KEYS = ("src", "kind", "quality", "scale", "overwrite", "full_chroma")
+
+    def _convert_plan(self, body) -> dict:
+        from . import convert
+        return convert.plan(body.get("src", ""), body.get("kind", "sbs"), body.get("quality"), body.get("scale", 100),
+                            full_chroma=bool(body.get("full_chroma")))
+
+    def api_convert_check(self, body):
+        """What converting the folder would do (frames, size on disk, where
+        to); the settings are remembered for next time."""
+        s = self.settings.read()
+        s["convert"] = {k: body[k] for k in self.CONVERT_KEYS if k in body}
+        self.settings.write(s)
+        return self._convert_plan(body)
+
+    def api_convert_preview(self, body):
+        """The folder's middle frame as it is and converted at a few
+        qualities (as data: URLs), with each one's size and what the whole
+        folder would come to."""
+        import base64
+        from . import convert
+        p = self._convert_plan(body)
+        qs = sorted({int(q) for q in (body.get("qualities") or (70, 80, 90)) if 1 <= int(q) <= 100})[:5]
+        frame = Path(p["middle"])
+        mime = {"jpg": "image/jpeg", "webp": "image/webp"}
+        orig = frame.read_bytes()
+        omime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}[frame.suffix.lower()]
+        tries = convert.preview(str(frame), p["kind"], qs, p["scale"], p["full_chroma"])
+        per = p["bytes"] / p["frames"]   # the folder's average frame, to scale each try to the whole folder
+        return {**p, "frame": str(frame.relative_to(p["src"])),
+                "original": {"bytes": len(orig), "data": f"data:{omime};base64," + base64.b64encode(orig).decode()},
+                "tries": [{"quality": t["quality"], "bytes": t["bytes"],
+                           "folder_bytes": round(t["bytes"] / max(1, len(orig)) * per * p["frames"]),
+                           "data": f"data:{mime[convert.EXT[p['kind']]]};base64," + base64.b64encode(t["data"]).decode()}
+                          for t in tries]}
+
+    def api_convert_start(self, body):
+        from .convert import ConvertJob
+        with self._convert_lock:
+            if self.convert_job and self.convert_job.state == "running":
+                raise ValueError("a conversion is going already; stop it first")
+            self.convert_job = ConvertJob(self._convert_plan(body), overwrite=bool(body.get("overwrite")),
+                                          log=lambda m: self.logbook.add(m, "convert")).start()
+            return self.convert_job.status()
+
+    def api_convert_status(self, _q):
+        st = self.convert_job.status() if self.convert_job else {"state": "idle"}
+        return {**st, "saved": self.settings.read().get("convert") or {}}
+
+    def api_convert_cancel(self, _body):
+        if self.convert_job:
+            self.convert_job.cancel()
+        return {"ok": True}
 
     def api_matte_status(self, _q):
         return self.matte_job.status() if self.matte_job else {"state": "idle"}
@@ -2258,6 +2315,7 @@ GET_ROUTES = {"/api/models": "api_models", "/api/settings": "api_settings", "/ap
               "/api/log": "api_log", "/api/frames": "api_frames", "/api/try/status": "api_try_status",
               "/api/models/engines": "api_model_engines", "/api/results/size": "api_results_size",
               "/api/update/status": "api_update_status", "/api/matte/status": "api_matte_status",
+              "/api/convert/status": "api_convert_status",
               "/api/dirs": "api_dirs", "/api/check/status": "api_check_status",
               "/api/speedtest/status": "api_speedtest_status"}
 POST_ROUTES = {"/api/pick_folder": "api_pick_folder", "/api/source": "api_source", "/api/session": "api_session",
@@ -2278,6 +2336,8 @@ POST_ROUTES = {"/api/pick_folder": "api_pick_folder", "/api/source": "api_source
                "/api/results/note": "api_results_note", "/api/results/delete": "api_results_delete",
                "/api/reveal": "api_reveal", "/api/update": "api_update", "/api/patch": "api_patch",
                "/api/quit": "api_quit",
+               "/api/convert/check": "api_convert_check", "/api/convert/preview": "api_convert_preview",
+               "/api/convert/start": "api_convert_start", "/api/convert/cancel": "api_convert_cancel",
                "/api/matte/check": "api_matte_check", "/api/matte/recheck": "api_matte_recheck", "/api/matte/start": "api_matte_start",
                "/api/matte/cancel": "api_matte_cancel"}
 

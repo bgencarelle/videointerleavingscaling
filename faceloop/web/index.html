@@ -395,7 +395,9 @@
      <input id="mtNumberFrom" class="num" type="number" min="0" value="24" style="width:64px">
      <span class="muted" style="font-family:var(--mono)" id="mtNumberEg"></span></div>
    <div class="row"><label class="f">Save as</label>
-     <select id="mtFormat"><option value="webp95" selected>WebP, 95%</option><option value="webp">WebP, lossless</option><option value="png">PNG</option></select>
+     <select id="mtFormat"><option value="webp95" selected>WebP, 95%</option><option value="webp">WebP, lossless</option><option value="png">PNG</option><option value="sbs" title="JPEG has no alpha: each frame twice as wide, the colour on the left and the matte as grey on the right (white = kept), for players and VJ software that take packed alpha">JPEG, side by side (colour | matte)</option></select>
+     <label class="muted" id="mtQualityL" style="display:none" title="JPEG quality: 90 looks like the original; 80 is about a third smaller">quality
+       <input id="mtQuality" class="num" type="number" min="1" max="100" value="90" style="width:60px"></label>
      <label class="muted" id="mtEffortL" title="WebP 95% only: how hard the encoder works. 0 is fastest (files about 8% bigger); 1 is about as small as 4 and much faster">effort
        <select id="mtEffort"><option value="0">0 fastest</option><option value="1" selected>1</option><option value="2">2</option><option value="4">4 smallest</option></select></label>
      <label class="muted"><input type="checkbox" id="mtSkip" checked> skip frames already done</label>
@@ -428,6 +430,34 @@
    <h2>Check</h2>
    <div class="row muted" id="mtSummary"></div>
    <table><thead><tr><th>Folder</th><th>Frames</th><th>Size</th><th>Status</th><th>Saves to</th></tr></thead><tbody id="mtBody"></tbody></table>
+  </section>
+  <section>
+   <h2>Convert a folder <small class="muted">smaller files, or side-by-side JPEGs for players without alpha; every folder under it too</small></h2>
+   <div class="row"><label class="f">Folder</label>
+     <input class="path" id="cvSrc" placeholder="frames to convert (PNG, JPEG, WebP), e.g. a parentfloat/ from above">
+     <button id="cvPick">Choose…</button></div>
+   <div class="row"><label class="f">Convert to</label>
+     <select id="cvKind"><option value="sbs">JPEG, side by side (colour | alpha)</option><option value="jpg">JPEG (alpha dropped: over black)</option><option value="webp">WebP, smaller (alpha kept exact)</option></select>
+     <label class="muted">quality <input id="cvQ" class="num" type="number" min="1" max="100" value="90" style="width:60px"></label>
+     <label class="muted">size <select id="cvScale"><option value="100">100%</option><option value="75">75%</option><option value="50">50%</option><option value="25">25%</option></select></label>
+     <label class="muted" id="cvChromaL" title="JPEG normally keeps colour at half resolution. Full resolution (4:4:4) keeps the picture's colour from tinting the first few columns of the matte next to the seam, and keeps saturated edges sharp; files are about half as big again"><input type="checkbox" id="cvChroma"> full colour detail</label>
+     <label class="muted"><input type="checkbox" id="cvOver"> convert again what's done already</label></div>
+   <div class="row"><label class="f">Saves to</label><span class="muted" style="font-family:var(--mono)" id="cvOut">—</span></div>
+   <div class="row"><button id="cvCheck">Check</button><button id="cvCompare" title="the folder's middle frame as it is and at three qualities, with the size each would make the folder">Compare qualities</button>
+     <button class="primary" id="cvStart" disabled>Convert</button><button id="cvStop" style="display:none">Stop</button><span class="muted" id="cvNote"></span></div>
+   <div class="row" id="cvBarRow" style="display:none"><progress id="cvBar" value="0" max="1" style="flex:1"></progress></div>
+   <div id="cvCmp" style="display:none">
+     <div class="row" id="cvCmpBtns" style="gap:6px;flex-wrap:wrap"></div>
+     <div class="row muted" style="margin:2px 0 6px"><label><input type="checkbox" id="cvActual"> actual size (otherwise fit)</label>
+       <span>flip between them with the buttons, or the ← → keys while the picture has the pointer over it</span></div>
+     <div id="cvView" style="max-height:72vh;overflow:auto;border:1px solid var(--line);border-radius:6px;background:#111"><img id="cvImg" style="display:block;max-width:100%"></div>
+   </div>
+   <div class="hint"><b>Side by side</b>: each JPEG is twice as wide, the colour on the left and the alpha as grey on the right (white = kept), as
+     VJ and media-server software and some players read "packed alpha"; frames without alpha get a white right half. Saved to
+     <span style="font-family:var(--mono)">folder_sbs/</span> with the same folders inside. <b>JPEG</b> drops the alpha (composited over black).
+     <b>WebP</b> compresses the colour at the quality you set and keeps the alpha exact, as blocky matte edges show long before blocky colour.
+     For pictures like these, about 80 is where most people stop seeing a difference and 85–90 is safe; flat gradients and fine grain show
+     it first. Convert once, from the best copy you have: each lossy save adds its own damage. Colour profiles are kept; the originals aren't touched.</div>
   </section>
 </div>
 
@@ -2984,7 +3014,7 @@ function mtBody() {
   return {matte: $("#mtMatte").value.trim(), parent: $("#mtParent").value.trim(), dest: MT_DEST,
           keep_suffix: $("#mtKeep").value.trim() || "float", cut_suffix: $("#mtCut").value.trim() || "face",
           number: $("#mtNumber").checked, number_from: Math.max(0, Math.floor(+$("#mtNumberFrom").value || 0)),
-          format: $("#mtFormat").value, effort: +$("#mtEffort").value,
+          format: $("#mtFormat").value, effort: +$("#mtEffort").value, quality: Math.max(1, Math.min(100, +$("#mtQuality").value || 90)),
           clean: [Math.max(0, Math.min(254, +$("#mtLo").value || 0)), Math.max(1, Math.min(255, $("#mtHi").value === "" ? 255 : +$("#mtHi").value))], recover: $("#mtRecover").checked, skip_done: $("#mtSkip").checked,
           test: Math.max(0, +$("#mtTest").value || 0)};
 }
@@ -3119,7 +3149,11 @@ function bindMattes() {
   $("#mtCleanDef").onclick = () => { $("#mtLo").value = 8; $("#mtHi").value = 247; mtStale(); };
   $("#mtCheck").onclick = mtCheck;
   $("#mtRecheck").onclick = mtRecheck;
-  $("#mtFormat").onchange = () => $("#mtEffortL").style.display = $("#mtFormat").value === "webp95" ? "" : "none";
+  $("#mtFormat").onchange = () => {
+    $("#mtEffortL").style.display = $("#mtFormat").value === "webp95" ? "" : "none";
+    $("#mtQualityL").style.display = $("#mtFormat").value === "sbs" ? "" : "none";
+  };
+  bindConvert();
   $("#mtStart").onclick = async () => {
     const b = mtBody();
     if (!b.skip_done && !await ask("Frames already cut will be written again. Go on?", "Cut")) return;
@@ -3128,12 +3162,99 @@ function bindMattes() {
   };
   $("#mtStop").onclick = () => api("/api/matte/cancel", {}).catch(e => say(e.message));
 }
+// ------------------------------------------------------------------ convert a folder
+let cvTimer = null, CV_TRIES = [], CV_LOADED = false;
+const CV_Q = {sbs: 90, jpg: 90, webp: 85};
+function cvBody() {
+  return {src: $("#cvSrc").value.trim(), kind: $("#cvKind").value, quality: Math.max(1, Math.min(100, +$("#cvQ").value || CV_Q[$("#cvKind").value])),
+          scale: +$("#cvScale").value, overwrite: $("#cvOver").checked, full_chroma: $("#cvChroma").checked};
+}
+function cvStale() { $("#cvStart").disabled = true; $("#cvOut").textContent = "—"; }
+async function cvCheck() {
+  cvStale();
+  if (!$("#cvSrc").value.trim()) { $("#cvNote").textContent = "choose a folder"; return null; }
+  let p; try { p = await api("/api/convert/check", cvBody()); } catch (e) { $("#cvNote").textContent = e.message; return null; }
+  $("#cvOut").textContent = p.out;
+  $("#cvNote").textContent = `${p.frames} frames in ${p.folders} folder${p.folders === 1 ? "" : "s"}, ${fmtBytes(p.bytes)}` +
+    (p.done ? ` · ${p.done} converted already${$("#cvOver").checked ? " (done again)" : " (skipped)"}` : "");
+  $("#cvStart").disabled = false;
+  return p;
+}
+function cvPick(i) {
+  const t = CV_TRIES[i]; if (!t) return;
+  $("#cvImg").src = t.data;
+  document.querySelectorAll("[data-cvi]").forEach(b => b.classList.toggle("on", +b.dataset.cvi === i));
+  $("#cvCmp").dataset.i = i;
+}
+async function cvCompare() {
+  $("#cvNote").textContent = "converting one frame at three qualities…";
+  const b = cvBody(), q = b.quality;
+  const qs = [...new Set([70, 80, 90, q].filter(x => x >= 1 && x <= 100))].sort((a, c) => a - c);
+  let r; try { r = await api("/api/convert/preview", {...b, qualities: qs}); } catch (e) { $("#cvNote").textContent = e.message; return; }
+  CV_TRIES = [{label: `original · ${fmtBytes(r.original.bytes)}`, data: r.original.data, quality: null},
+              ...r.tries.map(t => ({label: `${t.quality} · ${fmtBytes(t.bytes)} (folder ≈ ${fmtBytes(t.folder_bytes)})`, data: t.data, quality: t.quality}))];
+  $("#cvCmpBtns").innerHTML = CV_TRIES.map((t, i) => `<button class="small" data-cvi="${i}" title="${t.quality ? "click to use this quality" : "the frame as it is now"}">${esc(t.label)}</button>`).join("");
+  document.querySelectorAll("[data-cvi]").forEach(btn => btn.onclick = () => {
+    const i = +btn.dataset.cvi; cvPick(i);
+    if (CV_TRIES[i].quality) { $("#cvQ").value = CV_TRIES[i].quality; cvCheck(); }
+  });
+  $("#cvCmp").style.display = "";
+  cvPick(Math.max(1, CV_TRIES.findIndex(t => t.quality === q)));
+  $("#cvNote").textContent = `${r.frame}: the folder is ${fmtBytes(r.bytes)} now (${r.frames} frames)`;
+  $("#cvOut").textContent = r.out; $("#cvStart").disabled = false;
+}
+async function cvPoll() {
+  let st; try { st = await api("/api/convert/status"); } catch (e) { return; }
+  if (!CV_LOADED) {
+    CV_LOADED = true;
+    const s = st.saved || {};
+    if (s.src) $("#cvSrc").value = s.src;
+    if (s.kind) $("#cvKind").value = s.kind;
+    if (s.quality) $("#cvQ").value = s.quality;
+    if (s.scale) $("#cvScale").value = s.scale;
+    $("#cvChroma").checked = !!s.full_chroma;
+    cvChromaShow();
+  }
+  const run = st.state === "running";
+  $("#cvStop").style.display = run ? "" : "none";
+  $("#cvBarRow").style.display = st.state === "idle" ? "none" : "";
+  if (st.state === "idle") { clearInterval(cvTimer); return; }
+  $("#cvBar").max = st.total || 1; $("#cvBar").value = st.done;
+  $("#cvNote").textContent = run ? `${st.done} / ${st.total} frames · ${st.speed} frames/s` + (st.eta ? ` · about ${st.eta} s left` : "") :
+    st.message + (st.converted ? ` · ${fmtBytes(st.bytes_in)} → ${fmtBytes(st.bytes_out)} (${Math.round(st.bytes_out * 100 / Math.max(1, st.bytes_in))}%)` : "") +
+    (st.error_count ? ` · ${st.error_count} failed (see the Log)` : "");
+  if (!run) { clearInterval(cvTimer); $("#cvStart").disabled = false; }
+}
+function cvChromaShow() { $("#cvChromaL").style.display = $("#cvKind").value === "webp" ? "none" : ""; }
+function cvShow() { clearInterval(cvTimer); cvTimer = setInterval(cvPoll, 800); cvPoll(); }
+function bindConvert() {
+  $("#cvPick").onclick = async () => { const p = await pickFolder("Folder to convert", $("#cvSrc").value.trim()); if (p) { $("#cvSrc").value = p; cvCheck(); } };
+  $("#cvSrc").oninput = cvStale;
+  $("#cvKind").onchange = () => { $("#cvQ").value = CV_Q[$("#cvKind").value]; $("#cvCmp").style.display = "none"; cvChromaShow(); if ($("#cvSrc").value.trim()) cvCheck(); };
+  ["#cvQ", "#cvScale", "#cvOver", "#cvChroma"].forEach(id => $(id).onchange = () => { if ($("#cvSrc").value.trim()) cvCheck(); });
+  $("#cvCheck").onclick = cvCheck;
+  $("#cvCompare").onclick = cvCompare;
+  $("#cvActual").onchange = () => $("#cvImg").style.maxWidth = $("#cvActual").checked ? "none" : "100%";
+  $("#cvView").tabIndex = 0;
+  $("#cvView").onmouseenter = () => $("#cvView").focus({preventScroll: true});
+  $("#cvView").onkeydown = e => {
+    const i = +($("#cvCmp").dataset.i || 0);
+    if (e.key === "ArrowRight") { cvPick(Math.min(CV_TRIES.length - 1, i + 1)); e.preventDefault(); }
+    if (e.key === "ArrowLeft") { cvPick(Math.max(0, i - 1)); e.preventDefault(); }
+  };
+  $("#cvStart").onclick = async () => {
+    const p = await cvCheck(); if (!p) return;
+    try { await api("/api/convert/start", cvBody()); } catch (e) { say(e.message); return; }
+    $("#cvStart").disabled = true; cvShow();
+  };
+  $("#cvStop").onclick = () => api("/api/convert/cancel", {}).catch(e => say(e.message));
+}
 function mtShow() {
   const saved = MT_SAVED; MT_SAVED = null;   // the folders last checked, filled in once
   if (saved) {
     // a format saved before there was an effort setting is only the old default (lossless): WebP 95% instead
     if (saved.effort === undefined) delete saved.format;
-    for (const [k, id] of [["matte", "#mtMatte"], ["parent", "#mtParent"], ["keep_suffix", "#mtKeep"], ["cut_suffix", "#mtCut"], ["format", "#mtFormat"], ["effort", "#mtEffort"], ["test", "#mtTest"]])
+    for (const [k, id] of [["matte", "#mtMatte"], ["parent", "#mtParent"], ["keep_suffix", "#mtKeep"], ["cut_suffix", "#mtCut"], ["format", "#mtFormat"], ["effort", "#mtEffort"], ["quality", "#mtQuality"], ["test", "#mtTest"]])
       if (saved[k] !== undefined && saved[k] !== "") $(id).value = saved[k];
     if (saved.recover !== undefined) $("#mtRecover").checked = !!saved.recover;
     if (Array.isArray(saved.clean)) { $("#mtLo").value = saved.clean[0]; $("#mtHi").value = saved.clean[1]; }
@@ -3146,6 +3267,7 @@ function mtShow() {
     mtDestFill();
   }
   clearInterval(mtTimer); mtTimer = setInterval(mtPoll, 700); mtPoll();
+  cvShow();
 }
 
 // ------------------------------------------------------------------ tabs + start
