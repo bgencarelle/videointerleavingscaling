@@ -1125,6 +1125,8 @@ class Controls:
         self._run = threading.Event()
         self._run.set()
         self.stop_requested = False
+        self.stop_after_save = False     # stop once the next save point is written (the queue's "Stop after next save")
+        self.stopped_at_save = None      # the saved loop's folder name, when it stopped that way
 
     def pause(self):
         self._run.clear()
@@ -2297,6 +2299,11 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
             if meter is not None and meter.line(b):
                 _log(f"drift at {save_dir(folder, b, stem).name}: {meter.line(b)}")
             a = b
+            if controls.stop_after_save and write and a < recipe.iterations:   # asked for: this save is enough for now
+                controls.stopped_at_save = save_dir(folder, b, stem).name
+                _log(f"stopped after saving {controls.stopped_at_save}, as asked; continuing runs cycles "
+                     f"{a + 1}–{recipe.iterations} from there")
+                raise StopRequested()
         progress.frames_done = n
         if write:
             (folder / ".done.json").write_text(json.dumps({"code": recipe.code(), "iterations": recipe.iterations}))
@@ -2308,7 +2315,8 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
         except Exception as e:  # noqa: BLE001
             _log(f"couldn't keep the last frames: {e}")
         st = work.state
-        _log(f"stopped in {what}; it continues from frame {st['done'] + 1 if st.get('to') is not None else 1} of {n}")
+        if controls.stopped_at_save is None:
+            _log(f"stopped in {what}; it continues from frame {st['done'] + 1 if st.get('to') is not None else 1} of {n}")
     finally:
         stop.watch(None)
         activity.watch(None)

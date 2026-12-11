@@ -2418,8 +2418,11 @@ async function loadQueue() {
          : (j.estimate ? `<span class="muted">estimate ${esc(j.estimate.text)}, ${esc(j.estimate.disk)}</span>` : ""));
     const btn = (a, t) => `<button class="small" data-q="${a}" data-id="${j.id}">${t}</button>`;
     let b = "";
-    if (j.status === "running") b = btn("pause", "Pause") + btn("stop", "Stop");
-    else if (j.status === "paused") b = btn("resume", "Resume") + btn("stop", "Stop");
+    const afterSave = j.stop_after_save
+      ? `<button class="small on" data-q="after_save_off" data-id="${j.id}" title="it will stop once the next save is written; click to let it run on">Stopping after next save ✓</button>`
+      : `<button class="small" data-q="after_save" data-id="${j.id}" title="let it finish the cycles up to the next save, write that saved loop, then stop (stopped, not done: Continue runs the rest from there)">Stop after next save</button>`;
+    if (j.status === "running") b = btn("pause", "Pause") + afterSave + btn("stop", "Stop");
+    else if (j.status === "paused") b = btn("resume", "Resume") + afterSave + btn("stop", "Stop");
     else {
       if (["stopped", "failed", "done"].includes(j.status)) b += j.status === "done"
         ? `<button class="small" data-q="requeue" data-id="${j.id}" title="queue it again: as when a pass continues, frames already finished are skipped">Run again</button>`
