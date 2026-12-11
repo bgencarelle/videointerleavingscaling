@@ -178,3 +178,81 @@ def test_transparent_gaps_only_at_the_end():
     with pytest.raises(RecipeError, match="landing"):
         check_pattern(landing, Size(64, 64))
     check_pattern(Recipe.from_dict({**base, "finish": [{**gaps, "width": "source"}], "land_on_source": True}), Size(64, 64))
+
+
+def _slice_like(a, n, op):
+    """What a slice script does: removes every other band of n columns (L, R)
+    or rows (U, D), the first band (L, U) or the second (R, D)."""
+    axis = 1 if op in "LR" else 0
+    idx = np.arange(a.shape[axis])
+    return np.take(a, idx[(idx // n) % 2 == (1 if op in "LU" else 0)], axis=axis)
+
+
+@pytest.mark.parametrize("n", [1, 3, 4])
+def test_drop_in_bands_one_way(n):
+    a = np.random.default_rng(n).integers(0, 256, (3, 16 * n, 12 * n)).astype(np.float32) / 255
+    x = torch.from_numpy(a)[None]
+    for op, lines, keep in (("R", "columns", "first"), ("L", "columns", "last"), ("D", "rows", "first"), ("U", "rows", "last")):
+        w, h = (6 * n, 16 * n) if lines == "columns" else (12 * n, 8 * n)
+        y = R.resize(x, w, h, "drop", keep=keep, band=n)
+        assert np.array_equal(y[0].numpy(), _slice_like(a.transpose(1, 2, 0), n, op).transpose(2, 0, 1)), (op, n)
+    assert (weights_1d(30, 11, "drop", band=4).sum(1) == 1).all()   # bands that don't fit: still single pixels
+    assert set(R.resize(x, 5 * n, 7, "drop", band=n).flatten().tolist()) <= set(a.flatten().tolist())
+
+
+def test_a_pass_dropping_columns(tmp_path):
+    from faceloop.engine import plan_sizes
+    from faceloop.sizes import Size
+    src = tmp_path / "src"
+    src.mkdir()
+    a = np.random.default_rng(5).integers(0, 256, (12, 16, 3)).astype(np.uint8)
+    Image.fromarray(a).save(src / "f0.png")
+    base = {"lead_in": [], "finish": [], "land_on_source": False, "colour_hold": 0,
+            "pattern": ["A"], "iterations": 1, "save_every": 1, "output": {"format": "png"}}
+
+    def run(steps, name):
+        r = Recipe.from_dict({**base, "cycles": {"A": steps}})
+        r.validate()
+        res = run_pass(r, src, tmp_path / name, device=torch.device("cpu"), batch_size=4)
+        (f,) = [p for d in res.folder.iterdir() if d.is_dir() and d.name.endswith("c0001") for p in d.glob("*.png")]
+        return r, np.asarray(Image.open(f).convert("RGB"))
+
+    drop = {"op": "resize", "method": "drop", "width": 8, "band": 2, "drop_lines": "columns"}
+    r, out = run([drop], "a")
+    assert np.array_equal(out, _slice_like(a, 2, "R"))           # 8 wide, all 12 rows
+    assert "drop2bc8" in r.slug()
+    plan = plan_sizes(r, Size(16, 12))
+    assert plan["saved"] == [8, 12]
+    (row,) = plan["cycles"]["A"]
+    assert (row["width"], row["height"], row["error"]) == (8, 12, 0) and "squashed" in row["note"]
+    _, back = run([drop, {"op": "resize", "method": "nearest", "width": "source"}], "b")   # and stretched back
+    assert back.shape == (12, 16, 3) and np.array_equal(back[:, ::2], out)
+
+
+def test_gap_first():
+    from faceloop.kernels import gap_alpha, grid_gaps
+    x = _img(8, 8)
+    y = grid_gaps(x, cell=4, gap=2, lines="rows", gap_at="start")   # a mask script's U with 2: rows 0-1, 4-5 gone
+    assert (y[..., 0:2, :] == 0).all() and (y[..., 4:6, :] == 0).all()
+    assert torch.equal(y[..., 2:4, :], x[..., 2:4, :]) and torch.equal(y[..., 6:8, :], x[..., 6:8, :])
+    assert gap_mask(2, 6, 1, start=True) == [False, True, True, False, True, True]
+    g = R.resize(x[..., :2, :2], 6, 6, "gaps", gap_at="start")
+    assert (g[..., 0, :] == 0).all() and (g[..., :, 3] == 0).all() and torch.equal(g[..., 1:3, 1:3], x[..., :1, :1].expand(1, 3, 2, 2))
+    al = gap_alpha({"gap": 2, "gap_lines": "rows", "cell": 4, "gap_at": "start"}, 8, 8, 8, 8)
+    assert al[:, 0].tolist() == [0, 0, 1, 1, 0, 0, 1, 1]
+    base = {"lead_in": [], "finish": [], "pattern": ["A"], "iterations": 1, "save_every": 1,
+            "cycles": {"A": [{"op": "resize", "method": "gaps", "width": None, "cell": 4, "gap": 2, "gap_lines": "rows",
+                              "gap_at": "start"}]}}
+    r = Recipe.from_dict(base)
+    r.validate()
+    assert "gapc4x2rs" in r.slug()
+    for bad in ({"method": "drop", "width": 8, "gap_at": "start"}, {"method": "gaps", "width": 8, "gap_at": "left"},
+                {"method": "drop", "width": 8, "band": 0}, {"method": "drop", "width": 8, "band": 65},
+                {"method": "bicubic", "width": 8, "band": 2}, {"method": "drop", "width": 8, "drop_lines": "grid"},
+                {"method": "gaps", "width": 8, "drop_lines": "rows"}):
+        with pytest.raises(RecipeError):
+            Recipe.from_dict({**base, "cycles": {"A": [{"op": "resize", **bad}]}}).validate()
+    # written-out defaults are the same recipe
+    same = [{"op": "resize", "method": "drop", "width": 8}, {"op": "resize", "method": "drop", "width": 8, "band": 1,
+                                                          "drop_lines": "both"}]
+    assert len({Recipe.from_dict({**base, "cycles": {"A": [s]}}).code() for s in same}) == 1

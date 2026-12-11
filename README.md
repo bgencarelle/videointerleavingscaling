@@ -543,7 +543,13 @@ A recipe is a JSON file with three parts:
     it keeps the same one every time, so in a loop the picture creeps:
     `first` toward the bottom-right, `last` toward the top-left, half a
     pixel per halving. Enlarging repeats
-    pixels like `nearest`.
+    pixels like `nearest`. `"band": N` (1-64) keeps or drops whole bands
+    of N pixels instead of single ones (a halving: keep N, drop N).
+    `"drop_lines": "columns"` or `"rows"` drops one way only: the width
+    sets the factor and the other side keeps its size, so the picture is
+    squashed until a later resize (or the landing) sizes it back. With
+    `keep` that gives the four ways of a slice: columns or rows, the first
+    band dropped (`last`) or kept (`first`).
   - `gaps` enlarges each pixel into a block with gaps along its right and
     bottom edges, like a screen's pixel grid: `"gap"` pixels wide (1-16,
     default 1), `"gap_level"` 0 (black, default) to 255, `"gap_lines"`
@@ -553,7 +559,10 @@ A recipe is a JSON file with three parts:
     (darker with black ones). With no `width` ("keep the size" in the
     menu) it doesn't resize: it draws the gaps over the frame at its own
     size, the last `"gap"` of every `"cell"` pixels (2-64, default 3),
-    counted from the top-left. `"transparent": true` makes the gaps
+    counted from the top-left. `"gap_at": "start"` puts each gap before
+    its pixels instead (left and top edges; a mask of N rows every 2N from
+    the top is `"cell": 2N, "gap": N, "gap_lines": "rows", "gap_at":
+    "start"`). `"transparent": true` makes the gaps
     see-through: the saved frames get an alpha channel (PNG, or WebP with
     the alpha kept exact; the colour stays lossy). A pass is colour only
     until it's saved, so this works only on the finish's last step, done

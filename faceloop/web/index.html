@@ -767,8 +767,8 @@ const HINT = {
   },
   resize: {
     nearest: "Copies the nearest pixel: blocky, no blending; shrinking skips pixels (aliasing), alternating which one at even factors so the picture stays put.",
-    drop: "Shrinks by removing pixels: the ones kept are copied untouched, nothing is averaged. Always keeps the same one of each group (first or last), so in a loop the picture creeps: keeping the first moves it toward the bottom-right, the last toward the top-left, half a pixel per halving. Enlarging repeats pixels like Nearest.",
-    gaps: "Enlarges each pixel into a block with a gap along its right and bottom edges, like a screen's pixel grid: black (or a grey you set), between rows only (scanlines) or columns only if you like. Needs each pixel to become at least 2 pixels to leave a gap; the gaps darken whatever is shrunk from it later. With “keep the size” it draws the gaps over the frame at its own size instead, every few pixels.",
+    drop: "Shrinks by removing pixels: the ones kept are copied untouched, nothing is averaged. Always keeps the same one of each group (first or last), so in a loop the picture creeps: keeping the first moves it toward the bottom-right, the last toward the top-left, half a pixel per halving. Enlarging repeats pixels like Nearest. In bands of N drops whole bands (halving: keep N, drop N); columns or rows only squashes the picture one way, and a later resize or the landing stretches it back.",
+    gaps: "Enlarges each pixel into a block with a gap along its right and bottom edges, like a screen's pixel grid: black (or a grey you set), between rows only (scanlines) or columns only if you like. Needs each pixel to become at least 2 pixels to leave a gap; the gaps darken whatever is shrunk from it later. With “keep the size” it draws the gaps over the frame at its own size instead, every few pixels. “Gap first” puts them on the left and top edges instead.",
     area: "Averages exactly what each new pixel covers. The cleanest shrink; enlarging gives soft blocks. Invents nothing.",
     bilinear: "Blends the nearest pixels in straight lines: soft.",
     bicubic: "Catmull-Rom / Keys cubic (like Pillow and Photoshop): sharper than bilinear, a thin halo on edges.",
@@ -932,7 +932,7 @@ function turnEffect(s, f, row) {
   const any = [true], same = [false];
   if (s.op === "resize") {
     if (["wavelet53", "wavelet97"].includes(s.method)) return [true, "wavelets split the picture on a grid that starts at the top-left corner"];
-    if (s.method === "gaps") return [true, "the gaps run along each pixel's right and bottom edges"];
+    if (s.method === "gaps") return [true, s.gap_at === "start" ? "the gaps run along each pixel's left and top edges" : "the gaps run along each pixel's right and bottom edges"];
     if (s.method === "drop") {
       if (!row) return [true, "when it shrinks, the pixels it keeps are counted from the top-left corner"];
       return row.width >= row.from[0] && row.height >= row.from[1] && row.width % row.from[0] === 0 && row.height % row.from[1] === 0
@@ -1203,13 +1203,17 @@ function stepHTML(s, i, n) {
         <input data-k="sigma" type="number" min="0.2" max="3" step="0.1" style="width:60px" value="${s.sigma ?? 0.5}"></label>`;
     if (s.method === "drop") f += `
       <label class="muted" title="which pixel of each group is kept">keep
-        <select data-k="keep">${[["first", "the first (top-left)"], ["last", "the last (bottom-right)"]].map(([v, t]) => `<option ${(s.keep || "first") === v ? "selected" : ""} value="${v}">${t}</option>`).join("")}</select></label>`;
+        <select data-k="keep">${[["first", "the first (top-left)"], ["last", "the last (bottom-right)"]].map(([v, t]) => `<option ${(s.keep || "first") === v ? "selected" : ""} value="${v}">${t}</option>`).join("")}</select></label>
+      <label class="muted" title="drop whole bands of this many pixels instead of single pixels (halving with 4: keep 4, drop 4)">in bands of
+        <input data-k="band" type="number" min="1" max="64" step="1" style="width:52px" value="${s.band ?? 1}"> px</label>
+      <select data-k="drop_lines" title="drop both ways, or only columns (the width shrinks) or only rows (the height shrinks); the size sets the factor, the other side stays as it is, so the picture is squashed until a later step or the landing sizes it back">${[["both", "both ways"], ["columns", "columns only"], ["rows", "rows only"]].map(([v, t]) => `<option ${(s.drop_lines || "both") === v ? "selected" : ""} value="${v}">${t}</option>`).join("")}</select>`;
     if (s.method === "gaps") f += `
       ${s.width == null ? `<label class="muted" title="at the frame's own size: a gap in every this many pixels, counted from the top-left">every
         <input data-k="cell" type="number" min="2" max="64" step="1" style="width:52px" value="${s.cell ?? 3}"> px,</label>` : ""}
       <label class="muted" title="gap width in output pixels, along each pixel's right and bottom edges (a block always keeps at least one pixel of its colour)">gap
         <input data-k="gap" type="number" min="1" max="16" step="1" style="width:52px" value="${s.gap ?? 1}"> px</label>
       <select data-k="gap_lines" title="where the gaps go">${[["grid", "grid"], ["rows", "between rows (scanlines)"], ["columns", "between columns"]].map(([v, t]) => `<option ${(s.gap_lines || "grid") === v ? "selected" : ""} value="${v}">${t}</option>`).join("")}</select>
+      <select data-k="gap_at" title="where each gap sits: after each pixel (right and bottom edges) or before it (left and top edges)">${[["end", "gap after"], ["start", "gap first"]].map(([v, t]) => `<option ${(s.gap_at || "end") === v ? "selected" : ""} value="${v}">${t}</option>`).join("")}</select>
       ${s.transparent ? "" : `<label class="muted" title="the gaps' grey level: 0 black, 255 white">level
         <input data-k="gap_level" type="number" min="0" max="255" step="1" style="width:60px" value="${s.gap_level ?? 0}"></label>`}
       ${(() => { const last = state.finish.length && state.finish[state.finish.length - 1] === s;
@@ -1520,6 +1524,9 @@ function renderSteps(el, list, empty = "no steps") {
       else if (k === "sigma") { const v = parseFloat(inp.value); if (v === 0.5 || isNaN(v)) delete s.sigma; else s.sigma = Math.max(0.2, Math.min(3, v)); }
       else if (k === "patch") { if (+inp.value === 2) delete s.patch; else s.patch = +inp.value; }
       else if (k === "keep") { if (inp.value === "first") delete s.keep; else s.keep = inp.value; }
+      else if (k === "band") { const v = parseInt(inp.value, 10); if (v === 1 || isNaN(v)) delete s.band; else s.band = Math.max(1, Math.min(64, v)); }
+      else if (k === "drop_lines") { if (inp.value === "both") delete s.drop_lines; else s.drop_lines = inp.value; }
+      else if (k === "gap_at") { if (inp.value === "end") delete s.gap_at; else s.gap_at = inp.value; }
       else if (k === "gap") { const v = parseInt(inp.value, 10); if (v === 1 || isNaN(v)) delete s.gap; else s.gap = Math.max(1, Math.min(16, v)); }
       else if (k === "cell") { const v = parseInt(inp.value, 10); if (v === 3 || isNaN(v)) delete s.cell; else s.cell = Math.max(2, Math.min(64, v)); }
       else if (k === "gap_level") { const v = parseInt(inp.value, 10); if (!v || isNaN(v)) delete s.gap_level; else s.gap_level = Math.max(0, Math.min(255, v)); }
@@ -1607,8 +1614,8 @@ function renderSteps(el, list, empty = "no steps") {
       if (k === "method" && ["nearest", "drop", "gaps", "area", "dpid", "wavelet53", "wavelet97"].includes(s.method)) { delete s.antialias; dropFP(s); }
       if (k === "method" && s.method !== "dpid") delete s.lambda;
       if (k === "method" && s.method !== "gaussian") delete s.sigma;
-      if (k === "method" && s.method !== "drop") delete s.keep;
-      if (k === "method" && s.method !== "gaps") { delete s.gap; delete s.gap_level; delete s.gap_lines; delete s.cell; delete s.transparent;
+      if (k === "method" && s.method !== "drop") { delete s.keep; delete s.band; delete s.drop_lines; }
+      if (k === "method" && s.method !== "gaps") { delete s.gap; delete s.gap_level; delete s.gap_lines; delete s.gap_at; delete s.cell; delete s.transparent;
         if (s.width == null) s.width = "source"; }   // only gaps can keep the size
       if (k === "method") keepBlur(s);
       if (k === "method" && s.op === "resize" && NO_FP(s.method)) dropFP(s);
