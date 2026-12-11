@@ -511,6 +511,10 @@ def run_op(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
             # a step's input is always whole 8-bit values when rounding in sRGB
             kw["_whole8"] = ctx.rounding == "srgb"
         t = _target(step, src, cur, loop)
+        if t is None and step["method"] == "gaps":   # no size given: gaps at the frame's own size, every `cell` pixels
+            from .kernels import grid_gaps
+            return grid_gaps(x, int(step.get("cell", 3)), int(step.get("gap", 1)), int(step.get("gap_level", 0)),
+                             step.get("gap_lines", "grid"))
         kind = step["method"] if step["method"] in WORK_COPIES else "resize"
         g = step.get("gradual")
         sizes = gradual_sizes(cur, t, g["by"], g["amount"]) if g else [t]

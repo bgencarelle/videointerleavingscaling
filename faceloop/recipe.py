@@ -524,6 +524,14 @@ class Recipe:
                         raise RecipeError(f"{where}: antiring must be 0 (off) to 1 (full)")
                 if "keep" in s and (s.get("method") != "drop" or s["keep"] not in ("first", "last")):
                     raise RecipeError(f"{where}: keep is only for drop: \"first\" or \"last\" pixel of each group")
+                if w is None and s.get("method") != "gaps":
+                    raise RecipeError(f"{where}: a resize needs a width ('source', 'loop' or pixels); only gaps can keep the size")
+                if "cell" in s and (s.get("method") != "gaps" or w is not None):
+                    raise RecipeError(f"{where}: cell is only for gaps that keep the size (no width)")
+                if "cell" in s and not (isinstance(s["cell"], int) and not isinstance(s["cell"], bool) and 2 <= s["cell"] <= 64):
+                    raise RecipeError(f"{where}: cell must be 2 to 64 pixels")
+                if w is None and s.get("method") == "gaps" and s.get("gap", 1) >= s.get("cell", 3):
+                    raise RecipeError(f"{where}: the gap must be smaller than the cell, or nothing of the picture is left")
                 for k, ok in (("gap", lambda v: isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 16),
                               ("gap_level", lambda v: isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 255),
                               ("gap_lines", lambda v: v in GAP_LINES)):
@@ -540,9 +548,9 @@ class Recipe:
                     lam = s.get("lambda", 1.0)
                     if not isinstance(lam, (int, float)) or not (0 <= lam <= 10):
                         raise RecipeError(f"{where}: DPID lambda must be a number from 0 to 10")
-                if w is None:
-                    raise RecipeError(f"{where}: resize needs a width")
                 g = s.get("gradual")
+                if g is not None and w is None:
+                    raise RecipeError(f"{where}: gaps that keep the size do it in one go (no gradual)")
                 if g is not None:
                     from .sizes import GRADUAL_BY
                     a = g.get("amount") if isinstance(g, dict) else None
@@ -846,7 +854,7 @@ def _ident_step(s: dict) -> dict:
     if s.get("op") == "chroma" and s.get("up") == "nearest":   # the default, as before there was a choice
         return {k: v for k, v in s.items() if k != "up"}
     if s.get("op") == "resize" and s.get("method") in ("drop", "gaps"):   # defaults written out or not: the same pixels
-        dflt = {"keep": "first", "gap": 1, "gap_level": 0, "gap_lines": "grid"}
+        dflt = {"keep": "first", "gap": 1, "gap_level": 0, "gap_lines": "grid", "cell": 3}
         return {k: v for k, v in s.items() if dflt.get(k, object()) != v}
     return s
 
@@ -867,7 +875,7 @@ def _plain_step_slug(s: dict) -> str:
         if s["method"] == "drop" and s.get("keep") == "last":
             m += "L"
         if s["method"] == "gaps":
-            m += f"{s.get('gap', 1)}" + ("" if not s.get("gap_level") else f"v{s['gap_level']}") \
+            m += ("" if s.get("width") is not None else f"c{s.get('cell', 3)}x") + f"{s.get('gap', 1)}" + ("" if not s.get("gap_level") else f"v{s['gap_level']}") \
                 + {"grid": "", "rows": "r", "columns": "c"}[s.get("gap_lines", "grid")]
         if s["method"] == "perceptual" and s.get("patch", 2) != 2:
             m += f"p{s['patch']}"

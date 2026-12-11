@@ -768,7 +768,7 @@ const HINT = {
   resize: {
     nearest: "Copies the nearest pixel: blocky, no blending; shrinking skips pixels (aliasing), alternating which one at even factors so the picture stays put.",
     drop: "Shrinks by removing pixels: the ones kept are copied untouched, nothing is averaged. Always keeps the same one of each group (first or last), so in a loop the picture creeps: keeping the first moves it toward the bottom-right, the last toward the top-left, half a pixel per halving. Enlarging repeats pixels like Nearest.",
-    gaps: "Enlarges each pixel into a block with a gap along its right and bottom edges, like a screen's pixel grid: black (or a grey you set), between rows only (scanlines) or columns only if you like. Needs each pixel to become at least 2 pixels to leave a gap; the gaps darken whatever is shrunk from it later.",
+    gaps: "Enlarges each pixel into a block with a gap along its right and bottom edges, like a screen's pixel grid: black (or a grey you set), between rows only (scanlines) or columns only if you like. Needs each pixel to become at least 2 pixels to leave a gap; the gaps darken whatever is shrunk from it later. With “keep the size” it draws the gaps over the frame at its own size instead, every few pixels.",
     area: "Averages exactly what each new pixel covers. The cleanest shrink; enlarging gives soft blocks. Invents nothing.",
     bilinear: "Blends the nearest pixels in straight lines: soft.",
     bicubic: "Catmull-Rom / Keys cubic (like Pillow and Photoshop): sharper than bilinear, a thin halo on edges.",
@@ -1140,7 +1140,8 @@ function widthOptions(s, choices) {
   const then = s.op === "resize" ? "" : "then ";
   const keepLabel = s.op === "xbr" ? "keep the xBR size" : (s.op === "irn" ? "keep the IRN size" : s.op === "vsr" ? "keep the ×4 size"
     : (s.op === "edi" ? "keep the new size" : "keep the model's size"));
-  let h = s.op === "resize" ? "" : opt("keep", keepLabel, s.width == null);
+  let h = s.op === "resize" ? (s.method === "gaps" ? opt("keep", "keep the size (gaps every few pixels)", s.width == null) : "")
+    : opt("keep", keepLabel, s.width == null);
   // the lead-in makes the loop size, so its steps can't aim at it (see forList)
   if (!state.lead_in.includes(s) || s.width === "loop") h += opt("loop", then + "the loop size", s.width === "loop");
   h += opt("source", then + "the source size", s.width === "source");
@@ -1204,6 +1205,8 @@ function stepHTML(s, i, n) {
       <label class="muted" title="which pixel of each group is kept">keep
         <select data-k="keep">${[["first", "the first (top-left)"], ["last", "the last (bottom-right)"]].map(([v, t]) => `<option ${(s.keep || "first") === v ? "selected" : ""} value="${v}">${t}</option>`).join("")}</select></label>`;
     if (s.method === "gaps") f += `
+      ${s.width == null ? `<label class="muted" title="at the frame's own size: a gap in every this many pixels, counted from the top-left">every
+        <input data-k="cell" type="number" min="2" max="64" step="1" style="width:52px" value="${s.cell ?? 3}"> px,</label>` : ""}
       <label class="muted" title="gap width in output pixels, along each pixel's right and bottom edges (a block always keeps at least one pixel of its colour)">gap
         <input data-k="gap" type="number" min="1" max="16" step="1" style="width:52px" value="${s.gap ?? 1}"> px</label>
       <select data-k="gap_lines" title="where the gaps go">${[["grid", "grid"], ["rows", "between rows (scanlines)"], ["columns", "between columns"]].map(([v, t]) => `<option ${(s.gap_lines || "grid") === v ? "selected" : ""} value="${v}">${t}</option>`).join("")}</select>
@@ -1220,7 +1223,7 @@ function stepHTML(s, i, n) {
     if (RINGING.includes(s.method)) f += `
       <select data-k="antiring" title="anti-ringing: clamps each new pixel between the darkest and brightest source pixels it comes from, so the filter can't overshoot at edges (halos, dark rims). In a loop those compound into harsh, over-contrasty edges; 0.75 keeps the contrast and stops the build-up">${[[0, "rings (as designed)"], [0.5, "anti-ring ½"], [0.75, "anti-ring ¾"], [1, "anti-ring full"]].map(([v, t]) => opt(String(v), t, String(s.antiring ?? 0) === String(v))).join("")}</select>`;
     const g = s.gradual;
-    f += `
+    if (!(s.method === "gaps" && s.width == null)) f += `
       <select data-k="gby" title="get to the size in many small resizes with this same filter: its character builds up like copies of copies">${[["", "in one go"], ["px", "in steps of … px"], ["pct", "in steps of … %"], ["steps", "in … steps"]].map(([v, t]) => opt(v, t, (g ? g.by : "") === v)).join("")}</select>`;
     if (g) f += `
       <input data-k="gamt" type="number" style="width:64px" value="${g.amount}" ${g.by === "pct" ? 'min="0.5" max="50" step="0.5"' : g.by === "px" ? 'min="1" step="1"' : 'min="2" max="1000" step="1"'}
@@ -1481,6 +1484,7 @@ function renderSteps(el, list, empty = "no steps") {
         else if (v.startsWith("w:")) s.width = +v.slice(2);
         else s.width = v;
         if (s.width === null && s.op !== "resize") delete s.width;
+        if (s.op === "resize" && s.method === "gaps") { if (s.width !== null) delete s.cell; else delete s.gradual; render(); }   // the cell box comes and goes
         changed(); return;
       }
       if (k === "noaa") { if (inp.checked) s.antialias = false; else delete s.antialias; }
@@ -1512,6 +1516,7 @@ function renderSteps(el, list, empty = "no steps") {
       else if (k === "patch") { if (+inp.value === 2) delete s.patch; else s.patch = +inp.value; }
       else if (k === "keep") { if (inp.value === "first") delete s.keep; else s.keep = inp.value; }
       else if (k === "gap") { const v = parseInt(inp.value, 10); if (v === 1 || isNaN(v)) delete s.gap; else s.gap = Math.max(1, Math.min(16, v)); }
+      else if (k === "cell") { const v = parseInt(inp.value, 10); if (v === 3 || isNaN(v)) delete s.cell; else s.cell = Math.max(2, Math.min(64, v)); }
       else if (k === "gap_level") { const v = parseInt(inp.value, 10); if (!v || isNaN(v)) delete s.gap_level; else s.gap_level = Math.max(0, Math.min(255, v)); }
       else if (k === "gap_lines") { if (inp.value === "grid") delete s.gap_lines; else s.gap_lines = inp.value; }
       else if (k === "iterations") { const v = parseInt(inp.value, 10); if (v === 200 || isNaN(v)) delete s.iterations; else s.iterations = Math.max(10, Math.min(1000, v)); }
@@ -1598,7 +1603,8 @@ function renderSteps(el, list, empty = "no steps") {
       if (k === "method" && s.method !== "dpid") delete s.lambda;
       if (k === "method" && s.method !== "gaussian") delete s.sigma;
       if (k === "method" && s.method !== "drop") delete s.keep;
-      if (k === "method" && s.method !== "gaps") { delete s.gap; delete s.gap_level; delete s.gap_lines; }
+      if (k === "method" && s.method !== "gaps") { delete s.gap; delete s.gap_level; delete s.gap_lines; delete s.cell;
+        if (s.width == null) s.width = "source"; }   // only gaps can keep the size
       if (k === "method") keepBlur(s);
       if (k === "method" && s.op === "resize" && NO_FP(s.method)) dropFP(s);
       if (k === "method" && s.op === "resize") {

@@ -26,6 +26,8 @@ gaps       enlarges with gaps between the pixels: each input pixel becomes
            only between rows (scanlines) or only between columns. A block
            always keeps at least one pixel of its colour, so where a pixel
            becomes only one pixel there's no gap (shrinking: nearest-like).
+           A gaps step with no size keeps the frame's size and draws the
+           gaps every `cell` pixels over it instead (grid_gaps).
 area       exact area-weighted average of the covered input (pixel mixing);
            works both ways and invents nothing
 bilinear   triangle filter
@@ -628,6 +630,16 @@ def gap_mask(n_in: int, n_out: int, gap: int) -> list[bool]:
         g = min(gap, max(0, size - 1))
         out += [True] * (size - g) + [False] * g
     return out[:n_out] + [True] * max(0, n_out - len(out))
+
+
+def grid_gaps(x: torch.Tensor, cell: int = 3, gap: int = 1, level: int = 0, lines: str = "grid") -> torch.Tensor:
+    """Gaps at the frame's own size: in every `cell` pixels (from the
+    top-left), the last `gap` become `level` (0-255, a stored value)."""
+    h, w = x.shape[-2:]
+    g = min(gap, cell - 1)
+    mx = (torch.arange(w, device=x.device) % cell) < cell - (g if lines in ("grid", "columns") else 0)
+    my = (torch.arange(h, device=x.device) % cell) < cell - (g if lines in ("grid", "rows") else 0)
+    return torch.where(my[:, None] & mx[None, :], x, torch.full_like(x, level / 255.0))
 
 
 def gaps(x: torch.Tensor, width: int, height: int, gap: int = 1, level: int = 0, lines: str = "grid") -> torch.Tensor:
