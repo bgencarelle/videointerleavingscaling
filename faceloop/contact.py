@@ -66,7 +66,9 @@ def step_label(s: dict) -> str:
                 extra.append(f"{s['drop_lines']} only")
         if s["method"] == "gaps":
             extra.append(("" if s.get("width") is not None else f"every {s.get('cell', 3)}px, ") + f"{s.get('gap', 1)}px" + ({"grid": "", "rows": " rows", "columns": " columns"}[s.get("gap_lines", "grid")])
-                         + (f" level {s['gap_level']}" if s.get("gap_level") else "")
+                         + (" picture colour" if s.get("gap_level") == "picture" else f" level {s['gap_level']}" if s.get("gap_level") else "")
+                         + ("" if not s.get("transparent") else ", see-through" if s["transparent"] in (True, 100)
+                            else f", {s['transparent']}% see-through")
                          + (", gap first" if s.get("gap_at") == "start" else ""))
         if s["method"] == "gaussian":
             extra.append(f"σ{s.get('sigma', 0.5):g}")

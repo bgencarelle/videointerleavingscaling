@@ -544,8 +544,9 @@ def _free_gpu(device):
 
 
 def makes_alpha(step: dict) -> bool:
-    """A step that gives frames see-through parts: gaps with transparent gaps."""
-    return step.get("op") == "resize" and step.get("method") == "gaps" and bool(step.get("transparent"))
+    """A step that gives frames see-through parts: gaps with see-through gaps."""
+    from .kernels import see_through
+    return step.get("op") == "resize" and step.get("method") == "gaps" and see_through(step) > 0
 
 
 def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
@@ -556,6 +557,8 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
     rgb, a = (x[:, :3].contiguous(), x[:, 3:].contiguous()) if x.shape[1] == 4 else (x, None)
     del x
     h, w = rgb.shape[-2:]
+    if a is not None and step.get("op") not in ORIENT_OPS:
+        rgb = fill_hidden(rgb, a)
     y = _apply_colour(rgb, step, ctx)
     del rgb
     return torch.cat([y, follow_alpha(a, h, w, y, step, ctx)], 1)
@@ -591,6 +594,28 @@ def follow_alpha(a: torch.Tensor | None, h_in: int, w_in: int, y: torch.Tensor, 
     return a.clamp_(0, 1).mul_(255).round_().div_(255)   # whole levels, as the colour
 
 
+def fill_hidden(rgb: torch.Tensor, a: torch.Tensor) -> torch.Tensor:
+    """The colour under fully see-through pixels (alpha 0) filled in from the
+    visible colour around it, so a step that blends (a shrink, an AI model,
+    the landing) mixes picture into the edges, not the black a matte leaves
+    there. Push-pull: the colour weighted by its alpha, halved down to one
+    pixel, then each level laid over the one below it. Visible pixels, even
+    barely visible ones, keep their colour exactly; where nothing is visible
+    at all, nothing changes."""
+    hidden = a <= 0.5 / 255
+    if not bool(hidden.any()) or bool(hidden.all()):
+        return rgb
+    c, w = [rgb * a], [a]
+    while c[-1].shape[-1] > 1 or c[-1].shape[-2] > 1:
+        c.append(F.avg_pool2d(c[-1], 2, ceil_mode=True, count_include_pad=False))
+        w.append(F.avg_pool2d(w[-1], 2, ceil_mode=True, count_include_pad=False))
+    col = c[-1] / w[-1].clamp_min(1e-12)
+    for ck, wk in zip(reversed(c[:-1]), reversed(w[:-1])):
+        up = F.interpolate(col, size=ck.shape[-2:], mode="bilinear", align_corners=False)
+        col = ck + up * (1 - wk)   # this level's colour over the coarser guess, where it's see-through
+    return torch.where(hidden, col.clamp_(0, 1).mul_(255).round_().div_(255), rgb)
+
+
 def _split(x: torch.Tensor):
     """(colour, alpha or None) of frames x."""
     return (x[:, :3], x[:, 3:]) if x.shape[1] == 4 else (x, None)
@@ -623,8 +648,8 @@ def _apply_colour(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor
         stored = op in ("edi", "xbr", "compress", "chroma", "enhance") or (op == "video" and step["mode"] == "fields")
         mask = None
         if op == "resize" and step.get("method") == "gaps":   # hold the pixels, not the gaps
-            from .kernels import gap_alpha
-            mask = gap_alpha(step, x_in.shape[-2], x_in.shape[-1], x.shape[-2], x.shape[-1]).to(x)[None, None]
+            from .kernels import gap_shown
+            mask = gap_shown(step, x_in.shape[-2], x_in.shape[-1], x.shape[-2], x.shape[-1]).to(x)[None, None]
         return _held_step(x, x_in, ctx, stored, mask)
     return quantize(x, ctx.rounding, ctx.transfer)
 
@@ -648,7 +673,7 @@ def run_op(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
         t = _target(step, src, cur, loop)
         if t is None and step["method"] == "gaps":   # no size given: gaps at the frame's own size, every `cell` pixels
             from .kernels import grid_gaps
-            return grid_gaps(x, int(step.get("cell", 3)), int(step.get("gap", 1)), int(step.get("gap_level", 0)),
+            return grid_gaps(x, int(step.get("cell", 3)), int(step.get("gap", 1)), step.get("gap_level", 0),
                              step.get("gap_lines", "grid"), step.get("gap_at", "end"))
         kind = step["method"] if step["method"] in WORK_COPIES else "resize"
         g = step.get("gradual")
@@ -850,7 +875,8 @@ def run_steps(x: torch.Tensor, steps: list[dict], ctx: StepContext, land: Size |
         ctx.turn, ctx.undo, ctx.recolour, ctx.recolour_in = 0, [], [], None
     if land is not None and (x.shape[-1], x.shape[-2]) != (land.width, land.height):
         rgb, a = _split(x)
-        y = quantize(_kernel(rgb.contiguous(), land, land_method, ctx), ctx.rounding, ctx.transfer)
+        rgb = rgb.contiguous() if a is None else fill_hidden(rgb.contiguous(), a.contiguous())
+        y = quantize(_kernel(rgb, land, land_method, ctx), ctx.rounding, ctx.transfer)
         if a is not None:
             y = torch.cat([y, follow_alpha(a.contiguous(), x.shape[-2], x.shape[-1], y,
                                            {"op": "resize", "method": land_method}, ctx)], 1)

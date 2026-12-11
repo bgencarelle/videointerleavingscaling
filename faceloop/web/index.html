@@ -1220,10 +1220,11 @@ function stepHTML(s, i, n) {
         <input data-k="gap" type="number" min="1" max="16" step="1" style="width:52px" value="${s.gap ?? 1}"> px</label>
       <select data-k="gap_lines" title="where the gaps go">${[["grid", "grid"], ["rows", "between rows (scanlines)"], ["columns", "between columns"]].map(([v, t]) => `<option ${(s.gap_lines || "grid") === v ? "selected" : ""} value="${v}">${t}</option>`).join("")}</select>
       <select data-k="gap_at" title="where each gap sits: after each pixel (right and bottom edges) or before it (left and top edges)">${[["end", "gap after"], ["start", "gap first"]].map(([v, t]) => `<option ${(s.gap_at || "end") === v ? "selected" : ""} value="${v}">${t}</option>`).join("")}</select>
-      ${s.transparent ? "" : `<label class="muted" title="the gaps' grey level: 0 black, 255 white">level
+      <select data-k="gap_colour" title="the gaps' colour: a grey level, or (see-through gaps only) the picture's own colour, left as it is under the gaps, so steps after them blend in picture, not black">${[["level", "gap colour: grey level"], ["picture", "gap colour: the picture's own"]].map(([v, t]) => `<option ${(s.gap_level === "picture" ? "picture" : "level") === v ? "selected" : ""} ${v === "picture" && !s.transparent ? "disabled" : ""} value="${v}">${t}</option>`).join("")}</select>
+      ${s.gap_level === "picture" ? "" : `<label class="muted" title="the gaps' grey level: 0 black, 255 white">level
         <input data-k="gap_level" type="number" min="0" max="255" step="1" style="width:60px" value="${s.gap_level ?? 0}"></label>`}
-      <label class="muted" title="the gaps are see-through: the frames get an alpha channel from here on, saved with them (PNG, or WebP with its alpha kept exact). Steps after this one work on the colour and move the alpha along; ones that blend (smooth resizes, AI models) soften the gaps' edges, more each cycle">
-        <input type="checkbox" data-k="transparent" ${s.transparent ? "checked" : ""}> transparent</label>`;
+      <label class="muted" title="how see-through the gaps are: 0 solid, 100 clear, anything between half see-through. Above 0 the frames get an alpha channel from here on, saved with them (PNG, or WebP with its alpha kept exact). Steps after this one work on the colour and move the alpha along; ones that blend (smooth resizes, AI models) soften the gaps' edges, more each cycle">see-through
+        <input data-k="transparent" type="number" min="0" max="100" step="5" style="width:60px" value="${s.transparent === true ? 100 : (s.transparent || 0)}"> %</label>`;
     if (s.method === "perceptual") f += `
       <label class="muted" title="patch size in the small image; 2 is the paper's">patch
         <select data-k="patch">${[2, 3, 4].map(k => `<option ${(s.patch || 2) === k ? "selected" : ""} value="${k}">${k}×${k}</option>`).join("")}</select></label>`;
@@ -1500,7 +1501,13 @@ function renderSteps(el, list, empty = "no steps") {
         changed(); return;
       }
       if (k === "noaa") { if (inp.checked) s.antialias = false; else delete s.antialias; }
-      if (k === "transparent") { if (inp.checked) { s.transparent = true; delete s.gap_level; delete s.gradual; } else delete s.transparent; render(); changed(); return; }
+      if (k === "transparent") {   // % see-through: 0 solid (no alpha), 100 clear (true)
+        const v = Math.max(0, Math.min(100, parseInt(inp.value, 10) || 0));
+        if (!v) { delete s.transparent; if (s.gap_level === "picture") delete s.gap_level; }
+        else { if (!s.transparent && s.gap_level == null) s.gap_level = "picture"; s.transparent = v === 100 ? true : v; delete s.gradual; }
+        render(); changed(); return;
+      }
+      if (k === "gap_colour") { if (inp.value === "picture") s.gap_level = "picture"; else delete s.gap_level; render(); changed(); return; }
       else if (k === "fixed_point") { if (inp.checked) s.fixed_point = true; else { delete s.fixed_point; delete s.phase_bits; delete s.coef_bits; } render(); return; }
       else if (k === "phase_bits" || k === "coef_bits") {
         const [lo, hi, d] = k === "phase_bits" ? [1, 8, 4] : [2, 12, 6], v = parseInt(inp.value, 10);

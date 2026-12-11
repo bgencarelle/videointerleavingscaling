@@ -30,6 +30,8 @@ gaps       enlarges with gaps between the pixels: each input pixel becomes
            only between rows (scanlines) or only between columns. A block
            always keeps at least one pixel of its colour, so where a pixel
            becomes only one pixel there's no gap (shrinking: nearest-like).
+           gap_level "picture" leaves the picture's colour in the gaps
+           (for see-through gaps: "transparent" true, or a percentage).
            A gaps step with no size keeps the frame's size and draws the
            gaps every `cell` pixels over it instead (grid_gaps). gap_at
            "start" puts the gaps before the pixels (left and top edges).
@@ -655,6 +657,8 @@ def grid_gaps(x: torch.Tensor, cell: int = 3, gap: int = 1, level: int = 0, line
     """Gaps at the frame's own size: in every `cell` pixels (from the
     top-left), the last `gap` (gap_at "start": the first) become `level`
     (0-255, a stored value)."""
+    if level == "picture":   # see-through gaps over the picture's own colour
+        return x
     h, w = x.shape[-2:]
     g, st = min(gap, cell - 1), gap_at == "start"
     mx = _grid_axis(w, cell, g if lines in ("grid", "columns") else 0, st, x.device)
@@ -662,9 +666,22 @@ def grid_gaps(x: torch.Tensor, cell: int = 3, gap: int = 1, level: int = 0, line
     return torch.where(my[:, None] & mx[None, :], x, torch.full_like(x, level / 255.0))
 
 
+def see_through(step: dict) -> float:
+    """How see-through a gaps step's gaps are, 0 (solid) to 1 (clear):
+    "transparent" true (1), false or absent (0), or a percentage."""
+    t = step.get("transparent", False)
+    return (1.0 if t else 0.0) if isinstance(t, bool) else float(t) / 100
+
+
 def gap_alpha(step: dict, h_in: int, w_in: int, h_out: int, w_out: int) -> torch.Tensor:
-    """(h_out, w_out) float, 1 where a gaps step shows a pixel, 0 in its
-    gaps: the alpha of a transparent gaps step."""
+    """(h_out, w_out) float: the alpha a gaps step gives, 1 where it shows a
+    pixel, 1 - see_through in its gaps."""
+    shown = gap_shown(step, h_in, w_in, h_out, w_out)
+    return shown + (1 - shown) * (1 - see_through(step))
+
+
+def gap_shown(step: dict, h_in: int, w_in: int, h_out: int, w_out: int) -> torch.Tensor:
+    """(h_out, w_out) float, 1 where a gaps step shows a pixel, 0 in its gaps."""
     gap, lines = int(step.get("gap", 1)), step.get("gap_lines", "grid")
     gx, gy = (gap if lines in ("grid", "columns") else 0), (gap if lines in ("grid", "rows") else 0)
     st = step.get("gap_at", "end") == "start"
@@ -679,11 +696,15 @@ def gap_alpha(step: dict, h_in: int, w_in: int, h_out: int, w_out: int) -> torch
 def gaps(x: torch.Tensor, width: int, height: int, gap: int = 1, level: int = 0, lines: str = "grid",
          gap_at: str = "end") -> torch.Tensor:
     """The gaps method (see the module notes): pixels copied into blocks,
-    `gap` pixels of `level` (0-255, a stored value) between them."""
+    `gap` pixels of `level` (0-255, a stored value) between them; level
+    "picture": the gaps keep the picture's colour (see-through gaps whose
+    colour is the block's, for steps after them to blend)."""
     n, c, h, w = x.shape
     cols = weights_1d(w, width, "gaps").argmax(1).to(x.device)
     rows = weights_1d(h, height, "gaps").argmax(1).to(x.device)
     y = x.index_select(-1, cols).index_select(-2, rows)
+    if level == "picture":
+        return y
     st = gap_at == "start"
     keep_x = gap_mask(w, width, gap if lines in ("grid", "columns") else 0, st)
     keep_y = gap_mask(h, height, gap if lines in ("grid", "rows") else 0, st)

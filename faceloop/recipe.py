@@ -554,10 +554,15 @@ class Recipe:
                     if s["gap_at"] not in ("end", "start"):
                         raise RecipeError(f"{where}: gap_at must be end (after each pixel) or start (before it)")
                 if "transparent" in s:
-                    if s.get("method") != "gaps" or not isinstance(s["transparent"], bool):
-                        raise RecipeError(f"{where}: transparent (true or false) is only for gaps")
+                    tr = s["transparent"]
+                    if s.get("method") != "gaps" or not (isinstance(tr, bool) or (isinstance(tr, int) and 0 <= tr <= 100)):
+                        raise RecipeError(f"{where}: transparent (true, false, or how see-through the gaps are: "
+                                          "0 to 100 %) is only for gaps")
                     if s["transparent"] and s.get("gradual"):
                         raise RecipeError(f"{where}: transparent gaps are done in one go (no gradual)")
+                if s.get("gap_level") == "picture" and not s.get("transparent"):
+                    raise RecipeError(f"{where}: gaps in the picture's own colour only show when they're see-through "
+                                      "(transparent): solid, they'd be no gaps at all")
                 if w is None and s.get("method") != "gaps":
                     raise RecipeError(f"{where}: a resize needs a width ('source', 'loop' or pixels); only gaps can keep the size")
                 if "cell" in s and (s.get("method") != "gaps" or w is not None):
@@ -567,14 +572,14 @@ class Recipe:
                 if w is None and s.get("method") == "gaps" and s.get("gap", 1) >= s.get("cell", 3):
                     raise RecipeError(f"{where}: the gap must be smaller than the cell, or nothing of the picture is left")
                 for k, ok in (("gap", lambda v: isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 16),
-                              ("gap_level", lambda v: isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 255),
+                              ("gap_level", lambda v: v == "picture" or (isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 255)),
                               ("gap_lines", lambda v: v in GAP_LINES)):
                     if k in s:
                         if s.get("method") != "gaps":
                             raise RecipeError(f"{where}: {k} is only for the gaps method")
                         if not ok(s[k]):
                             raise RecipeError(f"{where}: " + {"gap": "gap must be 1 to 16 pixels",
-                                                              "gap_level": "gap_level must be 0 (black) to 255 (white)",
+                                                              "gap_level": "gap_level must be 0 (black) to 255 (white), or \"picture\" (the picture's own colour)",
                                                               "gap_lines": f"gap_lines must be one of {', '.join(GAP_LINES)}"}[k])
                 if s.get("method") == "perceptual" and s.get("patch", 2) not in (2, 3, 4):
                     raise RecipeError(f"{where}: perceptual patch must be 2, 3 or 4")
@@ -900,8 +905,18 @@ def _ident_step(s: dict) -> dict:
     if s.get("op") == "resize" and s.get("method") in ("drop", "gaps"):   # defaults written out or not: the same pixels
         dflt = {"keep": "first", "gap": 1, "gap_level": 0, "gap_lines": "grid", "cell": 3, "transparent": False,
                 "band": 1, "drop_lines": "both", "gap_at": "end"}
+        tr = s.get("transparent")
+        if isinstance(tr, int) and not isinstance(tr, bool):   # 0 and 100 % are false and true
+            s = {**s, "transparent": {0: False, 100: True}.get(tr, tr)}
         return {k: v for k, v in s.items() if dflt.get(k, object()) != v}
     return s
+
+
+def _see_slug(t) -> str:
+    """Gaps' see-through in a slug: t (clear), t50 (half), nothing (solid)."""
+    if isinstance(t, bool) or t in (None, 0, 100):
+        return "t" if t in (True, 100) else ""
+    return f"t{t}"
 
 
 def _step_slug(s: dict) -> str:
@@ -921,7 +936,7 @@ def _plain_step_slug(s: dict) -> str:
             m += ("L" if s.get("keep") == "last" else "") + ("" if s.get("band", 1) == 1 else f"{s['band']}b") \
                 + {"both": "", "rows": "r", "columns": "c"}[s.get("drop_lines", "both")]
         if s["method"] == "gaps":
-            m += ("" if s.get("width") is not None else f"c{s.get('cell', 3)}x") + f"{s.get('gap', 1)}" + ("t" if s.get("transparent") else "") + ("" if not s.get("gap_level") else f"v{s['gap_level']}") \
+            m += ("" if s.get("width") is not None else f"c{s.get('cell', 3)}x") + f"{s.get('gap', 1)}" + _see_slug(s.get("transparent")) + ("" if not s.get("gap_level") else "vP" if s["gap_level"] == "picture" else f"v{s['gap_level']}") \
                 + {"grid": "", "rows": "r", "columns": "c"}[s.get("gap_lines", "grid")] + ("s" if s.get("gap_at") == "start" else "")
         if s["method"] == "perceptual" and s.get("patch", 2) != 2:
             m += f"p{s['patch']}"

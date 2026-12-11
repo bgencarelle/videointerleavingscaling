@@ -229,7 +229,7 @@ def test_a_pass_dropping_columns(tmp_path):
 
 
 def test_gap_first():
-    from faceloop.kernels import gap_alpha, grid_gaps
+    from faceloop.kernels import gap_shown, grid_gaps
     x = _img(8, 8)
     y = grid_gaps(x, cell=4, gap=2, lines="rows", gap_at="start")   # a mask script's U with 2: rows 0-1, 4-5 gone
     assert (y[..., 0:2, :] == 0).all() and (y[..., 4:6, :] == 0).all()
@@ -237,7 +237,7 @@ def test_gap_first():
     assert gap_mask(2, 6, 1, start=True) == [False, True, True, False, True, True]
     g = R.resize(x[..., :2, :2], 6, 6, "gaps", gap_at="start")
     assert (g[..., 0, :] == 0).all() and (g[..., :, 3] == 0).all() and torch.equal(g[..., 1:3, 1:3], x[..., :1, :1].expand(1, 3, 2, 2))
-    al = gap_alpha({"gap": 2, "gap_lines": "rows", "cell": 4, "gap_at": "start"}, 8, 8, 8, 8)
+    al = gap_shown({"gap": 2, "gap_lines": "rows", "cell": 4, "gap_at": "start"}, 8, 8, 8, 8)
     assert al[:, 0].tolist() == [0, 0, 1, 1, 0, 0, 1, 1]
     base = {"lead_in": [], "finish": [], "pattern": ["A"], "iterations": 1, "save_every": 1,
             "cycles": {"A": [{"op": "resize", "method": "gaps", "width": None, "cell": 4, "gap": 2, "gap_lines": "rows",

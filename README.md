@@ -562,10 +562,14 @@ A recipe is a JSON file with three parts:
     counted from the top-left. `"gap_at": "start"` puts each gap before
     its pixels instead (left and top edges; a mask of N rows every 2N from
     the top is `"cell": 2N, "gap": N, "gap_lines": "rows", "gap_at":
-    "start"`). `"transparent": true` makes the gaps
-    see-through: from that step on the frames carry an alpha channel (see
+    "start"`). `"transparent"` makes the gaps see-through: `true` clear,
+    or how see-through as a percentage (`50`: half; `0` or `false`:
+    solid). From that step on the frames carry an alpha channel (see
     `alpha` below), saved with them (PNG, or WebP with the alpha kept
-    exact; the colour stays lossy). It works anywhere, done in one go;
+    exact; the colour stays lossy). The gaps' colour is `"gap_level"`, or
+    with see-through gaps `"picture"`: the picture's own colour stays under
+    them (the menu's default once they're see-through), so steps after
+    them blend in picture rather than black. It works anywhere, done in one go;
     steps after it move the alpha along, and the ones that blend (smooth
     resizes, AI models) soften the gaps' edges, more with each cycle. The
     colour hold counts only the pixels, see-through gaps or not (otherwise
@@ -877,9 +881,13 @@ A recipe is a JSON file with three parts:
   an alpha has `rgba` in its folder name and its own code, so it's never
   taken for the same recipe run without it; sources without alpha give the
   same folder either way. `drop`: the alpha is ignored, as passes always
-  did. The colour under see-through parts is processed like the rest (a
-  matte leaves it black), so blending steps still mix it into the edges,
-  where the alpha fades out.
+  did. A matte leaves black under what it cuts; before every step the
+  colour under fully see-through pixels is filled in from the visible colour around it
+  (push-pull), so shrinks, AI models and the landing blend picture into
+  the edges, not the black a matte leaves there (a Lanczos loop on a
+  matted picture: a dark rim of about 40 levels without it, none with it).
+  Visible pixels, even barely visible ones, keep their colour; the saved
+  frames have the filled-in colour under their see-through parts.
 
 ## Models
 
