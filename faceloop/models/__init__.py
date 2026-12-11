@@ -254,9 +254,10 @@ class ModelManager:
                 pass
         return total
 
-    def delete(self, mid: str) -> list[str]:
-        """Remove a model's weight files (not ones another model also uses);
-        returns what was removed. Drop-ins: the file and its .json label."""
+    def delete(self, mid: str, trash=None) -> list[str]:
+        """Move a model's weight files to the Trash (not ones another model
+        also uses); returns what was moved. Drop-ins: the file and its .json label."""
+        from ..retain import to_trash
         info = self.catalog[mid]
         shared = {f["path"] for k, v in self.catalog.items() if k != mid for f in v.files}
         gone = []
@@ -264,14 +265,10 @@ class ModelManager:
             if f["path"] in shared:
                 continue
             p = self.weights_dir / f["path"]
-            for q in ([p, p.with_suffix(".json")] if info.family == "dropin" else [p]):
-                try:
-                    q.unlink()
-                    gone.append(str(q))
-                except FileNotFoundError:
-                    pass
+            gone += [q for q in ([p, p.with_suffix(".json")] if info.family == "dropin" else [p]) if q.exists()]
         self.forget(mid)
-        return gone
+        (trash or to_trash)(gone)
+        return [str(q) for q in gone]
 
     def forget(self, mid: str) -> None:
         """Unload a model (and its engine choices made in this process)."""

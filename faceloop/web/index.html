@@ -99,6 +99,10 @@
   .st-running { color: var(--accent); } .st-done { color: var(--ok); } .st-failed { color: var(--bad); } .st-paused, .st-stopped { color: var(--dim); }
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--cardw, 520px), 1fr)); gap: 14px; }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  #logText:focus-visible { outline: 2px solid var(--accent); }
+  #toast { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 50; display: flex; gap: 12px; align-items: center;
+    background: #2a2a2a; color: #eee; border: 1px solid #555; border-radius: 8px; padding: 8px 12px; box-shadow: 0 4px 18px rgba(0,0,0,.5); }
   .card img { width: 100%; border-radius: 4px; display: block; margin-top: 8px; cursor: zoom-in; background: #000; }
   .card img.sample { width: auto; max-width: 100%; max-height: 320px; }
   .card .slug { font-family: var(--mono); font-size: 12px; word-break: break-all; }
@@ -303,12 +307,12 @@
    </section>
    <section>
     <h2>Recent <small class="muted">finished passes, from catalog.csv</small></h2>
-    <div class="row"><select id="recentList" style="flex:1;min-width:0"></select><button id="recentLoad">Load</button></div>
+    <div class="row"><select id="recentList" aria-label="finished pass" style="flex:1;min-width:0"></select><button id="recentLoad">Load</button></div>
     <div class="muted" id="recentMsg"></div>
    </section>
    <section>
     <h2>Presets</h2>
-    <div class="row"><select id="presetList" style="flex:1;min-width:0"></select><button id="presetLoad" title="put this preset's recipe into Build (undo brings back what was there)">Load</button></div>
+    <div class="row"><select id="presetList" aria-label="preset" style="flex:1;min-width:0"></select><button id="presetLoad" title="put this preset's recipe into Build (undo brings back what was there)">Load</button></div>
     <div class="row"><button id="presetNew" title="save the recipe in Build as a new preset; it never overwrites one">Save as new preset…</button>
       <span style="flex:1"></span><button id="presetManage" class="small" title="rename, replace or delete presets">Manage…</button></div>
     <div class="muted" id="presetMsg"></div>
@@ -325,6 +329,12 @@
      <label class="f" style="min-width:auto">Spare for other apps</label>
      <span id="reserveBtns"></span>
      <span class="muted" id="reserveNote"></span></div>
+   <div class="row" id="notifyRow" style="margin:8px 0 0;display:none">
+     <span class="f" style="min-width:auto">When a pass ends</span>
+     <label class="muted"><input type="checkbox" id="notifyOn"> notify on this Mac</label>
+     <label class="muted"><input type="checkbox" id="notifySound"> with a sound</label>
+     <button class="small" id="notifyTest" title="post a test notification on the Mac running faceloop">Test</button>
+     <span class="muted">works with no page open; the first one may ask to allow notifications from Script Editor</span></div>
   </section>
   <section>
    <h2>Queue <small class="muted">runs one pass after another; finished frames are skipped when a pass continues</small></h2>
@@ -368,7 +378,7 @@
      <button class="small" id="logClear" style="margin-left:auto">Clear</button>
      <span class="muted" id="logNote"></span></div>
    <div class="muted" style="margin:4px 0 8px">“Copy latest” copies this Mac's setup and everything since the last pass or estimate started.</div>
-   <pre id="logText" style="font-family:var(--mono);font-size:11px;line-height:1.35;background:#0b0b0b;border:1px solid var(--line);border-radius:6px;padding:10px;max-height:70vh;overflow:auto;white-space:pre-wrap;margin:0"></pre>
+   <pre id="logText" tabindex="0" aria-label="log" style="font-family:var(--mono);font-size:11px;line-height:1.35;background:#0b0b0b;border:1px solid var(--line);border-radius:6px;padding:10px;max-height:70vh;overflow:auto;white-space:pre-wrap;margin:0"></pre>
   </section>
 </div>
 
@@ -392,7 +402,7 @@
      <span class="muted">alpha = the matte inverted</span></div>
    <div class="row"><label class="f">Number folders</label>
      <label class="muted"><input type="checkbox" id="mtNumber" checked> by creation date, oldest first, from</label>
-     <input id="mtNumberFrom" class="num" type="number" min="0" value="24" style="width:64px">
+     <input id="mtNumberFrom" aria-label="first folder number" class="num" type="number" min="0" value="24" style="width:64px">
      <span class="muted" style="font-family:var(--mono)" id="mtNumberEg"></span></div>
    <div class="row"><label class="f">Save as</label>
      <select id="mtFormat"><option value="webp95" selected>WebP, 95%</option><option value="webp">WebP, lossless</option><option value="png">PNG</option><option value="sbs" title="JPEG has no alpha: each frame twice as wide, the colour on the left and the matte as grey on the right (white = kept), for players and VJ software that take packed alpha">JPEG, side by side (colour | matte)</option></select>
@@ -473,6 +483,10 @@
      <select id="resSort"><option value="new">newest first</option><option value="old">oldest first</option><option value="name">by name</option><option value="star">starred first</option></select>
      <label class="muted"><input type="checkbox" id="resStarred"> starred only</label>
      <span class="muted" id="resCount"></span></div>
+   <div class="row"><span class="f" id="delWayL">Delete</span>
+     <span class="seg" role="radiogroup" aria-labelledby="delWayL">
+       <button class="small" data-delway="trash" role="radio" title="passes, models and presets you delete go to the Trash: Put Back works until it's emptied, and the space comes back only then">moves to the Trash</button><button class="small" data-delway="now" role="radio" title="deleted straight off the disk: the space comes back at once, nothing to put back">deletes straight away</button></span>
+     <span class="muted" id="delWayNote"></span></div>
   </section>
   <div class="cards" id="cards"></div>
 </div>
@@ -504,6 +518,7 @@
   <div class="muted" style="margin-bottom:8px">Saving from Build only ever makes new presets. Changing one happens here: <b>Replace</b> puts the recipe now in Build in its place. Each preset says which other one is closest; <b>Compare</b> lists what differs (greyed: only cycles, saves or the name).</div>
   <table class="ptable" style="width:100%;border-collapse:collapse"><tbody id="presetRows"></tbody></table>
   <div class="row" style="justify-content:flex-end;margin-top:12px"><button id="presetClose">Close</button></div></dialog>
+<div id="toast" role="status" aria-live="polite" style="display:none"></div>
 <dialog id="dlg"><h3 id="dlgTitle"></h3><div id="dlgBody"></div>
   <div class="row" style="justify-content:flex-end;margin-top:14px"><button id="dlgCancel">Cancel</button><button class="primary" id="dlgOk">OK</button></div></dialog>
 
@@ -2097,7 +2112,7 @@ function drawPresetRows() {
     await loadPresets(n); drawPresetRows();
   });
   each("[data-pdel]", async n => {
-    if (!await ask(`Delete the preset “${n}”?`, "Delete", true)) return;
+    if (!await ask(`Delete the preset “${n}”?\n\n${goneNote()}`, goneWord(), true)) return;
     await api("/api/presets/delete", {name: n});
     if (PRESET_LOADED === n) PRESET_LOADED = "";
     await loadPresets(); drawPresetRows();
@@ -2359,6 +2374,68 @@ function clockIn(sec) {
   const t = d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
   return d.toDateString() === now.toDateString() ? t : d.toLocaleDateString([], {weekday: "short"}) + " " + t;
 }
+// every field gets a name screen readers and voice control can use: the label
+// beside it (linked, so clicking it focuses the field too), or else its
+// tooltip's first words, what it is in a step, or its placeholder. Runs after
+// each redraw, so fields made on the fly (steps, cards) are named too.
+const STEP_FIELD = {kind: "step kind", method: "resize method", wmode: "size to", edge: "edge method", scale: "scale",
+  gby: "gradual by", blur: "filter width", antiring: "anti-ringing", model: "model", net: "network"};
+function hasName(el) {
+  if (el.getAttribute("aria-label") || el.getAttribute("aria-labelledby") || el.closest("label")) return true;
+  return !!(el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`));
+}
+const shortText = t => { t = (t || "").replace(/\s+/g, " ").trim(); return t && t.length <= 40 ? t : ""; };
+function nameFields(root = document) {
+  for (const el of root.querySelectorAll("input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select, textarea")) {
+    if (hasName(el)) continue;
+    const prev = el.previousElementSibling, next = el.nextElementSibling;
+    if (prev && prev.tagName === "LABEL" && !prev.htmlFor && !prev.querySelector("input,select,textarea") && shortText(prev.textContent)) {
+      if (el.id) { prev.htmlFor = el.id; continue; }
+      el.setAttribute("aria-label", shortText(prev.textContent)); continue;
+    }
+    const k = el.dataset.k;
+    const name = (k && STEP_FIELD[k]) || (prev && prev.matches("span.muted, span.f") && shortText(prev.textContent))
+      || (el.title && el.title.split(/[:;(]/)[0].trim().slice(0, 60))
+      || (next && next.matches("span.muted") && shortText(next.textContent).replace(/[×x]\s*$/, "").trim())
+      || el.placeholder || (k ? k.replace(/_/g, " ") : "");
+    if (name) el.setAttribute("aria-label", name);
+  }
+  for (const th of root.querySelectorAll("th:empty")) th.innerHTML = `<span class="sr">actions</span>`;
+}
+let nameQueued = false;
+new MutationObserver(() => { if (!nameQueued) { nameQueued = true; requestAnimationFrame(() => { nameQueued = false; nameFields(); }); } })
+  .observe(document.documentElement, {childList: true, subtree: true});
+
+// settings kept on the server: how Delete deletes, notifications on the Mac
+const PREFS = {trash: true, notify: true, notify_sound: true, notify_here: false};
+function showPrefs(s) {
+  for (const k of ["trash", "notify", "notify_sound"]) PREFS[k] = s[k] !== false;
+  if ("notify_here" in s) PREFS.notify_here = !!s.notify_here;
+  document.querySelectorAll("[data-delway]").forEach(b => {
+    const on = (b.dataset.delway === "trash") === PREFS.trash;
+    b.classList.toggle("on", on); b.setAttribute("aria-checked", on); });
+  $("#delWayNote").textContent = PREFS.trash ? "empty the Trash to get the space back" : "nothing can be put back";
+  $("#notifyRow").style.display = PREFS.notify_here ? "" : "none";
+  $("#notifyOn").checked = PREFS.notify; $("#notifySound").checked = PREFS.notify_sound; $("#notifySound").disabled = !PREFS.notify;
+}
+function bindPrefs() {
+  document.querySelectorAll("[data-delway]").forEach(b => b.onclick = async () => {
+    try { showPrefs(await api("/api/settings/delete", {trash: b.dataset.delway === "trash"})); } catch (e) { say(e.message); } });
+  const nset = async extra => { try { showPrefs(await api("/api/settings/notify", {notify: $("#notifyOn").checked, notify_sound: $("#notifySound").checked, ...extra})); } catch (e) { say(e.message); } };
+  $("#notifyOn").onchange = () => nset(); $("#notifySound").onchange = () => nset();
+  $("#notifyTest").onclick = () => nset({test: true});
+}
+const goneWord = () => PREFS.trash ? "Move to Trash" : "Delete";
+const goneNote = () => PREFS.trash ? "It goes to the Trash (Put Back works until you empty it)." : "It's deleted straight away: this can't be undone.";
+// a short message at the bottom of the page with one button (e.g. Undo); gone after `secs`
+let toastTimer = null;
+function toast(msg, button, onClick, secs = 10) {
+  const t = $("#toast");
+  t.innerHTML = `<span>${esc(msg)}</span>${button ? `<button class="small" id="toastBtn">${esc(button)}</button>` : ""}`;
+  t.style.display = "";
+  if (button) $("#toastBtn").onclick = () => { t.style.display = "none"; onClick(); };
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.display = "none", secs * 1000);
+}
 // a notification when a pass finishes (asked for the first time something is queued)
 const SEEN = {};
 function watchJobs(jobs) {
@@ -2366,7 +2443,8 @@ function watchJobs(jobs) {
     const was = SEEN[j.id]; SEEN[j.id] = j.status;
     if (was && ["running", "paused"].includes(was) && ["done", "failed", "stopped"].includes(j.status)) {
       const msg = `${j.name || j.slug}: ${j.status}${j.message ? " · " + j.message : ""}`;
-      if (window.Notification && Notification.permission === "granted") new Notification("faceloop", {body: msg});
+      const macDoes = PREFS.notify_here && PREFS.notify && ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+      if (!macDoes && window.Notification && Notification.permission === "granted") new Notification("faceloop", {body: msg});
     }
   }
   const run = jobs.find(j => j.status === "running" && j.progress);
@@ -2441,8 +2519,10 @@ async function loadQueue() {
     if (j) openViewer(j.name || j.slug, savesToSets(j.saves || []));
   });
   document.querySelectorAll("[data-q]").forEach(x => x.onclick = async () => {
-    if (x.dataset.q === "remove" && !await ask("Remove this job from the queue? Its files stay.", "Remove")) return;
-    try { await api("/api/queue/action", {id: x.dataset.id, action: x.dataset.q}); } catch (e) { say(e.message); }
+    const id = x.dataset.id, j = QJOBS.find(q => q.id === id);
+    try { await api("/api/queue/action", {id, action: x.dataset.q}); } catch (e) { say(e.message); return; }
+    if (x.dataset.q === "remove") toast(`Removed “${j ? j.name || j.slug : "the job"}” from the queue (its files stay).`, "Undo", async () => {
+      try { await api("/api/queue/action", {id, action: "undo_remove"}); } catch (e) { say(e.message); } loadQueue(); });
     loadQueue();
   });
 }
@@ -2501,6 +2581,7 @@ function renderResults() {
   $("#cards").innerHTML = list.map((p, i) => `<div class="card">
       <div class="row" style="margin:0"><b>${esc(p.name || p.source)}</b>
         ${p.complete ? `<span class="badge ok">complete</span>` : `<span class="badge">in progress / stopped</span>`}
+        ${p.trimmed ? `<span class="badge" title="its saved frames were removed${p.trimmed.date ? " on " + esc(p.trimmed.date.slice(0, 10)) : ""} (${fmtBytes(p.trimmed.freed_bytes)}); the recipe, sheets and a few frames are kept">frames removed</span>` : ""}
         ${p.gan === "yes" ? `<span class="badge gan">GAN</span>` : ""}
         <button class="small" data-star="${RESULTS.indexOf(p)}" title="star" style="color:${p.star ? "var(--accent)" : "var(--dim)"}">${p.star ? "★" : "☆"}</button>
         <span style="flex:1"></span>${p.save_dirs.length ? `<button class="small" data-view="${RESULTS.indexOf(p)}">View</button>` : ""}
@@ -2511,7 +2592,7 @@ function renderResults() {
       <div class="row" style="margin:4px 0 0"><span class="desc" style="margin:0;flex:1;cursor:text" data-note="${RESULTS.indexOf(p)}" title="click to edit">${p.note ? "✎ " + esc(p.note) : `<span style="opacity:.6">+ note</span>`}</span>
         <button class="small" data-rsize="${RESULTS.indexOf(p)}" title="how much disk space this pass takes">Disk size</button>
         <button class="small" data-reveal="${RESULTS.indexOf(p)}" title="show the folder in the Finder">Finder</button>
-        <button class="small danger" data-rdel="${RESULTS.indexOf(p)}" style="margin-left:12px" title="delete this pass and everything it saved">Delete</button></div>
+        <button class="small danger" data-rdel="${RESULTS.indexOf(p)}" style="margin-left:12px" title="delete this pass: keep its recipe, sheets and a few frames, or all of it">Delete…</button></div>
       <div class="slug">${esc(p.source)}/${esc(p.slug)}_${esc(p.code)}</div>
       <div class="desc">${esc(p.description)}</div>
       ${p.chained_from ? `<div class="desc">ran on the output of: ${esc(p.chained_from)}</div>` : ""}
@@ -2521,8 +2602,10 @@ function renderResults() {
           ${p.source_folder ? `<option value="${esc(p.source_folder)}">the frames it was made from</option>` : ""}</select>
         <button class="small" data-insrc="${RESULTS.indexOf(p)}">Load</button></div>` : ""}
       ${sheetsHTML(p)}
+      ${p.can_redo_sheets && Object.keys(p.sheets || {}).length ? `<button class="small" data-resheets="${RESULTS.indexOf(p)}" title="make this pass's contact sheets again from what it kept, with the current layout (the zoom on the most detailed spot, at real pixels)">Redo sheets</button>` : ""}
       ${driftHTML(p.drift)}
-      ${p.sample ? `<div class="desc" style="margin-top:6px">last saved frame:</div><a href="${fileUrl(p.sample)}" target="_blank"><img class="sample" loading="lazy" src="${thumbUrl(p.sample, 640)}"></a>` : ""}
+      ${p.trimmed && p.trimmed.examples.length ? `<div class="desc" style="margin-top:6px">kept frames from its last saved loop:</div><div class="strip">${p.trimmed.examples.map(e =>
+        `<a href="${fileUrl(e)}" target="_blank"><img loading="lazy" style="width:auto;height:120px;margin:0" src="${thumbUrl(e, 360)}" alt="example frame ${esc(e.split("/").pop())}"></a>`).join("")}</div>` : p.sample ? `<div class="desc" style="margin-top:6px">last saved frame:</div><a href="${fileUrl(p.sample)}" target="_blank"><img class="sample" loading="lazy" src="${thumbUrl(p.sample, 640)}"></a>` : ""}
     </div>`).join("") || `<div class="muted">No passes here yet.</div>`;
   document.querySelectorAll("[data-use]").forEach(b => b.onclick = () => { PRESET_LOADED = ""; loadRecipe(RESULTS[+b.dataset.use].recipe); showTab("build"); });
   document.querySelectorAll("[data-preset]").forEach(b => b.onclick = async () => {
@@ -2541,13 +2624,11 @@ function renderResults() {
     try { const r = await api("/api/results/size?folder=" + encodeURIComponent(p.folder)); p.bytes = r.bytes; b.textContent = fmtBytes(r.bytes) + ` · ${r.files.toLocaleString()} files`; }
     catch (e) { b.textContent = "Disk size"; say(e.message); } });
   document.querySelectorAll("[data-reveal]").forEach(b => b.onclick = () => api("/api/reveal", {path: P(b).folder}).catch(e => say(e.message)));
-  document.querySelectorAll("[data-rdel]").forEach(b => b.onclick = async () => {
-    const p = P(b);
-    let size = ""; try { size = fmtBytes((await api("/api/results/size?folder=" + encodeURIComponent(p.folder))).bytes); } catch (e) {}
-    if (!await ask(`Delete this pass and everything it saved${size ? " (" + size + ")" : ""}?\n\n${p.folder}\n\nThis can't be undone.`, "Delete", true)) return;
-    try { await api("/api/results/delete", {folder: p.folder}); } catch (e) { say(e.message); return; }
-    loadResults();
-  });
+  document.querySelectorAll("[data-rdel]").forEach(b => b.onclick = () => deletePass(P(b)));
+  document.querySelectorAll("[data-resheets]").forEach(b => b.onclick = async () => {
+    const p = P(b); b.disabled = true; b.textContent = "Making sheets…";
+    try { await api("/api/results/sheets", {folder: p.folder}); } catch (e) { say(e.message); }
+    loadResults(); });
   document.querySelectorAll("[data-view]").forEach(b => b.onclick = () => {
     const p = RESULTS[+b.dataset.view];
     openViewer(p.name || p.source, p.save_dirs.map((d, k) => ({label: `c${String(p.saves[k]).padStart(4, "0")}`, dir: d})));
@@ -2555,6 +2636,26 @@ function renderResults() {
   document.querySelectorAll("[data-insrc]").forEach(b => b.onclick = () => {
     const sel = document.querySelector(`[data-insel="${b.dataset.insrc}"]`);
     $("#src").value = sel.value; showTab("build"); loadSource(); });
+}
+
+// Delete in Results: keep what's needed to judge and repeat the pass (recipe, notes,
+// contact sheets, a few frames), or all of it; to the Trash or deleted, as set
+async function deletePass(p) {
+  let k; try { k = await api("/api/results/keep_plan?folder=" + encodeURIComponent(p.folder)); } catch (e) { say(e.message); return; }
+  const canKeep = k.trash.length > 0;
+  const go = dialog("Delete this pass", `<div style="max-width:62ch">
+      <div class="muted" style="font-family:var(--mono);font-size:12px;word-break:break-all;margin-bottom:10px">${esc(p.folder)}</div>
+      ${canKeep ? `<label style="display:block;margin-bottom:8px"><input type="radio" name="delHow" value="keep" checked>
+        <b>Keep the recipe, contact sheets and ${k.examples.length} example frame${k.examples.length === 1 ? "" : "s"}</b> (${fmtBytes(k.keep_bytes)});
+        remove the saved frames (${fmtBytes(k.trash_bytes)}).
+        <div class="muted" style="margin-left:22px">It stays in Results with its notes and star: Load its recipe still works.</div></label>` : ""}
+      <label style="display:block"><input type="radio" name="delHow" value="all" ${canKeep ? "" : "checked"}>
+        <b>Everything</b> (${fmtBytes(k.total_bytes)}), its recipe and sheets too.</label>
+      <div class="muted" style="margin-top:10px">${goneNote()}</div></div>`, goneWord(), "Cancel", true);
+  if (!await go) return;
+  const keep = canKeep && document.querySelector('input[name="delHow"]:checked').value === "keep";
+  try { await api("/api/results/delete", {folder: p.folder, keep}); } catch (e) { say(e.message); return; }
+  loadResults();
 }
 
 // ------------------------------------------------------------------ viewer
@@ -2779,7 +2880,7 @@ async function loadModels() {
   document.querySelectorAll("[data-mdl]").forEach(b => b.onclick = async () => {
     try { await api("/api/models/download", {id: b.dataset.mdl}); } catch (e) { say(e.message); } loadModels(); });
   document.querySelectorAll("[data-mdel]").forEach(b => b.onclick = async () => {
-    if (!await ask(`Delete the weights of ${b.dataset.mdel}?`, "Delete", true)) return;
+    if (!await ask(`Delete the weights of ${b.dataset.mdel}? You can download them again.\n\n${goneNote()}`, goneWord(), true)) return;
     try { await api("/api/models/delete", {id: b.dataset.mdel}); } catch (e) { say(e.message); } loadModels(); });
   showSetupWarning(m.setup_warning);
   const busy = m.sizing || MODELS.some(x => x.download && ["running", "queued"].includes(x.download.status));
@@ -3287,7 +3388,7 @@ function showTab(t) {
 }
 
 (async function start() {
-  bind(); bindLog(); bindViewer(); bindTry(); bindModels(); bindRecipeTools(); bindResultsTools(); bindUpdate(); bindHints(); bindMattes();
+  bind(); bindLog(); bindViewer(); bindTry(); bindModels(); bindRecipeTools(); bindResultsTools(); bindPrefs(); bindUpdate(); bindHints(); bindMattes();
   updStatus().then(st => { if (!st) return; BOOT = st.boot;
     if (st.unpushed && st.state === "idle") {
       $("#updNote").textContent = `${st.unpushed} commit${st.unpushed > 1 ? "s" : ""} not on GitHub yet`;
@@ -3297,6 +3398,7 @@ function showTab(t) {
   const m = await api("/api/models"); MODELS = m.models; $("#dev").textContent = "device: " + m.device; showSetupWarning(m.setup_warning);
   const s = await api("/api/settings");
   $("#src").value = s.source || ""; $("#out").value = s.out || ""; $("#resOut").value = s.out || ""; MT_SAVED = s.matte || null;
+  showPrefs(s);
   render(); loadPresets(); loadRecent();
   const ses = s.session || {};
   try {   // kept across an update + restart, or else the page as it was left

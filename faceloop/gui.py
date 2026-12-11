@@ -35,6 +35,7 @@ from .drift import read as drift_read
 from .imageio import _natural_key, list_frames, probe
 from .matte import CLEAN as MATTE_CLEAN, NUMBER_FROM as MATTE_NUMBER_FROM, MatteJob, plan as matte_plan, recheck as matte_recheck
 from .models import ModelManager
+from .retain import trimmed_info
 from .recipe import Recipe, RecipeError
 from .sizes import Size
 from .throttle import THROTTLE, cap_gpu_memory
@@ -518,6 +519,7 @@ class Queue:
                 j["status"] = "queued"
                 j["message"] = "will resume where it stopped"
         self.current: dict | None = None
+        self.removed: list[tuple[int, dict]] = []
         self.hold = False   # set while restarting: no new pass starts
         self.controls: Controls | None = None
         self.progress: Progress | None = None
@@ -538,6 +540,20 @@ class Queue:
             self._save()
         self.wake.set()
         return job
+
+    UNDO_KEEP = 20   # removed jobs Undo can bring back (this session)
+
+    def undo_remove(self, jid: str) -> dict:
+        with self.lock:
+            for k, (i, j) in enumerate(self.removed):
+                if j["id"] == jid:
+                    del self.removed[k]
+                    self.jobs.insert(min(i, len(self.jobs)), j)
+                    self._save()
+                    if j["status"] == "queued":
+                        self.wake.set()
+                    return j
+        raise ValueError("that job can't be brought back any more")
 
     def find(self, jid: str) -> dict:
         for j in self.jobs:
@@ -568,6 +584,8 @@ class Queue:
                 j["message"] = ""
                 self.wake.set()
             elif what == "remove" and not running:
+                self.removed.append((self.jobs.index(j), j))   # Undo puts it back where it was
+                del self.removed[:-self.UNDO_KEEP]
                 self.jobs.remove(j)
             elif what in ("up", "down") and not running:
                 i = self.jobs.index(j)
@@ -670,11 +688,15 @@ class Queue:
                     self._save()
                 self.app.remember_out(job["out"])
                 self.app.ran()
+                name = (job.get("recipe") or {}).get("name") or who
+                self.app.notify(f"{name}: {job['status']}", job.get("message", ""),
+                                job["status"] in ("failed", "stopped") and not ctl.stopped_at_save)
 
 
 # ----------------------------------------------------------------- app
 class App:
     LOOK_UP_SIZES = True   # download sizes from the hosts (tests turn it off: no network)
+    NOTIFY_HERE = platform.system() == "Darwin"   # notifications on this computer (macOS)
 
     def __init__(self, state_dir: Path | None = None, device=None, presets_dir: Path | None = None):
         self.state_dir = Path(state_dir or REPO / "state")
@@ -1272,7 +1294,7 @@ class App:
         busy = self._busy()
         if busy:
             raise ValueError(f"{busy}; delete when it's finished")
-        gone = self.models.delete(mid)
+        gone = self.models.delete(mid, self.discard)
         self.downloads.pop(mid, None)
         self.logbook.add(f"deleted {mid}: {', '.join(gone) or 'nothing to remove'}", "models")
         return {"removed": gone}
@@ -1381,7 +1403,7 @@ class App:
         return {"forgotten": n}
 
     def api_settings(self, _q):
-        return {**self.settings.read(), "session": self.session.read()}
+        return {**self.settings.read(), "session": self.session.read(), "notify_here": self.NOTIFY_HERE}
 
     SESSION_KEYS = ("build", "tab", "try_frames", "try_cycles", "try_id")
 
@@ -1782,9 +1804,78 @@ class App:
                     pass
         return {"bytes": total, "files": files}
 
+    def use_trash(self) -> bool:
+        """Settings: deleted things go to the Trash (default) or are deleted straight away."""
+        return self.settings.read().get("trash", True) is not False
+
+    @property
+    def _discarded(self) -> str:
+        return "moved to the Trash" if self.use_trash() else "deleted"
+
+    def discard(self, paths) -> None:
+        """Delete files or folders the way the setting says."""
+        from .retain import delete_now, to_trash
+        (to_trash if self.use_trash() else delete_now)(paths)
+
+    def notify(self, title: str, text: str, problem: bool = False) -> None:
+        """A macOS notification on the Mac running faceloop (works with no page
+        open; the page's own browser notification only while one is). Settings:
+        notify (default on), notify_sound (default on)."""
+        s = self.settings.read()
+        if s.get("notify", True) is False or not self.NOTIFY_HERE:
+            return
+        q = lambda t: '"' + str(t)[:200].replace("\\", "\\\\").replace('"', '\\"') + '"'
+        script = f"display notification {q(text)} with title \"faceloop\" subtitle {q(title)}"
+        if s.get("notify_sound", True) is not False:
+            script += f" sound name {q('Basso' if problem else 'Glass')}"
+        self.run_notifier(["osascript", "-e", script])
+
+    @staticmethod
+    def run_notifier(cmd: list[str]) -> None:   # replaced in tests
+        threading.Thread(target=lambda: subprocess.run(cmd, capture_output=True, timeout=20, check=False),
+                         daemon=True).start()
+
+    def api_notify_setting(self, body):
+        s = self.settings.read()
+        for k in ("notify", "notify_sound"):
+            if k in body:
+                s[k] = bool(body[k])
+        self.settings.write(s)
+        if body.get("test"):
+            self.notify("test", "this is how a finished pass will look")
+        return {k: s.get(k, True) is not False for k in ("notify", "notify_sound")}
+
+    def api_delete_setting(self, body):
+        s = self.settings.read()
+        s["trash"] = bool(body["trash"])
+        self.settings.write(s)
+        return {"trash": s["trash"]}
+
+    def api_results_sheets(self, body):
+        """Make a pass's contact sheets again from the captures it keeps
+        (after the sheet layout changed)."""
+        from .contact import rebuild
+        p = self._pass_folder(body["folder"])
+        if not (p / ".contact").is_dir():
+            raise ValueError("this pass no longer has what its sheets were made from")
+        if self.queue.current and self.queue.progress and self.queue.progress.folder \
+                and Path(self.queue.progress.folder).resolve() == p:
+            raise ValueError("that pass is running; its sheets are made as it saves")
+        info = json.loads((p / "recipe.json").read_text(encoding="utf-8"))
+        made = rebuild(p, Recipe.from_dict(_saved_recipe(info), migrate=False))
+        return {"sheets": len(made)}
+
+    def api_results_keep_plan(self, q):
+        """What Delete can keep of a pass (recipe, sheets, a few frames) and
+        what it would move to the Trash, with sizes."""
+        from .retain import plan
+        return plan(self._pass_folder(q.get("folder", [""])[0]))
+
     def api_results_delete(self, body):
-        """Delete a pass folder and its catalog.csv row (not while it runs)."""
-        import shutil
+        """Move a pass to the Trash, and take its catalog.csv row out (not
+        while it runs). With "keep": only its saved frames go; the recipe,
+        notes, log, drift, contact sheets and a few example frames stay."""
+        from .retain import trim
         p = self._pass_folder(body["folder"])
         for j in self.queue.jobs:
             if j.get("status") in ("running", "paused") and (
@@ -1792,24 +1883,34 @@ class App:
                      Path(self.queue.progress.folder).resolve() == p) or
                     (j.get("folder") and Path(j["folder"]).resolve() == p)):
                 raise ValueError("that pass is running; stop it first")
+        if body.get("keep"):
+            done = trim(p, self.discard)
+            self.logbook.add(f"slimmed pass {p}: {len(done['trash'])} folders {self._discarded} "
+                             f"({done['trash_bytes'] / 1e9:.2f} GB), kept the recipe, sheets and "
+                             f"{len(done['examples'])} example frames", "results")
+            return {"ok": True, "kept": True, "freed": done["trash_bytes"]}
         root = next(r for r in self.allowed_roots() if p.is_relative_to(r) and p != r)
         cat = root / "catalog.csv"
         if cat.exists():
             from .engine import CATALOG_FIELDS
             with open(cat, newline="", encoding="utf-8") as f:
-                rows = [r for r in csv.DictReader(f) if (root / r.get("folder", "")).resolve() != p]
+                every = list(csv.DictReader(f))
+            rows = [r for r in every if (root / r.get("folder", "")).resolve() != p]
+            mine = [r for r in every if r not in rows]
+            if mine:   # goes with the folder: Put Back from the Trash brings the pass back whole
+                (p / CATALOG_ROW).write_text(json.dumps(mine[-1], indent=1), encoding="utf-8")
             tmp = cat.with_suffix(".csv.tmp")
             with open(tmp, "w", newline="", encoding="utf-8") as f:
                 wr = csv.DictWriter(f, fieldnames=CATALOG_FIELDS)
                 wr.writeheader()
                 wr.writerows(rows)
             os.replace(tmp, cat)
-        shutil.rmtree(p)
+        self.discard([p])
         try:
             p.parent.rmdir()          # the source's folder, if this was its last pass
         except OSError:
             pass
-        self.logbook.add(f"deleted pass {p}", "results")
+        self.logbook.add(f"pass {p} {self._discarded}", "results")
         return {"ok": True}
 
     def api_reveal(self, body):
@@ -2021,7 +2122,10 @@ class App:
         return job
 
     def api_queue_action(self, body):
-        self.queue.action(body["id"], body["action"])
+        if body["action"] == "undo_remove":
+            self.queue.undo_remove(body["id"])
+        else:
+            self.queue.action(body["id"], body["action"])
         return {"ok": True}
 
     def api_presets(self, _q):
@@ -2101,7 +2205,7 @@ class App:
         return {"name": new}
 
     def api_preset_delete(self, body):
-        (self.presets_dir / (_safe_name(body["name"]) + ".json")).unlink(missing_ok=True)
+        self.discard([self.presets_dir / (_safe_name(body["name"]) + ".json")])
         return {"ok": True}
 
     def api_recent(self, _q):
@@ -2154,6 +2258,8 @@ class App:
                 info = json.loads(rec.read_text())
             except json.JSONDecodeError:
                 continue
+            row = done.get(rel) or _catalog_row(folder)
+            trimmed = trimmed_info(folder)
             sdirs = save_dirs(folder)
             saves = list(sdirs)
             sample = None
@@ -2161,17 +2267,20 @@ class App:
                 with os.scandir(sdirs[saves[-1]]) as it:
                     names = [e.name for e in it if e.is_file() and not e.name.startswith(".")]
                 sample = str(sdirs[saves[-1]] / min(names)) if names else None
+            if sample is None and trimmed and trimmed["examples"]:
+                sample = trimmed["examples"][0]
             rows.append({
                 "folder": str(folder), "rel": rel, "source": folder.parent.name,
                 "name": info.get("name", ""), "slug": info.get("slug", ""), "code": info.get("code", ""),
-                "complete": rel in done, "date": done.get(rel, {}).get("date", ""),
-                "gan": done.get(rel, {}).get("gan", ""), "description": done.get(rel, {}).get("cycles") or _describe(info),
+                "complete": bool(row), "date": (row or {}).get("date", ""),
+                "gan": (row or {}).get("gan", ""), "description": (row or {}).get("cycles") or _describe(info),
+                "trimmed": trimmed,
                 "iterations": info.get("iterations"), "saves": saves,
                 "save_dirs": [str(d) for d in sdirs.values()],
                 "chained_from": info.get("source", {}).get("chained_from"),
                 "source_folder": info.get("source", {}).get("folder"),   # the frames the pass was made from
                 "contact": [str(p) for p in sorted(folder.glob("contact_*.png"))],   # passes before sheets per save
-                "sheets": _sheets_by_save(folder),
+                "sheets": _sheets_by_save(folder), "can_redo_sheets": (folder / ".contact").is_dir(),
                 "drift": drift_read(folder),
                 "sample": sample, "recipe": _saved_recipe(info), "ident": _ident_of(folder),
                 "mtime": rec.stat().st_mtime,
@@ -2254,6 +2363,18 @@ def _saved_recipe(info: dict) -> dict:
     return {k: v for k, v in info.items() if k not in ("code", "slug", "engine", "source", "version")}
 
 
+CATALOG_ROW = "catalog_row.json"   # a deleted pass's catalog.csv row, in its folder (in the Trash)
+
+
+def _catalog_row(folder: Path) -> dict | None:
+    """A pass put back from the Trash: its catalog row, kept in the folder."""
+    try:
+        r = json.loads((folder / CATALOG_ROW).read_text(encoding="utf-8"))
+        return r if isinstance(r, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
 def _sheets_by_save(folder: Path) -> dict:
     """{"25": [sheet paths], ...}: each saved loop's contact sheets."""
     out: dict = {}
@@ -2323,6 +2444,7 @@ GET_ROUTES = {"/api/models": "api_models", "/api/settings": "api_settings", "/ap
               "/api/estimate/status": "api_estimate_status", "/api/recent": "api_recent",
               "/api/log": "api_log", "/api/frames": "api_frames", "/api/try/status": "api_try_status",
               "/api/models/engines": "api_model_engines", "/api/results/size": "api_results_size",
+              "/api/results/keep_plan": "api_results_keep_plan",
               "/api/update/status": "api_update_status", "/api/matte/status": "api_matte_status",
               "/api/convert/status": "api_convert_status",
               "/api/dirs": "api_dirs", "/api/check/status": "api_check_status",
@@ -2330,7 +2452,8 @@ GET_ROUTES = {"/api/models": "api_models", "/api/settings": "api_settings", "/ap
 POST_ROUTES = {"/api/pick_folder": "api_pick_folder", "/api/source": "api_source", "/api/session": "api_session",
                "/api/preview": "api_preview", "/api/estimate/start": "api_estimate_start",
                "/api/estimate/cancel": "api_estimate_cancel", "/api/recent/load": "api_recent_load",
-               "/api/throttle": "api_throttle",
+               "/api/throttle": "api_throttle", "/api/settings/delete": "api_delete_setting",
+               "/api/settings/notify": "api_notify_setting",
                "/api/queue/add": "api_queue_add", "/api/queue/action": "api_queue_action",
                "/api/presets/load": "api_preset_load", "/api/presets/save": "api_preset_save",
                "/api/presets/delete": "api_preset_delete", "/api/presets/rename": "api_preset_rename",
@@ -2342,7 +2465,7 @@ POST_ROUTES = {"/api/pick_folder": "api_pick_folder", "/api/source": "api_source
                "/api/models/engines/try_again": "api_model_engines_try_again",
                "/api/models/download_many": "api_model_download_many", "/api/check/start": "api_check_start",
                "/api/speedtest/start": "api_speedtest_start", "/api/speedtest/cancel": "api_speedtest_cancel",
-               "/api/results/note": "api_results_note", "/api/results/delete": "api_results_delete",
+               "/api/results/note": "api_results_note", "/api/results/sheets": "api_results_sheets", "/api/results/delete": "api_results_delete",
                "/api/reveal": "api_reveal", "/api/update": "api_update", "/api/patch": "api_patch",
                "/api/quit": "api_quit",
                "/api/convert/check": "api_convert_check", "/api/convert/preview": "api_convert_preview",
