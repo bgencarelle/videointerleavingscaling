@@ -286,7 +286,10 @@ in front of the command turns that off, `=1` fuses everything fusable.
   them all to load, rename, delete, or replace one with the recipe in
   Build, the only way a preset changes (it asks, naming both). Each one
   says which other preset is closest ("same recipe as …" when only cycles
-  or saves differ), and Compare lists what differs, step by step. **Recent** lists finished passes
+  or saves differ), and Compare lists what differs, step by step. A
+  preset's name is its recipe's name, so a pass run from it is called
+  after it (`<source>/<name>_…` and the saved loops `<source>_<name>_c0025`);
+  saving, replacing or renaming a preset sets it. **Recent** lists finished passes
   (from `catalog.csv`, newest first), and Load puts that exact recipe back
   in Build. "Estimate & queue…" times one batch on
   the GPU, shows hours and disk space, and asks before adding the pass to

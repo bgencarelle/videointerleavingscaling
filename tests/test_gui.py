@@ -99,7 +99,7 @@ def test_page_and_preview(server):
 
 
 def test_presets(server):
-    call, src, *_ = server
+    call, src, _out, app = server
     call("/api/presets/save", {"name": "my pass", "recipe": RECIPE})
     assert call("/api/presets")["presets"] == ["my pass"]
     # what each preset makes, so pages can mark recipes that are already saved:
@@ -141,6 +141,15 @@ def test_presets(server):
     assert diffs == [{"what": f"cycles total: {RECIPE['iterations']} → 9", "pixels": False}]
     call("/api/presets/rename", {"name": "my pass", "to": "renamed"})
     assert call("/api/presets")["presets"] == ["renamed", "second"]
+    # the preset's name is the recipe's name: it names the pass folders and saved loops
+    assert call("/api/presets/load", {"name": "renamed"})["name"] == "renamed"
+    assert json.loads((app.presets_dir / "renamed.json").read_text())["name"] == "renamed"
+    call("/api/presets/save", {"name": "third", "recipe": {**RECIPE, "name": "og"}})
+    assert call("/api/presets/load", {"name": "third"})["name"] == "third"
+    (app.presets_dir / "old.json").write_text(json.dumps({**RECIPE, "name": "og"}))   # saved before: name inside differs
+    assert call("/api/presets/load", {"name": "old"})["name"] == "old"
+    for n in ("third", "old"):
+        call("/api/presets/delete", {"name": n})
     for n in ("renamed", "second"):
         call("/api/presets/delete", {"name": n})
     assert call("/api/presets")["presets"] == []
