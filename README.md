@@ -549,7 +549,8 @@ A recipe is a JSON file with three parts:
     sets the factor and the other side keeps its size, so the picture is
     squashed until a later resize (or the landing) sizes it back. With
     `keep` that gives the four ways of a slice: columns or rows, the first
-    band dropped (`last`) or kept (`first`).
+    band dropped (`last`) or kept (`first`). To cut and stretch back in
+    one step, use `slice` below.
   - `gaps` enlarges each pixel into a block with gaps along its right and
     bottom edges, like a screen's pixel grid: `"gap"` pixels wide (1-16,
     default 1), `"gap_level"` 0 (black, default) to 255, `"gap_lines"`
@@ -592,6 +593,27 @@ A recipe is a JSON file with three parts:
   rebuild the other lines (`double`, `linear`, `cubic`).
 - `{"op": "video", "mode": "squash", "axis": "x", "factor": 0.75, "down": "area", "up": "bicubic"}`:
   squeeze one axis and stretch it back (anamorphic / low horizontal resolution).
+- `{"op": "slice", "lines": "columns", "band": 8, "cut": 1, "of": 2, "keep": "first", "shift": 0, "stretch": "lanczos", "seams": "blend"}`
+  (the Build tab's "cut & stretch"): cuts bands out and stretches what's
+  left back to the size it was, in one go: one weight matrix per axis, so
+  there's no in-between picture, nothing is resized or rounded twice, and
+  no resize or landing is needed after it. Bands of `band` lines (1-4096)
+  across (`columns`), down (`rows`) or `both`, in groups of `of` bands
+  (2-64); `cut` of each group go (1 to `of` - 1): the last ones with
+  `keep` `first`, the first ones with `last`. `shift` moves the band grid
+  that many lines. `stretch`: `nearest`, `bilinear`, `bicubic`, `lanczos`
+  (2/4/8 lobes too), `mitchell`, `bspline`, `hermite` or `magic`. `seams`
+  `blend` (default) lets the filter reach across the cuts, as cutting and
+  then resizing would (soft joins, some ringing); `clean` stretches each
+  piece on its own (edges repeated), so the joins are hard and nothing
+  bleeds across. `band`, `cut` and `shift` can ramp: a band ramped from 8
+  to 1 over the run is a sweep from wide bands to single lines, and a
+  ramped shift makes the cuts travel. The alpha is cut and stretched with
+  the picture. The colour hold leaves this step alone (held, its colour
+  would be pulled back to where things were; its weights sum to 1, so it
+  adds no colour). With the source hold, the steps after it are still held
+  against the uncut source, which pulls their coarse colour back toward it;
+  the classic hold follows the cut.
 - `{"op": "resize", "method": "dpid", "width": 54, "lambda": 1.0}`: DPID,
   detail-preserving downscaling (keeps small highlights that stand out).
   `lambda` 0 = plain box filter; higher = more emphasis on standout pixels.

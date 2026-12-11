@@ -581,6 +581,8 @@ def follow_alpha(a: torch.Tensor | None, h_in: int, w_in: int, y: torch.Tensor, 
         a = torch.ones(n, 1, h_in, w_in, device=y.device, dtype=y.dtype)
     if op in ORIENT_OPS:
         a = _orient(a, step)
+    elif op == "slice":   # cut and stretched with the picture
+        a = ctx.resizer.cut_stretch(a, step)
     elif (h, w) != (h_in, w_in):
         m = step.get("method") if op == "resize" else None
         if m in ALPHA_COPIES:
@@ -759,6 +761,8 @@ def run_op(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
                            x, cur.width * cur.height, "resize")
         else:
             x = compress(x, step, ctx.cycle)
+    elif op == "slice":
+        x = _in_pieces(lambda p: ctx.resizer.cut_stretch(p, step), x, cur.width * cur.height, "resize")
     elif op == "chroma":
         from .chroma import subsample
         x = _in_pieces(lambda p: subsample(p, step.get("mode", "420"), step.get("matrix", "601"), step.get("up", "nearest")),
@@ -1401,7 +1405,7 @@ def step_size(st: dict, cur: Size, src: Size, loop: Size | None, scale_of,
             return (tgt or cur), None, False
         raw = [cur.width * k, cur.height * k]
         return (tgt or Size(*raw)), raw, True
-    if op in ("chroma", "video", "compress", "mirror", "enhance", "colour"):
+    if op in ("chroma", "video", "compress", "mirror", "enhance", "colour", "slice"):
         return cur, None, True
     if op == "rotate":
         return (cur if int(st["angle"]) % 180 == 0 else _swap(cur)), None, True
@@ -2644,6 +2648,9 @@ def _plain_describe_step(s: dict) -> str:
         return f"xBR x{s['scale']}->{w if w else 'native'}"
     if s["op"] == "edi":
         return f"{s['method']} x{s['scale']}->{w if w else 'native'}"
+    if s["op"] == "slice":
+        from .recipe import slice_text
+        return slice_text(s)
     if s["op"] == "chroma":
         up = s.get("up", "nearest")
         return f"chroma {s.get('mode', '420')} ({s.get('matrix', '601')}" + (f", {up})" if up != "nearest" else ")")
