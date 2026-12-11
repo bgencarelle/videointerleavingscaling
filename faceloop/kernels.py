@@ -101,7 +101,11 @@ FIT = ("fit_bicubic", "fit_lanczos")
 PIXEL = ("drop", "gaps")   # copy pixels: drop removes some, gaps enlarges with gaps between them
 METHODS = ("nearest", "area") + PIXEL + SEPARABLE + EWA + FREQUENCY + FIT
 GAP_LINES = ("grid", "rows", "columns")
-DROP_LINES = ("both", "columns", "rows")   # drop: both ways, or only columns (the width shrinks) or only rows
+DROP_LINES = ("both", "columns", "rows")
+SLICE_STRETCH = ("nearest", "bilinear", "bicubic", "lanczos", "lanczos2", "lanczos4", "lanczos8", "mitchell", "bspline",
+                 "hermite", "magic")   # what a cut-and-stretch step stretches with
+SLICE_LINES = ("columns", "rows", "both")
+SLICE_SEAMS = ("blend", "clean")   # drop: both ways, or only columns (the width shrinks) or only rows
 FIT_SMOOTH = 1e-4   # a touch of smoothness, for numerical safety only: more lets a loop wear edges down (see fit_weights)
 
 
@@ -290,6 +294,62 @@ def weights_1d(n_in: int, n_out: int, method: str, antialias: bool = True,
     return W
 
 
+# ===================================================================== cut and stretch
+def slice_kept(n: int, band: int, cut: int, of: int, keep: str, shift: int) -> list[int]:
+    """The lines a cut keeps: the line grid in bands of `band` lines from
+    `shift` (a band may start before the edge), in groups of `of` bands; of
+    each group `cut` bands go, the last ones (keep "first") or the first ones
+    (keep "last"). Everything if the cut would leave nothing."""
+    kept = []
+    for j in range(n):
+        p = ((j + shift) // band) % of
+        if not (p >= of - cut if keep == "first" else p < cut):
+            kept.append(j)
+    return kept or list(range(n))
+
+
+@lru_cache(maxsize=WEIGHTS_CACHE)
+def slice_weights(n: int, band: int = 8, cut: int = 1, of: int = 2, keep: str = "first", shift: int = 0,
+                  method: str = "lanczos", seams: str = "blend") -> torch.Tensor:
+    """Dense (n, n) float64 matrix, rows summing to 1: the lines slice_kept
+    keeps, put side by side and stretched back to n with `method`, in one go
+    (no in-between picture, so nothing is rounded or resized twice). seams
+    "blend": the filter reaches across the cuts, as a plain resize of the cut
+    picture would (soft joins, ringing where they meet); "clean": each run of
+    kept lines is stretched on its own, edges repeated, so the joins are hard
+    and nothing from one side bleeds into the other."""
+    kept = slice_kept(n, band, cut, of, keep, shift)
+    m = len(kept)
+    W = torch.zeros(n, n, dtype=torch.float64)
+    if m == n:
+        return W.fill_diagonal_(1.0)
+    lo, hi, start = [0] * m, [0] * m, 0
+    for k in range(1, m + 1):   # runs of kept lines next to each other
+        if k == m or kept[k] != kept[k - 1] + 1:
+            for t in range(start, k):
+                lo[t], hi[t] = start, k - 1
+            start = k
+    s = m / n
+    for i in range(n):
+        u = (i + 0.5) * s   # in kept lines; line k's centre is k + 0.5
+        k0 = min(m - 1, int(math.floor(u)))
+        if method == "nearest":
+            W[i, kept[k0]] = 1.0
+            continue
+        f, support = _FILTERS[method]
+        a, b = (lo[k0], hi[k0]) if seams == "clean" else (0, m - 1)
+        row = {}
+        for k in range(int(math.floor(u - support)), int(math.ceil(u + support)) + 1):
+            w = f(k + 0.5 - u)
+            if w:
+                kk = kept[min(max(k, a), b)]
+                row[kk] = row.get(kk, 0.0) + w
+        total = sum(row.values())
+        for kk, w in row.items():
+            W[i, kk] = w / total
+    return W
+
+
 # ===================================================================== frequency
 def _trig(n_in: int, q: torch.Tensor, keep: int, kind: str) -> torch.Tensor:
     """(len(q), n_in) matrix evaluating the band-limited interpolant of a
@@ -405,6 +465,7 @@ def frequency_weights(n_in: int, n_out: int, method: str, antialias: bool = True
 def forget() -> None:
     """Drop the cached weight matrices and plans (the GUI, between runs)."""
     weights_1d.cache_clear()
+    slice_weights.cache_clear()
     ewa_plan.cache_clear()
     _axis_plan.cache_clear()
 
@@ -424,10 +485,15 @@ class KernelResizer:
     BAND_ROWS = 64
 
     def _mat(self, n_in, n_out, method, device, **kw):
-        key = (n_in, n_out, method, str(device), tuple(sorted(kw.items())))
+        return self._prepared((n_in, n_out, method, str(device), tuple(sorted(kw.items()))),
+                              lambda: weights_1d(n_in, n_out, method, **kw), n_in, n_out, device)
+
+    def _prepared(self, key, build, n_in, n_out, device):
+        """A weight matrix as float32 on the device, cached; wide ones as
+        blocks of output rows with only the input columns they touch."""
         m = self._cache.get(key)
         if m is None:
-            m = weights_1d(n_in, n_out, method, **kw).float()
+            m = build().float()
             if n_in >= self.BAND_FROM:
                 blocks = []
                 for r0 in range(0, n_out, self.BAND_ROWS):
@@ -452,6 +518,25 @@ class KernelResizer:
         if isinstance(m, tuple):
             return torch.cat([torch.matmul(w, x[..., c0:c1, :]) for c0, c1, w in m[1]], -2)
         return torch.matmul(m, x)
+
+    def cut_stretch(self, x: torch.Tensor, step: dict) -> torch.Tensor:
+        """A cut-and-stretch step (op "slice"; slice_weights) on x (N, C, H, W):
+        the same size back."""
+        h, w = x.shape[-2:]
+        lines = step.get("lines", "columns")
+        kw = dict(band=int(step.get("band", 8)), cut=int(step.get("cut", 1)), of=int(step.get("of", 2)),
+                  keep=step.get("keep", "first"), shift=int(step.get("shift", 0)),
+                  method=step.get("stretch", "lanczos"), seams=step.get("seams", "blend"))
+        old = [k for k in self._cache if k[0] == "slice"]
+        for k in old[:max(0, len(old) - 8)]:   # a ramped step makes new ones every cycle
+            del self._cache[k]
+        mat = lambda n: self._prepared(("slice", n, str(x.device), tuple(sorted(kw.items()))),   # noqa: E731
+                                       lambda: slice_weights(n, **kw), n, n, x.device)
+        if lines in ("columns", "both"):
+            x = self._apply_w(x, mat(w))
+        if lines in ("rows", "both"):
+            x = self._apply_h(x, mat(h))
+        return x
 
     def resize(self, x: torch.Tensor, width: int, height: int, method: str,
                antialias: bool = True, fixed_point: bool = False,

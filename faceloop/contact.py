@@ -85,6 +85,9 @@ def step_label(s: dict) -> str:
         return f"xBR x{s['scale']}->{ws or 'native'}"
     if op == "edi":
         return f"{s['method']} x{s['scale']}->{ws or 'native'}"
+    if op == "slice":
+        from .recipe import slice_text
+        return slice_text(s)
     if op == "chroma":
         return f"chroma {s.get('mode', '420')}"
     if op == "colour":

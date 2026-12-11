@@ -39,6 +39,16 @@ Step kinds
     IRN (Invertible Rescaling Network) learned shrink ("down") or enlarge
     ("up"), then area-resize to `width` (optional). variant "standard"
     (x2/x4/x8), "plus" (IRN+, GAN-trained, x4) or "finetune" (JPEG-robust x2)
+{"op": "slice", "lines": "columns", "band": 8, "cut": 1, "of": 2, "keep": "first",
+ "shift": 0, "stretch": "lanczos", "seams": "blend"}
+    cut and stretch: cut bands out and stretch what's left back to the size
+    it was, in one go. Bands of `band` lines (columns, rows or both), in groups
+    of `of` bands; `cut` bands of each group go: the last ones (keep "first")
+    or the first ones (keep "last"). shift moves the band grid by that many
+    lines. stretch: the filter that stretches it back; seams "blend" lets it
+    reach across the cuts (soft joins), "clean" stretches each piece on its
+    own (hard joins). band, cut and shift can ramp (a sweep over the run).
+    Size unchanged, so no width; the colour hold leaves it alone
 {"op": "chroma", "mode": "420", "matrix": "601"}
     colour resolution reduced like a video codec (422, 420, 411, 410=YUV9),
     colour back with nearest; size unchanged, so no width
@@ -699,6 +709,8 @@ class Recipe:
                 colour_validate(s, where)
                 if w is not None:
                     raise RecipeError(f"{where}: a colour step keeps the size, so it takes no width")
+            elif op == "slice":
+                slice_check(s, where)
             elif op == "chroma":
                 from .chroma import MATRICES, MODES, UPS
                 if s.get("mode", "420") not in MODES:
@@ -876,10 +888,56 @@ def _width_slug(w) -> str:
 UNHELD_FORMATS = ("gif", "rgb16", "palette", "fax")
 
 
+def _whole(v, lo: int, hi: int) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
+
+
+SLICE_DEFAULTS = {"lines": "columns", "band": 8, "cut": 1, "of": 2, "keep": "first", "shift": 0,
+                  "stretch": "lanczos", "seams": "blend"}
+
+
+def slice_check(s: dict, where: str) -> None:
+    from .kernels import SLICE_LINES, SLICE_SEAMS, SLICE_STRETCH
+    extra = set(s) - set(SLICE_DEFAULTS) - {"op", "ramp", "off"}
+    if extra:
+        raise RecipeError(f"{where}: a cut-and-stretch step takes no {', '.join(sorted(extra))}")
+    g = lambda k: s.get(k, SLICE_DEFAULTS[k])   # noqa: E731
+    if g("lines") not in SLICE_LINES:
+        raise RecipeError(f"{where}: cut columns, rows or both")
+    if not _whole(g("band"), 1, 4096):
+        raise RecipeError(f"{where}: bands are 1 to 4096 lines")
+    if not _whole(g("of"), 2, 64):
+        raise RecipeError(f"{where}: groups are 2 to 64 bands")
+    if not _whole(g("cut"), 1, g("of") - 1):
+        raise RecipeError(f"{where}: cut 1 to {g('of') - 1} bands of each {g('of')} (at least one stays)")
+    if g("keep") not in ("first", "last"):
+        raise RecipeError(f"{where}: keep the first or the last bands of each group")
+    if not _whole(g("shift"), 0, 1 << 20):
+        raise RecipeError(f"{where}: shift is a whole number of lines, 0 or more")
+    if g("stretch") not in SLICE_STRETCH:
+        raise RecipeError(f"{where}: stretch with one of {', '.join(SLICE_STRETCH)}")
+    if g("seams") not in SLICE_SEAMS:
+        raise RecipeError(f"{where}: seams blend or clean")
+
+
+def slice_text(s: dict) -> str:
+    """A cut-and-stretch step in words."""
+    g = lambda k: s.get(k, SLICE_DEFAULTS[k])   # noqa: E731
+    what = {"columns": "columns", "rows": "rows", "both": "columns and rows"}[g("lines")]
+    side = "last" if g("keep") == "first" else "first"
+    return (f"cut {g('cut')} of {g('of')} bands of {g('band')} {what} ({side}"
+            + (f", shifted {g('shift')}" if g("shift") else "") + f"), stretched back with {g('stretch')}"
+            + (", clean seams" if g("seams") == "clean" else ""))
+
+
 def unheld(s: dict) -> bool:
     """Steps the colour hold leaves alone: changing the colours is what they
     are for. Palettes and fax are made of a few exact colours, which the
-    hold's correction would fill back in with thousands of others."""
+    hold's correction would fill back in with thousands of others. A cut and
+    stretch moves the picture: held, its colour would be pulled back to where
+    things were (and its stretch blends no colour in: its weights sum to 1)."""
+    if s.get("op") == "slice":
+        return True
     if s.get("op") == "colour":   # kept: what it did is the point; converted back, held after (engine._uncolour)
         return not s.get("undo", True)
     return s.get("op") == "compress" and s.get("format") in UNHELD_FORMATS
@@ -900,6 +958,8 @@ def _ident_step(s: dict) -> dict:
         return {**s, "_v": v}
     if s.get("op") == "enhance":
         return {**s, "_v": 2}
+    if s.get("op") == "slice":   # defaults written out or not: the same pixels
+        return {k: v for k, v in s.items() if SLICE_DEFAULTS.get(k, object()) != v}
     if s.get("op") == "chroma" and s.get("up") == "nearest":   # the default, as before there was a choice
         return {k: v for k, v in s.items() if k != "up"}
     if s.get("op") == "resize" and s.get("method") in ("drop", "gaps"):   # defaults written out or not: the same pixels
@@ -1000,6 +1060,13 @@ def _plain_step_slug(s: dict) -> str:
     if s.get("op") == "colour":
         from .recolour import slug as colour_slug
         return colour_slug(s)
+    if s.get("op") == "slice":
+        g = lambda k: s.get(k, SLICE_DEFAULTS[k])   # noqa: E731
+        st = g("stretch")
+        return (f"cut{g('band')}{'c' if g('lines') == 'columns' else 'r' if g('lines') == 'rows' else 'b'}"
+                + ("" if (g("cut"), g("of")) == (1, 2) else f"{g('cut')}o{g('of')}")
+                + ("L" if g("keep") == "last" else "") + (f"s{g('shift')}" if g("shift") else "")
+                + ("" if st == "lanczos" else KERNEL_SHORT.get(st, st)) + ("C" if g("seams") == "clean" else ""))
     if s.get("op") == "chroma":
         mx = "" if s.get("matrix", "601") == "601" else s["matrix"]
         upm = {"nearest": "", "bilinear": "bl", "cosited": "cs"}.get(s.get("up", "nearest"), "")
