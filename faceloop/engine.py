@@ -300,12 +300,23 @@ def _target(step: dict, src: Size, cur: Size, loop: Size | None = None) -> Size 
     if w is None:
         return None
     if w == "source":
-        return src
-    if w == "loop":
+        t = src
+    elif w == "loop":
         if loop is None:
             raise RecipeError("'loop' width used before the loop size is known")
-        return loop
-    return size_for(int(w), src)
+        t = loop
+    else:
+        t = size_for(int(w), src)
+    return one_way(step, t, cur)
+
+
+def one_way(step: dict, t: Size | None, cur: Size) -> Size | None:
+    """A drop along one axis only (drop_lines "columns" or "rows"): the
+    target's width (or height), the other side as it is."""
+    lines = step.get("drop_lines", "both") if step.get("op") == "resize" else "both"
+    if t is None or lines == "both":
+        return t
+    return Size(t.width, cur.height) if lines == "columns" else Size(cur.width, t.height)
 
 
 def ramp_cycle(ctx: StepContext):
@@ -507,14 +518,14 @@ def run_op(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
             kw = {k: step[k] for k in ("patch",) if k in step}
         else:
             kw = {k: step[k] for k in ("antialias", "fixed_point", "phase_bits", "coef_bits", "sigma", "blur", "antiring",
-                                       "keep", "gap", "gap_level", "gap_lines") if k in step}
+                                       "keep", "gap", "gap_level", "gap_lines", "band", "gap_at") if k in step}
             # a step's input is always whole 8-bit values when rounding in sRGB
             kw["_whole8"] = ctx.rounding == "srgb"
         t = _target(step, src, cur, loop)
         if t is None and step["method"] == "gaps":   # no size given: gaps at the frame's own size, every `cell` pixels
             from .kernels import grid_gaps
             return grid_gaps(x, int(step.get("cell", 3)), int(step.get("gap", 1)), int(step.get("gap_level", 0)),
-                             step.get("gap_lines", "grid"))
+                             step.get("gap_lines", "grid"), step.get("gap_at", "end"))
         kind = step["method"] if step["method"] in WORK_COPIES else "resize"
         g = step.get("gradual")
         sizes = gradual_sizes(cur, t, g["by"], g["amount"]) if g else [t]
@@ -1229,6 +1240,7 @@ def step_size(st: dict, cur: Size, src: Size, loop: Size | None, scale_of,
         src, loop = _swap(src), _swap(loop)
     w = st.get("width")
     tgt = src if w == "source" else (loop if w == "loop" else (size_for(int(w), src) if isinstance(w, int) else None))
+    tgt = one_way(st, tgt, cur)
     op = st.get("op")
     if op == "irn":
         k = int(st["scale"])
@@ -1505,6 +1517,7 @@ def _sim(steps: list[dict], cur: Size, src: Size, loop: Size | None, biggest: in
             tgt = size_for(w, src)
         else:
             tgt = None
+        tgt = one_way(s, tgt, cur)
         if s.get("op") == "irn" and s.get("direction") == "down":
             cur = tgt or Size(-(-cur.width // int(s["scale"])), -(-cur.height // int(s["scale"])))
         elif s.get("op") in ("model", "xbr", "irn", "edi", "vsr"):
@@ -1536,6 +1549,7 @@ def plan_sizes(recipe: Recipe, src: Size, models=None, engine_of=None) -> dict:
         rows = []
         walked, cur = walk_steps(steps, cur, src, loop, scale_of)
         for st, before, after, raw, ok, turned in walked:
+            squash = st.get("op") == "resize" and st.get("drop_lines", "both") != "both" and after != before
             rows.append({"width": after.width, "height": after.height, "from": [before.width, before.height],
                          "raw": raw, "scale": (int(st["scale"]) if st.get("op") == "irn"
                                                else scale_of(st) if st.get("op") in ("model", "xbr", "edi", "vsr")
@@ -1544,8 +1558,9 @@ def plan_sizes(recipe: Recipe, src: Size, models=None, engine_of=None) -> dict:
                          "orient": st.get("op") if st.get("op") in ORIENT_OPS else None,
                          "increments": (len(gradual_sizes(before, after, st["gradual"]["by"], st["gradual"]["amount"]))
                                         if st.get("op") == "resize" and st.get("gradual") else None),
-                         "error": round(aspect_error(after, _swap(src) if turned else src), 3),
-                         "note": "" if ok else "scale unknown until loaded"})
+                         "error": 0.0 if squash else round(aspect_error(after, _swap(src) if turned else src), 3),
+                         "note": ("squashed on purpose: " + st["drop_lines"] + " only" if squash
+                                  else "" if ok else "scale unknown until loaded")})
             if st.get("op") == "enhance":
                 from .enhance import too_small
                 why = too_small(st, before.width, before.height)

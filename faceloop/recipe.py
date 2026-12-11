@@ -469,7 +469,7 @@ class Recipe:
                 raise RecipeError("output WebP quality must be 0 to 100")
             if not isinstance(self.output.get("sharp_yuv", True), bool):
                 raise RecipeError("output sharp_yuv is true or false")
-        from .kernels import GAP_LINES, METHODS
+        from .kernels import DROP_LINES, GAP_LINES, METHODS
         from .ramp import check as ramp_check, ends as ramp_ends
         checks = []
         for where, s in self.all_steps():
@@ -524,6 +524,21 @@ class Recipe:
                         raise RecipeError(f"{where}: antiring must be 0 (off) to 1 (full)")
                 if "keep" in s and (s.get("method") != "drop" or s["keep"] not in ("first", "last")):
                     raise RecipeError(f"{where}: keep is only for drop: \"first\" or \"last\" pixel of each group")
+                if "band" in s:
+                    if s.get("method") != "drop":
+                        raise RecipeError(f"{where}: band is only for drop")
+                    if not (isinstance(s["band"], int) and not isinstance(s["band"], bool) and 1 <= s["band"] <= 64):
+                        raise RecipeError(f"{where}: band must be 1 to 64 pixels")
+                if "drop_lines" in s:
+                    if s.get("method") != "drop":
+                        raise RecipeError(f"{where}: drop_lines is only for drop")
+                    if s["drop_lines"] not in DROP_LINES:
+                        raise RecipeError(f"{where}: drop_lines must be one of {', '.join(DROP_LINES)}")
+                if "gap_at" in s:
+                    if s.get("method") != "gaps":
+                        raise RecipeError(f"{where}: gap_at is only for the gaps method")
+                    if s["gap_at"] not in ("end", "start"):
+                        raise RecipeError(f"{where}: gap_at must be end (after each pixel) or start (before it)")
                 if "transparent" in s:
                     if s.get("method") != "gaps" or not isinstance(s["transparent"], bool):
                         raise RecipeError(f"{where}: transparent (true or false) is only for gaps")
@@ -862,7 +877,8 @@ def _ident_step(s: dict) -> dict:
     if s.get("op") == "chroma" and s.get("up") == "nearest":   # the default, as before there was a choice
         return {k: v for k, v in s.items() if k != "up"}
     if s.get("op") == "resize" and s.get("method") in ("drop", "gaps"):   # defaults written out or not: the same pixels
-        dflt = {"keep": "first", "gap": 1, "gap_level": 0, "gap_lines": "grid", "cell": 3, "transparent": False}
+        dflt = {"keep": "first", "gap": 1, "gap_level": 0, "gap_lines": "grid", "cell": 3, "transparent": False,
+                "band": 1, "drop_lines": "both", "gap_at": "end"}
         return {k: v for k, v in s.items() if dflt.get(k, object()) != v}
     return s
 
@@ -880,11 +896,12 @@ def _plain_step_slug(s: dict) -> str:
             m += f"{s['lambda']:g}"
         if s["method"] == "gaussian" and s.get("sigma", 0.5) != 0.5:
             m += f"{s['sigma']:g}"
-        if s["method"] == "drop" and s.get("keep") == "last":
-            m += "L"
+        if s["method"] == "drop":
+            m += ("L" if s.get("keep") == "last" else "") + ("" if s.get("band", 1) == 1 else f"{s['band']}b") \
+                + {"both": "", "rows": "r", "columns": "c"}[s.get("drop_lines", "both")]
         if s["method"] == "gaps":
             m += ("" if s.get("width") is not None else f"c{s.get('cell', 3)}x") + f"{s.get('gap', 1)}" + ("t" if s.get("transparent") else "") + ("" if not s.get("gap_level") else f"v{s['gap_level']}") \
-                + {"grid": "", "rows": "r", "columns": "c"}[s.get("gap_lines", "grid")]
+                + {"grid": "", "rows": "r", "columns": "c"}[s.get("gap_lines", "grid")] + ("s" if s.get("gap_at") == "start" else "")
         if s["method"] == "perceptual" and s.get("patch", 2) != 2:
             m += f"p{s['patch']}"
         if s.get("blur", 1.0) != 1.0:

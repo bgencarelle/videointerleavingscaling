@@ -18,7 +18,11 @@ drop       removes pixels, keeping the others untouched: output pixel i is
            toward the bottom-right, "last" toward the top-left, half an
            input pixel per halving (each kept pixel is shown at the centre
            of the group it came from). Enlarging repeats
-           pixels as nearest does.
+           pixels as nearest does. band=N keeps or drops whole bands of N
+           pixels (a halving: keep N, drop N); drop_lines "columns" or
+           "rows" drops along one axis only (the width sets the factor; the
+           other side keeps its size, so the picture is squashed until a
+           later resize, or the landing, sizes it back).
 gaps       enlarges with gaps between the pixels: each input pixel becomes
            a block of its colour with `gap` pixels of `gap_level` (a stored
            value, 0 black) along its right and bottom edges, like a
@@ -27,7 +31,8 @@ gaps       enlarges with gaps between the pixels: each input pixel becomes
            always keeps at least one pixel of its colour, so where a pixel
            becomes only one pixel there's no gap (shrinking: nearest-like).
            A gaps step with no size keeps the frame's size and draws the
-           gaps every `cell` pixels over it instead (grid_gaps).
+           gaps every `cell` pixels over it instead (grid_gaps). gap_at
+           "start" puts the gaps before the pixels (left and top edges).
 area       exact area-weighted average of the covered input (pixel mixing);
            works both ways and invents nothing
 bilinear   triangle filter
@@ -94,6 +99,7 @@ FIT = ("fit_bicubic", "fit_lanczos")
 PIXEL = ("drop", "gaps")   # copy pixels: drop removes some, gaps enlarges with gaps between them
 METHODS = ("nearest", "area") + PIXEL + SEPARABLE + EWA + FREQUENCY + FIT
 GAP_LINES = ("grid", "rows", "columns")
+DROP_LINES = ("both", "columns", "rows")   # drop: both ways, or only columns (the width shrinks) or only rows
 FIT_SMOOTH = 1e-4   # a touch of smoothness, for numerical safety only: more lets a loop wear edges down (see fit_weights)
 
 
@@ -193,7 +199,7 @@ WEIGHTS_CACHE = 48
 @lru_cache(maxsize=WEIGHTS_CACHE)
 def weights_1d(n_in: int, n_out: int, method: str, antialias: bool = True,
                fixed_point: bool = False, phase_bits: int = 4, coef_bits: int = 6,
-               sigma: float = 0.5, blur: float = 1.0, keep: str = "first") -> torch.Tensor:
+               sigma: float = 0.5, blur: float = 1.0, keep: str = "first", band: int = 1) -> torch.Tensor:
     """Dense (n_out, n_in) float64 matrix whose rows sum to 1. `blur`
     stretches the filter (ImageMagick's filter:blur): below 1 sharper, with
     tighter, stronger halos; above 1 softer."""
@@ -225,12 +231,15 @@ def weights_1d(n_in: int, n_out: int, method: str, antialias: bool = True,
         return W
 
     if method in ("drop", "gaps"):   # gaps: the pixels; the gaps are put in by gaps()
+        # drop with band N: whole bands of N pixels are kept or dropped (band
+        # b of the output is band floor(b * s) of the input, pixel for pixel)
         for i in range(n_out):
+            b, o = divmod(i, band)
             if keep == "last" and n_in > n_out:
-                j = int(math.floor((i + 1) * s - 1e-9))
+                j = int(math.floor((b + 1) * s - 1e-9))
             else:
-                j = int(math.floor(i * s + 1e-9))
-            W[i, min(n_in - 1, max(0, j))] = 1.0
+                j = int(math.floor(b * s + 1e-9))
+            W[i, min(n_in - 1, max(0, j * band + o))] = 1.0
         return W
 
     if method == "area":
@@ -445,7 +454,8 @@ class KernelResizer:
     def resize(self, x: torch.Tensor, width: int, height: int, method: str,
                antialias: bool = True, fixed_point: bool = False,
                phase_bits: int = 4, coef_bits: int = 6, sigma: float = 0.5, blur: float = 1.0,
-               keep: str = "first", gap: int = 1, gap_level: int = 0, gap_lines: str = "grid") -> torch.Tensor:
+               keep: str = "first", gap: int = 1, gap_level: int = 0, gap_lines: str = "grid",
+               band: int = 1, gap_at: str = "end") -> torch.Tensor:
         """x: (N, C, H, W) float. Returns (N, C, height, width)."""
         n, c, h, w = x.shape
         if method in EWA:
@@ -456,9 +466,9 @@ class KernelResizer:
         elif method in FIT:
             kw = {}
         elif method == "drop":
-            kw = dict(keep=keep)
+            kw = dict(keep=keep, band=int(band))
         elif method == "gaps":
-            return gaps(x, width, height, gap, gap_level, gap_lines)
+            return gaps(x, width, height, gap, gap_level, gap_lines, gap_at)
         elif method not in ("nearest", "area"):
             kw = dict(antialias=antialias, fixed_point=fixed_point,
                       phase_bits=phase_bits, coef_bits=coef_bits)
@@ -619,26 +629,36 @@ def antiring(y: torch.Tensor, x: torch.Tensor, strength: float) -> torch.Tensor:
     return c if strength >= 1 else y + (c - y) * strength
 
 
-def gap_mask(n_in: int, n_out: int, gap: int) -> list[bool]:
+def gap_mask(n_in: int, n_out: int, gap: int, start: bool = False) -> list[bool]:
     """Along one axis: True for output pixels that show their input pixel,
-    False for the `gap` last pixels of each input pixel's block (fewer if the
-    block is smaller: a block keeps at least one pixel)."""
+    False for the `gap` last pixels of each input pixel's block (the first
+    ones with start=True; fewer if the block is smaller: a block keeps at
+    least one pixel)."""
     out = []
     for j in range(n_in):
         a, b = math.ceil(j * n_out / n_in - 1e-9), math.ceil((j + 1) * n_out / n_in - 1e-9)
         size = b - a
         g = min(gap, max(0, size - 1))
-        out += [True] * (size - g) + [False] * g
+        out += [False] * g + [True] * (size - g) if start else [True] * (size - g) + [False] * g
     return out[:n_out] + [True] * max(0, n_out - len(out))
 
 
-def grid_gaps(x: torch.Tensor, cell: int = 3, gap: int = 1, level: int = 0, lines: str = "grid") -> torch.Tensor:
+def _grid_axis(n: int, cell: int, g: int, start: bool, device=None) -> torch.Tensor:
+    """Along one axis of a gaps grid: True where the picture shows; in each
+    `cell` pixels the last `g` are gaps (the first with start=True)."""
+    p = torch.arange(n, device=device) % cell
+    return p >= g if start else p < cell - g
+
+
+def grid_gaps(x: torch.Tensor, cell: int = 3, gap: int = 1, level: int = 0, lines: str = "grid",
+              gap_at: str = "end") -> torch.Tensor:
     """Gaps at the frame's own size: in every `cell` pixels (from the
-    top-left), the last `gap` become `level` (0-255, a stored value)."""
+    top-left), the last `gap` (gap_at "start": the first) become `level`
+    (0-255, a stored value)."""
     h, w = x.shape[-2:]
-    g = min(gap, cell - 1)
-    mx = (torch.arange(w, device=x.device) % cell) < cell - (g if lines in ("grid", "columns") else 0)
-    my = (torch.arange(h, device=x.device) % cell) < cell - (g if lines in ("grid", "rows") else 0)
+    g, st = min(gap, cell - 1), gap_at == "start"
+    mx = _grid_axis(w, cell, g if lines in ("grid", "columns") else 0, st, x.device)
+    my = _grid_axis(h, cell, g if lines in ("grid", "rows") else 0, st, x.device)
     return torch.where(my[:, None] & mx[None, :], x, torch.full_like(x, level / 255.0))
 
 
@@ -647,24 +667,26 @@ def gap_alpha(step: dict, h_in: int, w_in: int, h_out: int, w_out: int) -> torch
     gaps: the alpha of a transparent gaps step."""
     gap, lines = int(step.get("gap", 1)), step.get("gap_lines", "grid")
     gx, gy = (gap if lines in ("grid", "columns") else 0), (gap if lines in ("grid", "rows") else 0)
+    st = step.get("gap_at", "end") == "start"
     if step.get("width") is None:
         cell = int(step.get("cell", 3))
-        mx = (torch.arange(w_out) % cell) < cell - min(gx, cell - 1)
-        my = (torch.arange(h_out) % cell) < cell - min(gy, cell - 1)
+        mx, my = _grid_axis(w_out, cell, min(gx, cell - 1), st), _grid_axis(h_out, cell, min(gy, cell - 1), st)
     else:
-        mx, my = torch.tensor(gap_mask(w_in, w_out, gx)), torch.tensor(gap_mask(h_in, h_out, gy))
+        mx, my = torch.tensor(gap_mask(w_in, w_out, gx, st)), torch.tensor(gap_mask(h_in, h_out, gy, st))
     return (my[:, None] & mx[None, :]).float()
 
 
-def gaps(x: torch.Tensor, width: int, height: int, gap: int = 1, level: int = 0, lines: str = "grid") -> torch.Tensor:
+def gaps(x: torch.Tensor, width: int, height: int, gap: int = 1, level: int = 0, lines: str = "grid",
+         gap_at: str = "end") -> torch.Tensor:
     """The gaps method (see the module notes): pixels copied into blocks,
     `gap` pixels of `level` (0-255, a stored value) between them."""
     n, c, h, w = x.shape
     cols = weights_1d(w, width, "gaps").argmax(1).to(x.device)
     rows = weights_1d(h, height, "gaps").argmax(1).to(x.device)
     y = x.index_select(-1, cols).index_select(-2, rows)
-    keep_x = gap_mask(w, width, gap if lines in ("grid", "columns") else 0)
-    keep_y = gap_mask(h, height, gap if lines in ("grid", "rows") else 0)
+    st = gap_at == "start"
+    keep_x = gap_mask(w, width, gap if lines in ("grid", "columns") else 0, st)
+    keep_y = gap_mask(h, height, gap if lines in ("grid", "rows") else 0, st)
     if all(keep_x) and all(keep_y):
         return y
     mx = torch.tensor(keep_x, device=x.device)

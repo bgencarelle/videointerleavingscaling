@@ -57,11 +57,17 @@ def step_label(s: dict) -> str:
             extra.append("fixed")
         if s["method"] == "dpid":
             extra.append(f"λ{s.get('lambda', 1.0):g}")
-        if s["method"] == "drop" and s.get("keep") == "last":
-            extra.append("last")
+        if s["method"] == "drop":
+            if s.get("keep") == "last":
+                extra.append("last")
+            if s.get("band", 1) != 1:
+                extra.append(f"bands of {s['band']}")
+            if s.get("drop_lines", "both") != "both":
+                extra.append(f"{s['drop_lines']} only")
         if s["method"] == "gaps":
             extra.append(("" if s.get("width") is not None else f"every {s.get('cell', 3)}px, ") + f"{s.get('gap', 1)}px" + ({"grid": "", "rows": " rows", "columns": " columns"}[s.get("gap_lines", "grid")])
-                         + (f" level {s['gap_level']}" if s.get("gap_level") else ""))
+                         + (f" level {s['gap_level']}" if s.get("gap_level") else "")
+                         + (", gap first" if s.get("gap_at") == "start" else ""))
         if s["method"] == "gaussian":
             extra.append(f"σ{s.get('sigma', 0.5):g}")
         if s.get("blur", 1.0) != 1.0:
