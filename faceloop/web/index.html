@@ -564,7 +564,7 @@ const thumbUrl = (p, w) => "/api/thumb?w=" + w + "&path=" + encodeURIComponent(p
 // (2 lobes measures as "crisp", 3/4/8 as "sharpening"); when shrinking, the filters differ
 // mostly in aliasing instead.
 const KERNEL_GROUPS = [
-  ["hard pixels", ["nearest", "area"]],
+  ["hard pixels", ["nearest", "drop", "area", "gaps"]],
   ["soft, no halos", ["bspline", "gaussian", "bilinear", "mitchell"]],
   ["clean, no halos", ["hermite"]],
   ["crisp, light halos", ["wavelet53", "ewa_robidoux", "bicubic", "ewa_robidouxsharp", "magic"]],
@@ -574,18 +574,18 @@ const KERNEL_GROUPS = [
 const KERNELS = KERNEL_GROUPS.flatMap(g => g[1]);
 const LANCZOS = {2: "lanczos2", 3: "lanczos", 4: "lanczos4", 8: "lanczos8"};
 const lobesOf = m => +(Object.entries(LANCZOS).find(([, v]) => v === m) || [0])[0];
-const KERNEL_LABEL = {nearest: "Nearest", area: "Area (box average)", bilinear: "Bilinear", bicubic: "Bicubic (Catmull-Rom)",
+const KERNEL_LABEL = {nearest: "Nearest", drop: "Drop pixels (no averaging)", gaps: "Gaps between pixels (enlarge)", area: "Area (box average)", bilinear: "Bilinear", bicubic: "Bicubic (Catmull-Rom)",
   lanczos: "Lanczos", lanczos2: "Lanczos 2 lobes", lanczos4: "Lanczos 4 lobes", lanczos8: "Lanczos 8 lobes",
   mitchell: "Mitchell-Netravali", bspline: "B-spline", hermite: "Hermite", gaussian: "Gaussian",
   magic: "Magic Kernel Sharp", ewa_lanczos: "EWA Lanczos (jinc)",
   ewa_robidoux: "EWA Robidoux (ImageMagick)", ewa_robidouxsharp: "EWA Robidoux sharp", dpid: "DPID",
   dct: "DCT (spectral)", fft: "FFT (wraps around)", wavelet53: "wavelet 5/3 (JPEG 2000)", wavelet97: "wavelet 9/7 (JPEG 2000)",
   perceptual: "perceptual (Öztireli)", fit_bicubic: "sharpest faithful, for bicubic", fit_lanczos: "sharpest faithful, for Lanczos"};
-const NO_AA = ["nearest", "area", "dpid", "perceptual", "wavelet53", "wavelet97", "fit_bicubic", "fit_lanczos"];
+const NO_AA = ["nearest", "drop", "gaps", "area", "dpid", "perceptual", "wavelet53", "wavelet97", "fit_bicubic", "fit_lanczos"];
 const keepBlur = s => { if (s.op === "resize" && !BLURRABLE.includes(s.method)) delete s.blur;
   if (s.op === "resize" && !RINGING.includes(s.method)) delete s.antiring; };
 const dropFP = s => { delete s.fixed_point; delete s.phase_bits; delete s.coef_bits; };   // the bit depths go with it
-const NO_FP = m => m.startsWith("ewa_") || m.startsWith("fit_") || ["dct", "fft", "wavelet53", "wavelet97", "nearest", "dpid", "perceptual"].includes(m);   // fixed-point changes nothing there
+const NO_FP = m => m.startsWith("ewa_") || m.startsWith("fit_") || ["dct", "fft", "wavelet53", "wavelet97", "nearest", "drop", "gaps", "dpid", "perceptual"].includes(m);   // fixed-point changes nothing there
 // the "edge & pixel-art upscaler" step type; xBR is its own op underneath
 // (recipes: {"op": "xbr"}), NNEDI3 (a small neural net) is listed under AI
 // grouped by how they look, measured the same way as the resize filters
@@ -759,7 +759,9 @@ const HINT = {
     "709_as_601": "Made as HD video's YCbCr and read as SD's: the shift the other way.",
   },
   resize: {
-    nearest: "Copies the nearest pixel: blocky, no blending; shrinking skips pixels (aliasing).",
+    nearest: "Copies the nearest pixel: blocky, no blending; shrinking skips pixels (aliasing), alternating which one at even factors so the picture stays put.",
+    drop: "Shrinks by removing pixels: the ones kept are copied untouched, nothing is averaged. Always keeps the same one of each group (first or last), so in a loop the picture creeps: keeping the first moves it toward the bottom-right, the last toward the top-left, half a pixel per halving. Enlarging repeats pixels like Nearest.",
+    gaps: "Enlarges each pixel into a block with a gap along its right and bottom edges, like a screen's pixel grid: black (or a grey you set), between rows only (scanlines) or columns only if you like. Needs each pixel to become at least 2 pixels to leave a gap; the gaps darken whatever is shrunk from it later.",
     area: "Averages exactly what each new pixel covers. The cleanest shrink; enlarging gives soft blocks. Invents nothing.",
     bilinear: "Blends the nearest pixels in straight lines: soft.",
     bicubic: "Catmull-Rom / Keys cubic (like Pillow and Photoshop): sharper than bilinear, a thin halo on edges.",
@@ -923,6 +925,12 @@ function turnEffect(s, f, row) {
   const any = [true], same = [false];
   if (s.op === "resize") {
     if (["wavelet53", "wavelet97"].includes(s.method)) return [true, "wavelets split the picture on a grid that starts at the top-left corner"];
+    if (s.method === "gaps") return [true, "the gaps run along each pixel's right and bottom edges"];
+    if (s.method === "drop") {
+      if (!row) return [true, "when it shrinks, the pixels it keeps are counted from the top-left corner"];
+      return row.width >= row.from[0] && row.height >= row.from[1] && row.width % row.from[0] === 0 && row.height % row.from[1] === 0
+        ? same : [true, "the pixels it keeps are counted from the top-left corner, so others go"];
+    }
     if (s.method === "nearest") {
       if (!row) return [true, "when it shrinks, the pixels it skips are counted from the top-left corner (enlarging by whole numbers is the same)"];
       const whole = row.width >= row.from[0] && row.height >= row.from[1] && row.width % row.from[0] === 0 && row.height % row.from[1] === 0;
@@ -1185,6 +1193,15 @@ function stepHTML(s, i, n) {
     if (s.method === "gaussian") f += `
       <label class="muted" title="blur radius in input pixels (default 0.5)">σ
         <input data-k="sigma" type="number" min="0.2" max="3" step="0.1" style="width:60px" value="${s.sigma ?? 0.5}"></label>`;
+    if (s.method === "drop") f += `
+      <label class="muted" title="which pixel of each group is kept">keep
+        <select data-k="keep">${[["first", "the first (top-left)"], ["last", "the last (bottom-right)"]].map(([v, t]) => `<option ${(s.keep || "first") === v ? "selected" : ""} value="${v}">${t}</option>`).join("")}</select></label>`;
+    if (s.method === "gaps") f += `
+      <label class="muted" title="gap width in output pixels, along each pixel's right and bottom edges (a block always keeps at least one pixel of its colour)">gap
+        <input data-k="gap" type="number" min="1" max="16" step="1" style="width:52px" value="${s.gap ?? 1}"> px</label>
+      <select data-k="gap_lines" title="where the gaps go">${[["grid", "grid"], ["rows", "between rows (scanlines)"], ["columns", "between columns"]].map(([v, t]) => `<option ${(s.gap_lines || "grid") === v ? "selected" : ""} value="${v}">${t}</option>`).join("")}</select>
+      <label class="muted" title="the gaps' grey level: 0 black, 255 white">level
+        <input data-k="gap_level" type="number" min="0" max="255" step="1" style="width:60px" value="${s.gap_level ?? 0}"></label>`;
     if (s.method === "perceptual") f += `
       <label class="muted" title="patch size in the small image; 2 is the paper's">patch
         <select data-k="patch">${[2, 3, 4].map(k => `<option ${(s.patch || 2) === k ? "selected" : ""} value="${k}">${k}×${k}</option>`).join("")}</select></label>`;
@@ -1486,6 +1503,10 @@ function renderSteps(el, list, empty = "no steps") {
       else if (k === "lambda") { const v = parseFloat(inp.value); if (v === 1 || isNaN(v)) delete s.lambda; else s.lambda = v; }
       else if (k === "sigma") { const v = parseFloat(inp.value); if (v === 0.5 || isNaN(v)) delete s.sigma; else s.sigma = Math.max(0.2, Math.min(3, v)); }
       else if (k === "patch") { if (+inp.value === 2) delete s.patch; else s.patch = +inp.value; }
+      else if (k === "keep") { if (inp.value === "first") delete s.keep; else s.keep = inp.value; }
+      else if (k === "gap") { const v = parseInt(inp.value, 10); if (v === 1 || isNaN(v)) delete s.gap; else s.gap = Math.max(1, Math.min(16, v)); }
+      else if (k === "gap_level") { const v = parseInt(inp.value, 10); if (!v || isNaN(v)) delete s.gap_level; else s.gap_level = Math.max(0, Math.min(255, v)); }
+      else if (k === "gap_lines") { if (inp.value === "grid") delete s.gap_lines; else s.gap_lines = inp.value; }
       else if (k === "iterations") { const v = parseInt(inp.value, 10); if (v === 200 || isNaN(v)) delete s.iterations; else s.iterations = Math.max(10, Math.min(1000, v)); }
       else if (k === "center") { if (inp.checked) delete s.center; else s.center = false; }
       else if (k === "quality") { if (inp.value === "fast") delete s.quality; else s.quality = "best"; }
@@ -1566,9 +1587,11 @@ function renderSteps(el, list, empty = "no steps") {
         render(); return;
       }
       else s[k] = inp.value;
-      if (k === "method" && ["nearest", "area", "dpid", "wavelet53", "wavelet97"].includes(s.method)) { delete s.antialias; dropFP(s); }
+      if (k === "method" && ["nearest", "drop", "gaps", "area", "dpid", "wavelet53", "wavelet97"].includes(s.method)) { delete s.antialias; dropFP(s); }
       if (k === "method" && s.method !== "dpid") delete s.lambda;
       if (k === "method" && s.method !== "gaussian") delete s.sigma;
+      if (k === "method" && s.method !== "drop") delete s.keep;
+      if (k === "method" && s.method !== "gaps") { delete s.gap; delete s.gap_level; delete s.gap_lines; }
       if (k === "method") keepBlur(s);
       if (k === "method" && s.op === "resize" && NO_FP(s.method)) dropFP(s);
       if (k === "method" && s.op === "resize") {

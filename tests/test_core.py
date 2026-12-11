@@ -94,7 +94,7 @@ def test_area_is_block_mean_and_exact_roundtrip():
     assert torch.allclose(up, r.resize(down, 64, 48, "nearest"), atol=1e-6)
 
 
-@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize("method", [m for m in METHODS if m != "gaps"])   # gaps adds its gaps, by design
 def test_flat_image_stays_flat(method):
     x = torch.full((1, 3, 30, 40), 0.37)
     r = KernelResizer()
@@ -110,8 +110,11 @@ def _centroid(img):
     return float((m * xs).sum() / m.sum()), float((m * ys).sum() / m.sum())
 
 
-@pytest.mark.parametrize("down", METHODS)
-@pytest.mark.parametrize("up", METHODS)
+FILTERS = [m for m in METHODS if m not in ("drop", "gaps")]   # those two creep on purpose (test_pixel_methods)
+
+
+@pytest.mark.parametrize("down", FILTERS)
+@pytest.mark.parametrize("up", FILTERS)
 def test_no_drift_over_many_cycles(down, up):
     """The face must not slide: 40 round trips 240 -> 40 -> 240 keep the centroid."""
     h, w = 180, 240

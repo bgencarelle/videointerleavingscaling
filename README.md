@@ -527,6 +527,20 @@ A recipe is a JSON file with three parts:
   Spline36 ~ Lanczos, Spline64 ~ Lanczos 4, EWA Lanczos sharp ~ EWA Lanczos).
   - `"antialias": false`: shrink without prefiltering
   - `"fixed_point": true`: low-precision maths like old hardware scalers
+  - `drop` removes pixels and copies the rest untouched, nothing averaged
+    (`"keep": "first"`, the default, or `"last"` of each group). Unlike
+    `nearest`, which alternates at even factors so the picture stays put,
+    it keeps the same one every time, so in a loop the picture creeps:
+    `first` toward the bottom-right, `last` toward the top-left, half a
+    pixel per halving. Enlarging repeats
+    pixels like `nearest`.
+  - `gaps` enlarges each pixel into a block with gaps along its right and
+    bottom edges, like a screen's pixel grid: `"gap"` pixels wide (1-16,
+    default 1), `"gap_level"` 0 (black, default) to 255, `"gap_lines"`
+    `"grid"` (default), `"rows"` (scanlines) or `"columns"`. A block keeps
+    at least one pixel of its colour, so there's a gap only where a pixel
+    becomes 2 or more; whatever shrinks it later takes the gaps in
+    (darker with black ones).
 - `{"op": "xbr", "scale": 2}`: xBR pixel-art upscale (2, 3 or 4).
 - `{"op": "edi", "method": "hqx", "scale": 3}`: edge-directed and pixel-art
   upscalers: `dcci`, `nedi`, `icbi`, `eedi2`, `nnedi3`, `mmpx`,

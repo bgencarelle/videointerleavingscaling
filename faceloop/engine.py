@@ -359,6 +359,9 @@ def _kernel(x: torch.Tensor, target: Size, method: str, ctx: StepContext, **kw) 
             y = dpid(ctx.transfer.decode(x), target.width, target.height, lam)
             return ctx.transfer.encode(y.clamp(0, 1))
         return dpid(x, target.width, target.height, lam).clamp(0, 1)
+    if method in ("drop", "gaps"):   # copies pixels: the same in either light (a gap's level is a stored value)
+        kw.pop("_whole8", None)
+        return ctx.resizer.resize(x, target.width, target.height, method, **kw)
     ring = float(kw.pop("antiring", 0) or 0)
     if ctx.light == "linear":
         whole8 = kw.pop("_whole8", False)
@@ -503,7 +506,8 @@ def run_op(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
         elif step["method"] == "perceptual":
             kw = {k: step[k] for k in ("patch",) if k in step}
         else:
-            kw = {k: step[k] for k in ("antialias", "fixed_point", "phase_bits", "coef_bits", "sigma", "blur", "antiring") if k in step}
+            kw = {k: step[k] for k in ("antialias", "fixed_point", "phase_bits", "coef_bits", "sigma", "blur", "antiring",
+                                       "keep", "gap", "gap_level", "gap_lines") if k in step}
             # a step's input is always whole 8-bit values when rounding in sRGB
             kw["_whole8"] = ctx.rounding == "srgb"
         t = _target(step, src, cur, loop)
