@@ -343,8 +343,54 @@ def _swap(s: Size | None) -> Size | None:
 ORIENT_OPS = ("rotate", "mirror")
 
 
+FREE_RESAMPLE = ("bicubic", "bilinear", "nearest")
+
+
+def free_angle(step: dict) -> bool:
+    """A turn by an angle that isn't a quarter turn (or one that ramps)."""
+    return step.get("op") == "rotate" and ("ramp" in step or float(step["angle"]) % 90 != 0)
+
+
+def free_box(w: int, h: int, deg: float) -> tuple[int, int]:
+    """The size a w x h frame needs turned by deg, nothing cut off."""
+    r = math.radians(deg)
+    c, s = abs(math.cos(r)), abs(math.sin(r))
+    return max(1, math.ceil(w * c + h * s - 1e-6)), max(1, math.ceil(w * s + h * c - 1e-6))
+
+
+def _free_turn(x: torch.Tensor, deg: float, w: int, h: int, mode: str) -> torch.Tensor:
+    """x turned counter-clockwise by deg about its centre onto a w x h frame
+    centred on it; outside the picture its edge colour carries on."""
+    r = math.radians(deg)
+    c, s = math.cos(r), math.sin(r)
+    hi, wi = x.shape[-2:]
+    yo = torch.arange(h, dtype=torch.float32, device=x.device) + 0.5 - h / 2
+    xo = torch.arange(w, dtype=torch.float32, device=x.device) + 0.5 - w / 2
+    yo, xo = yo[:, None], xo[None, :]
+    grid = torch.stack(((xo * c - yo * s) * (2 / wi), (xo * s + yo * c) * (2 / hi)), -1)
+    grid = grid.expand(x.shape[0], h, w, 2).to(x.dtype)
+    try:
+        return F.grid_sample(x, grid, mode=mode, padding_mode="border", align_corners=False)
+    except (NotImplementedError, RuntimeError):   # a GPU without this sampling (bicubic): on the CPU
+        if x.device.type == "cpu":
+            raise
+        return F.grid_sample(x.cpu(), grid.cpu(), mode=mode, padding_mode="border",
+                             align_corners=False).to(x.device)
+
+
 def _orient(x: torch.Tensor, step: dict, back: bool = False) -> torch.Tensor:
-    """A turn or mirror (lossless), or with back=True its undoing."""
+    """A turn or mirror (lossless), or with back=True its undoing. A turn by
+    any other angle (free_angle) resamples onto a frame big enough for all of
+    the picture (free_box); turned back, it's cut to the size it was, in
+    proportion to what the steps between did to the size (the step as
+    ctx.undo holds it: "_from", "_to", the sizes before and after)."""
+    if step["op"] == "rotate" and free_angle(step):
+        deg, mode = float(step["angle"]), step.get("resample", "bicubic")
+        if not back:
+            return _free_turn(x, deg, *free_box(x.shape[-1], x.shape[-2], deg), mode)
+        (w0, h0), (w1, h1) = step["_from"], step["_to"]
+        hc, wc = x.shape[-2:]
+        return _free_turn(x, -deg, max(1, round(w0 * wc / w1)), max(1, round(h0 * hc / h1)), mode)
     if step["op"] == "mirror":
         return torch.flip(x, dims=(-1,) if step.get("axis", "x") == "x" else (-2,)).contiguous()
     k = (int(step["angle"]) % 360) // 90
@@ -354,6 +400,8 @@ def _orient(x: torch.Tensor, step: dict, back: bool = False) -> torch.Tensor:
 def orient_net(steps: list[dict]) -> bool:
     """Whether the turns and mirrors in `steps` leave the frames other than
     upright (so the part undoes them at its end)."""
+    if any(free_angle(st) for st in steps):
+        return True
     probe = torch.arange(6).view(1, 1, 2, 3)
     t = probe
     for st in steps:
@@ -557,7 +605,7 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
     rgb, a = (x[:, :3].contiguous(), x[:, 3:].contiguous()) if x.shape[1] == 4 else (x, None)
     del x
     h, w = rgb.shape[-2:]
-    if a is not None and step.get("op") not in ORIENT_OPS:
+    if a is not None and (step.get("op") not in ORIENT_OPS or free_angle(step)):
         rgb = fill_hidden(rgb, a)
     y = _apply_colour(rgb, step, ctx)
     del rgb
@@ -626,6 +674,10 @@ def _split(x: torch.Tensor):
 def _apply_colour(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
     op = step["op"]
     if op in ORIENT_OPS:   # lossless; sizes after a quarter turn are for the turned frame
+        if free_angle(step):   # resampled: undone at the part's end with the sizes it went between
+            h, w = x.shape[-2:]
+            ctx.undo.append({**step, "_from": (w, h), "_to": free_box(w, h, float(step["angle"]))})
+            return quantize(_orient(x, step), ctx.rounding, ctx.transfer)
         if op == "rotate":
             ctx.turn = (ctx.turn + int(step["angle"])) % 360
         ctx.undo.append(step)
@@ -875,6 +927,10 @@ def run_steps(x: torch.Tensor, steps: list[dict], ctx: StepContext, land: Size |
         if orient_net(ctx.undo):
             for st in reversed(ctx.undo):
                 x = _orient(x, st, back=True)
+            if any(free_angle(st) for st in ctx.undo):   # resampled: whole levels again
+                rgb, a = _split(x)
+                rgb = quantize(rgb.contiguous(), ctx.rounding, ctx.transfer)
+                x = rgb if a is None else torch.cat([rgb, a.clamp(0, 1).mul(255).round().div(255)], 1)
     finally:
         ctx.turn, ctx.undo, ctx.recolour, ctx.recolour_in = 0, [], [], None
     if land is not None and (x.shape[-1], x.shape[-2]) != (land.width, land.height):
@@ -1408,6 +1464,8 @@ def step_size(st: dict, cur: Size, src: Size, loop: Size | None, scale_of,
     if op in ("chroma", "video", "compress", "mirror", "enhance", "colour", "slice"):
         return cur, None, True
     if op == "rotate":
+        if free_angle(st):
+            return Size(*free_box(cur.width, cur.height, float(st["angle"]))), None, True
         return (cur if int(st["angle"]) % 180 == 0 else _swap(cur)), None, True
     return (tgt or cur), None, True
 
@@ -1416,14 +1474,27 @@ def walk_steps(steps: list[dict], cur: Size, src: Size, loop: Size | None, scale
     """Follow the size through steps, and which way the frames face.
     Returns ([(step, size before, size after, raw, scale known, turned after)],
     end size): the end is after the automatic turn back (see run_steps)."""
-    rows, turned = [], False
+    rows, turned, orients = [], False, []
     for st in steps:
         before = cur
         cur, raw, ok = step_size(st, cur, src, loop, scale_of, turned)
-        if st.get("op") == "rotate" and int(st["angle"]) % 180:
+        if st.get("op") == "rotate" and not free_angle(st) and int(st["angle"]) % 180:
             turned = not turned
+        if st.get("op") in ORIENT_OPS:
+            orients.append((st, before, cur))
         rows.append((st, before, cur, raw, ok, turned))
-    return rows, (_swap(cur) if turned else cur)
+    return rows, (_unturned(cur, orients) if orient_net(steps) else cur)
+
+
+def _unturned(cur: Size, orients: list) -> Size:
+    """The size after the part's end turns back [(step, size before, after)]."""
+    for st, before, after in reversed(orients):
+        if free_angle(st):
+            cur = Size(max(1, round(before.width * cur.width / after.width)),
+                       max(1, round(before.height * cur.height / after.height)))
+        elif st.get("op") == "rotate" and int(st["angle"]) % 180:
+            cur = _swap(cur)
+    return cur
 
 
 MAX_GROWTH = 16  # a pattern may not make frames bigger than 16x the source's pixels
@@ -1647,11 +1718,17 @@ def finish_biggest(recipe: Recipe, src: Size, models=None, sim: dict | None = No
 
 
 def _sim(steps: list[dict], cur: Size, src: Size, loop: Size | None, biggest: int) -> tuple[Size, int]:
-    turned, src0, loop0 = False, src, loop
+    turned, src0, loop0, orients = False, src, loop, []
     for s in steps:
         if s.get("op") == "mirror":
             continue
+        if s.get("op") == "rotate" and free_angle(s):
+            before, cur = cur, Size(*free_box(cur.width, cur.height, float(s["angle"])))
+            orients.append((s, before, cur))
+            biggest = max(biggest, cur.width * cur.height)
+            continue
         if s.get("op") == "rotate":
+            orients.append((s, cur, _swap(cur)))
             if int(s["angle"]) % 180:
                 turned, cur = not turned, _swap(cur)
                 src, loop = (_swap(src0), _swap(loop0)) if turned else (src0, loop0)
@@ -1675,6 +1752,8 @@ def _sim(steps: list[dict], cur: Size, src: Size, loop: Size | None, biggest: in
         elif tgt is not None:
             cur = tgt
         biggest = max(biggest, cur.width * cur.height)
+    if any(free_angle(st) for st, _, _ in orients):
+        return _unturned(cur, orients), biggest
     return (_swap(cur) if turned else cur), biggest
 
 
@@ -1696,8 +1775,9 @@ def plan_sizes(recipe: Recipe, src: Size, models=None, engine_of=None) -> dict:
     def run(steps, cur, loop, land, land_label):
         rows = []
         walked, cur = walk_steps(steps, cur, src, loop, scale_of)
-        for st, before, after, raw, ok, turned in walked:
+        for i, (st, before, after, raw, ok, turned) in enumerate(walked):
             squash = st.get("op") == "resize" and st.get("drop_lines", "both") != "both" and after != before
+            free = free_angle(st) or any(free_angle(o) for o in steps[:i] if o.get("op") == "rotate")
             rows.append({"width": after.width, "height": after.height, "from": [before.width, before.height],
                          "raw": raw, "scale": (int(st["scale"]) if st.get("op") == "irn"
                                                else scale_of(st) if st.get("op") in ("model", "xbr", "edi", "vsr")
@@ -1706,8 +1786,9 @@ def plan_sizes(recipe: Recipe, src: Size, models=None, engine_of=None) -> dict:
                          "orient": st.get("op") if st.get("op") in ORIENT_OPS else None,
                          "increments": (len(gradual_sizes(before, after, st["gradual"]["by"], st["gradual"]["amount"]))
                                         if st.get("op") == "resize" and st.get("gradual") else None),
-                         "error": 0.0 if squash else round(aspect_error(after, _swap(src) if turned else src), 3),
+                         "error": 0.0 if squash or free else round(aspect_error(after, _swap(src) if turned else src), 3),
                          "note": ("squashed on purpose: " + st["drop_lines"] + " only" if squash
+                                  else "a bigger frame for the turned picture, cut back at the part's end" if free
                                   else "" if ok else "scale unknown until loaded")})
             if st.get("op") == "enhance":
                 from .enhance import too_small
@@ -2658,7 +2739,7 @@ def _plain_describe_step(s: dict) -> str:
         from .recolour import describe
         return "colour: " + describe(s)
     if s["op"] == "rotate":
-        return f"turn {s['angle']}"
+        return f"turn {s['angle']:g}" + ("" if s.get("resample", "bicubic") == "bicubic" else f" ({s['resample']})")
     if s["op"] == "mirror":
         return "mirror " + ("left-right" if s.get("axis", "x") == "x" else "top-bottom")
     if s["op"] == "compress":
