@@ -686,7 +686,7 @@ def test_old_pass_wide_rotate_becomes_turn_steps():
     assert r.lead_in[0] == {"op": "rotate", "angle": 90} and r.finish[0] == {"op": "rotate", "angle": 90}
     assert all(v[0] == {"op": "rotate", "angle": 90} for v in r.cycles.values())
     assert "rotate" not in r.to_dict()
-    for bad in ({"op": "rotate", "angle": 45}, {"op": "rotate", "angle": 90, "width": 10}):
+    for bad in ({"op": "rotate", "angle": 450}, {"op": "rotate", "angle": 90, "width": 10}):   # any angle below 360 turns
         with pytest.raises(RecipeError):
             _recipe(finish=[bad])
 

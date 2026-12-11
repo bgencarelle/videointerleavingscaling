@@ -18,6 +18,7 @@ RAMPS = {
     "enhance": ("la", "ca", "sigma", "strength", "amount", "size", "colour", "midtones"),
     "resize": ("blur", "antiring"),
     "slice": ("band", "cut", "shift"),
+    "rotate": ("angle",),
 }
 INTS = {"quality", "band", "cut", "shift"}          # whole numbers: rounded on the way
 MAX_CYCLES = 100000

@@ -621,12 +621,13 @@ const RINGING = ["bicubic", "lanczos", "lanczos2", "lanczos4", "lanczos8", "mitc
 const RAMPS = {compress: ["quality"], enhance: ["la", "ca", "sigma", "strength", "amount", "size", "colour", "midtones"], resize: ["blur", "antiring"], slice: ["band", "shift", "cut"]};
 const SLICE_DEF = {lines: "columns", band: 8, cut: 1, of: 2, keep: "first", shift: 0, stretch: "lanczos", seams: "blend"};
 const SLICE_STRETCH = ["nearest", "bilinear", "bicubic", "lanczos", "lanczos2", "lanczos4", "lanczos8", "mitchell", "bspline", "hermite", "magic"];
-const RAMP_NAME = {band: "band width (a sweep)", shift: "where the cuts fall (they travel)", cut: "bands cut of each group", quality: "quality", la: "brightness amount", ca: "colour amount", sigma: "sigma", strength: "strength", amount: "grain amount",
+const RAMP_NAME = {angle: "angle (the frames turn over the run)", band: "band width (a sweep)", shift: "where the cuts fall (they travel)", cut: "bands cut of each group", quality: "quality", la: "brightness amount", ca: "colour amount", sigma: "sigma", strength: "strength", amount: "grain amount",
   size: "grain size", colour: "grain colour", midtones: "midtones", blur: "sharper/softer", antiring: "anti-ringing"};
 function rampKeys(s) {   // what this step can move over the run (ramp.py)
   if (s.op === "compress") return ["jpeg", "webp", "avif", ...COMPRESS_Q].includes(s.format) || s.quality != null ? ["quality"] : [];
   if (s.op === "enhance") return RAMPS.enhance.filter(k => k in ENH_DEF[s.mode || "unsharp"]);
   if (s.op === "slice") return RAMPS.slice;
+  if (freeTurn(s)) return ["angle"];
   if (s.op === "resize") return [...(BLURRABLE.includes(s.method) ? ["blur"] : []), ...(RINGING.includes(s.method) ? ["antiring"] : [])];
   return [];
 }
@@ -671,8 +672,10 @@ const COLOUR_ORDERS = [["bgr", "R↔B (BGR)"], ["rbg", "G↔B (RBG)"], ["grb", "
 const STD_WIDTHS = [[128, "sub-QCIF"], [176, "QCIF, 3G video calls"], [320, "QVGA"], [352, "CIF, Video CD"], [480, "SVCD"], [640, "VGA"],
   [704, "4CIF"], [720, "DVD, DV"], [1024, "XGA"], [1280, "720p HD"], [1920, "1080p Full HD"], [2560, "1440p QHD"], [3840, "4K UHD"]];
 const ORIENTS = [["r90", "turn 90° counter-clockwise", {op: "rotate", angle: 90}], ["r270", "turn 90° clockwise", {op: "rotate", angle: 270}],
-  ["r180", "turn 180°", {op: "rotate", angle: 180}], ["mx", "mirror left ↔ right", {op: "mirror", axis: "x"}], ["my", "mirror top ↕ bottom", {op: "mirror", axis: "y"}]];
-const orientKey = s => s.op === "mirror" ? ((s.axis || "x") === "x" ? "mx" : "my") : "r" + (((+s.angle % 360) + 360) % 360);
+  ["r180", "turn 180°", {op: "rotate", angle: 180}], ["mx", "mirror left ↔ right", {op: "mirror", axis: "x"}], ["my", "mirror top ↕ bottom", {op: "mirror", axis: "y"}],
+  ["rfree", "turn by any angle (resampled)", {op: "rotate", angle: 30}]];
+const freeTurn = s => s.op === "rotate" && (+s.angle % 90 !== 0 || !!s.ramp);
+const orientKey = s => s.op === "mirror" ? ((s.axis || "x") === "x" ? "mx" : "my") : freeTurn(s) ? "rfree" : "r" + (((+s.angle % 360) + 360) % 360);
 function kindOf(s) {
   if (s.op === "resize") return "resize";
   if (s.op === "rotate" || s.op === "mirror") return "orient";
@@ -764,7 +767,7 @@ const HINT = {
     slice: "Cuts bands out of the picture and stretches what's left back to the size it was, in one go: no in-between picture, nothing resized or rounded twice, and no step or landing needed after it. Of each group of bands, the ones cut go; the picture between them is pushed together and stretched, so it slides toward the cuts. Blend seams: the filter reaches across the cuts, soft joins (as cutting, then resizing); clean: each piece is stretched on its own, hard joins, nothing bleeds across. The ramp moves the band width (a sweep from wide bands to single lines over the run) or where the cuts fall (they travel). The colour hold leaves this step alone (held, its colour would be pulled back to where things were); with the source hold the later steps still pull the coarse colour toward the uncut picture, so the classic hold, which follows the cut, suits it better.",
     compress: "Saves each frame in memory in a lossy format and reads it back, like a real file. Block edges move a few pixels each cycle, so they spread over the frame instead of digging into the same lines; the picture itself doesn't move. The size menu runs it at a size, the way these formats were used (176×144 video calls, 352×240 Video CD): the frames shrink to fit, are compressed there and grow back, so the blocks come out as big as they looked then.",
     mirror: "Flips the frames (lossless). The steps after it work on the mirrored picture, so anything that leans one way (nearest's choices, pixel-art rules, the edge methods' creep, interlace fields, AI grain) leans the other way; the ↻ lines say which steps that changes. If this part doesn't flip them back itself, it does so automatically at its end, so saved frames stand like the source and masks still fit.",
-    rotate: "Turns the frames (lossless). The steps after it work on the turned picture, so interlace lines, sideways colour smear, pixel-art creep and AI grain run the other way; the ↻ lines say which steps that changes. Sizes after a quarter turn are the turned frame's. If this part doesn't turn them back itself, it does so automatically at its end, so saved frames stand like the source and masks still fit.",
+    rotate: "Turns the frames (lossless; any other angle resamples: the frame grows to hold the whole turned picture, its edge colour carried on into the corners, and at this part's end it's turned back and cut to size, so a turn there and back softens it a little, about a third of a level on average with bicubic; no step that sets a size can follow it in the same part). The steps after it work on the turned picture, so interlace lines, sideways colour smear, pixel-art creep and AI grain run the other way; the ↻ lines say which steps that changes. Sizes after a quarter turn are the turned frame's. If this part doesn't turn them back itself, it does so automatically at its end, so saved frames stand like the source and masks still fit.",
   },
   colour: {
     negative: "Every channel flipped: dark is light, colours become their opposites. Exact both ways.",
@@ -911,11 +914,13 @@ function stepHint(s) {
 function facings(list) {   // which way the frames face as each step starts (the part turns them back at its end)
   let m = [[0, 1, 2], [3, 4, 5]], by = [];
   const out = [];
-  const face = () => m.length === 2 ? {swap: false, fx: m[0][0] % 3 === 2, fy: m[0][0] >= 3, by: [...by]}
-                                    : {swap: true, fx: false, fy: false, by: [...by]};
+  let free = 0;   // degrees turned by free angles (resampled)
+  const face = () => ({...(m.length === 2 ? {swap: false, fx: m[0][0] % 3 === 2, fy: m[0][0] >= 3}
+                                          : {swap: true, fx: false, fy: false}), free, by: [...by]});
   list.forEach((s, i) => {
     out.push(face());
     if (s.off) return;
+    if (freeTurn(s)) { free += +s.angle; by.push(i + 1); return; }
     if (s.op === "rotate") for (let k = (((+s.angle % 360) + 360) % 360) / 90; k > 0; k--)
       m = m[0].map((_, c) => m.map(r => r[m[0].length - 1 - c]));
     if (s.op === "mirror") m = (s.axis || "x") === "y" ? [...m].reverse() : m.map(r => [...r].reverse());
@@ -924,7 +929,7 @@ function facings(list) {   // which way the frames face as each step starts (the
   out.push(face());   // after the last step
   return out;
 }
-const upright = f => !f.swap && !f.fx && !f.fy;
+const upright = f => !f.swap && !f.fx && !f.fy && !f.free;
 function stepName(s) {
   if (s.op === "resize") return (KERNEL_LABEL[s.method] || s.method).replace(/ \(.*\)$/, "");
   if (s.op === "xbr") return "xBR";
@@ -944,6 +949,7 @@ function stepName(s) {
 function turnEffect(s, f, row) {
   if (upright(f) || s.op === "rotate" || s.op === "mirror") return null;
   const any = [true], same = [false];
+  if (f.free) return s.op === "colour" ? same : [true, `the picture is slanted ${+f.free.toFixed(2)}°, so it works along slanted lines of it` + (s.op === "slice" ? ": the cuts run at that angle" : "")];
   if (s.op === "resize") {
     if (["wavelet53", "wavelet97"].includes(s.method)) return [true, "wavelets split the picture on a grid that starts at the top-left corner"];
     if (s.method === "gaps") return [true, s.gap_at === "start" ? "the gaps run along each pixel's left and top edges" : "the gaps run along each pixel's right and bottom edges"];
@@ -1072,7 +1078,7 @@ function putTurnNotes(el, list, rows) {
       const e = turnEffect(s, fs[i], rows && rows[i]);
       if (e) {
         differs = e[0];
-        const by = fs[i].by, what = fs[i].swap ? "Turned" : fs[i].fx && fs[i].fy ? "Turned upside down" : "Mirrored";
+        const by = fs[i].by, what = fs[i].free ? "Turned " + (+fs[i].free.toFixed(2)) + "°" : fs[i].swap ? "Turned" : fs[i].fx && fs[i].fy ? "Turned upside down" : "Mirrored";
         html = `↻ ${what} by step${by.length > 1 ? "s " + by.slice(0, -1).join(", ") + " and " + by.at(-1) : " " + by[0]}: ${e[0] ? `<b>works differently this way round</b>: ${e[1]}.` : "works the same either way."}`;
       }
     }
@@ -1301,6 +1307,9 @@ function stepHTML(s, i, n) {
       <select data-k="order">${[["normal", "frame order"], ["reverse", "reversed"], ["shuffle", "shuffled"]].map(([v, t]) => `<option value="${v}" ${(s.order || "normal") === v ? "selected" : ""}>${t}</option>`).join("")}</select>
       <label class="muted" title="multiplies the motion it lines memories up with: 0 = no alignment (ghosts), 1 = as trained, more = overshoot">flow
         <input data-k="flow" type="number" min="0" max="3" step="0.1" style="width:56px" value="${s.flow ?? 1}"></label>`;
+  } else if (freeTurn(s)) {
+    f = `<input data-k="fangle" type="number" min="-359.99" max="359.99" step="any" style="width:72px" value="${s.angle}" title="degrees, counter-clockwise (negative: clockwise)">°
+      resampled with <select data-k="fresample" title="how the turned picture is resampled, there and back">${[["bicubic", "Bicubic"], ["bilinear", "Bilinear (softer)"], ["nearest", "Nearest (hard pixels)"]].map(([v, t]) => opt(v, t, (s.resample || "bicubic") === v)).join("")}</select>`;
   } else if (s.op === "slice") {
     const g = k => s[k] ?? SLICE_DEF[k], sel = (k, list, title) => `<select data-k="s_${k}" title="${title}">${list.map(([v, t]) => opt(v, t, g(k) === v)).join("")}</select>`;
     const num = (k, lo, hi, title, wd = 56) => `<input data-k="s_${k}" type="number" min="${lo}" max="${hi}" step="1" style="width:${wd}px" value="${g(k)}" title="${title}">`;
@@ -1486,6 +1495,10 @@ function renderSteps(el, list, empty = "no steps") {
         v = isNaN(v) ? d : Math.max(lo, Math.min(hi, key === "page" ? Math.round(v * 100) / 100 : Math.round(v)));
         if (v === d) delete s[key]; else s[key] = v; inp.value = v; changed(); return;
       }
+      if (k === "fangle") { let v = Math.round(parseFloat(inp.value) * 100) / 100;
+        if (isNaN(v) || v === 0 || Math.abs(v) >= 360) v = 30;
+        s.angle = v; changed(); render(); return; }
+      if (k === "fresample") { if (inp.value === "bicubic") delete s.resample; else s.resample = inp.value; changed(); return; }
       if (k.startsWith("s_") && s.op === "slice") {
         const key = k.slice(2), lim = {band: [1, 4096], cut: [1, 63], of: [2, 64], shift: [0, 100000]}[key];
         let v = inp.value;

@@ -278,8 +278,19 @@ in front of the command turns that off, `=1` fuses everything fusable.
   for AI steps the Neural Engine where an earlier run timed it faster
   (hover for why), and the folder name updates as you
   go. "turn / mirror" is a step kind of its own (turn 90° either way or
-  180°, mirror left-right or top-bottom); a part that ends turned is turned
-  back automatically. Steps that run on turned or mirrored frames get a ↻
+  180°, mirror left-right or top-bottom, or turn by any angle); a part
+  that ends turned is turned back automatically. A turn by any other angle
+  than a quarter (`{"op": "rotate", "angle": 22.5}`, -359.99 to 359.99,
+  `"resample"` `bicubic` by default, `bilinear` or `nearest`) resamples
+  onto a frame big enough for the whole turned picture, its edge colour
+  carried on into the corners, and at the part's end is turned back and
+  cut to the size it was (in proportion, if a model enlarged it in
+  between). There and back with bicubic softens a little: about a third
+  of a level on average on a real picture. So a cut and stretch, gaps,
+  interlace or a codec after it work along slanted lines, and the colour
+  hold's reference turns the same way. No step that sets a size can come
+  after it in the same part (it would size the bigger turned frame); the
+  angle can ramp, so the frames turn a little further each cycle. Steps that run on turned or mirrored frames get a ↻
   line saying whether they work differently that way round, and the turn
   itself lists which steps after it do. Measured: the plain resize filters
   (except Nearest skipping pixels, and the wavelets), MMPX, Scale2x/3x,

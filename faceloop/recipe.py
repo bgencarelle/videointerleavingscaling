@@ -67,6 +67,11 @@ Step kinds
     and runs once after converting back. Size unchanged, so no width
 {"op": "rotate", "angle": 90}
     turn the frames (90, 180 or 270 degrees, counter-clockwise; lossless).
+    Any other angle (-359.99 to 359.99, "resample": "bicubic", "bilinear" or
+    "nearest") resamples onto a frame big enough for the whole turned
+    picture, its edge colour carried on outside it, and is turned back and
+    cut to size at the part's end; no step that sets a size can follow it
+    in the same part. Its angle can ramp.
     The steps after it work on the turned picture, so anything with a
     direction (fields, squash, pixel-art rules, codec colour, AI) acts the
     other way. A width after a quarter turn is the turned frame's width.
@@ -502,6 +507,16 @@ class Recipe:
                 checks += [(where + (" (at the ramp's end)" if k else ""), e) for k, e in enumerate(ramp_ends(s))]
             else:
                 checks.append((where, s))
+        from .engine import free_angle
+        for part in [self.lead_in, self.finish, *self.cycles.values()]:
+            turned = None
+            for st in part:
+                if st.get("op") == "rotate" and isinstance(st.get("angle"), (int, float)) and free_angle(st):
+                    turned = turned or st
+                elif turned is not None and st.get("width") is not None:
+                    raise RecipeError(f"a step that sets a size can't come after a turn by {turned['angle']:g}° in the "
+                                      "same part (it would size the bigger, turned frame); put it before the turn or "
+                                      "in the next part (the turn is undone at the part's end)")
         for where, s in checks:
             for key in ("method", "model", "down"):
                 if s.get(key) in REMOVED:
@@ -700,8 +715,16 @@ class Recipe:
                 if s.get("axis", "x") not in ("x", "y") or set(s) - {"op", "axis"}:
                     raise RecipeError(f"{where}: a mirror takes only an axis: x (left-right) or y (top-bottom)")
             elif op == "rotate":
-                if s.get("angle") not in (90, 180, 270):
-                    raise RecipeError(f"{where}: a turn is 90, 180 or 270 degrees")
+                a = s.get("angle")
+                if not isinstance(a, (int, float)) or isinstance(a, bool) or not 0 < abs(a) < 360:
+                    raise RecipeError(f"{where}: a turn is an angle in degrees, above 0 and below 360 (either way)")
+                if a % 90 == 0 and a not in (90, 180, 270):
+                    raise RecipeError(f"{where}: a quarter turn is 90, 180 or 270 degrees")
+                if round(a, 2) != a:
+                    raise RecipeError(f"{where}: a turn is to a hundredth of a degree at most")
+                from .engine import FREE_RESAMPLE
+                if s.get("resample", "bicubic") not in FREE_RESAMPLE:
+                    raise RecipeError(f"{where}: a turn resamples with {', '.join(FREE_RESAMPLE)}")
                 if w is not None:
                     raise RecipeError(f"{where}: a turn keeps the picture, so it takes no width")
             elif op == "colour":
@@ -1048,7 +1071,8 @@ def _plain_step_slug(s: dict) -> str:
         return (f"sq{s.get('axis', 'x')}{round(s['factor'] * 100)}"
                 f"{KERNEL_SHORT.get(d, d)}{KERNEL_SHORT.get(u, u)}")
     if s.get("op") == "rotate":
-        return f"t{s['angle']}"
+        return (f"t{s['angle']:g}".replace(".", "p").replace("-", "m")
+                + {"bicubic": "", "bilinear": "bl", "nearest": "nn"}[s.get("resample", "bicubic")])
     if s.get("op") == "mirror":
         return f"m{s.get('axis', 'x')}"
     if s.get("op") == "compress":
