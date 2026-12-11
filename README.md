@@ -251,8 +251,9 @@ in front of the command turns that off, `=1` fuses everything fusable.
 - Anyone with the link can run and delete passes: use it on a network you
   trust (it's plain http, not encrypted).
 - From another device, type folder paths: Choose… and Finder would open
-  windows on the Mac running faceloop. Notifications need the page on this
-  Mac (browsers only allow them on localhost or https).
+  windows on the Mac running faceloop. The page's own notifications need the
+  page on this Mac (browsers only allow them on localhost or https); the Mac
+  itself posts one when a pass ends either way (Queue tab: "When a pass ends").
 - macOS may ask once whether Python may accept incoming connections: allow it.
 
 - **Build:** choose the source and output folders, then build the pass:
@@ -353,6 +354,13 @@ in front of the command turns that off, `=1` fuses everything fusable.
     enough. It ends as stopped, not done, so Continue still runs the rest
     from there; click it again before then to let the pass run on. Asked
     during the last stretch, the pass simply finishes.
+  - **When a pass ends** (done, failed or stopped), the Mac running faceloop
+    posts a notification, with a sound (a different one if it failed or
+    stopped), even with no page open. Both can be turned off there; Test
+    shows one. The first may ask to allow notifications from Script Editor
+    (System Settings → Notifications).
+  - Remove takes a job off the queue straight away; **Undo** at the bottom of
+    the page puts it back where it was (its files are never touched).
 - **Results:** every pass in an output folder, filterable and sortable
   (newest, oldest, name, starred). Each card shows a contact sheet per cycle
   and the last saved frame as thumbnails (click for full size).
@@ -362,7 +370,20 @@ in front of the command turns that off, `=1` fuses everything fusable.
     the one compared with (the source, for a quick try) is on the left.
   - ☆ stars a pass, "+ note" adds a note (both kept in the pass folder's
     `notes.json` and searchable), "Disk size" shows its disk use, Finder shows
-    it in the Finder, Delete removes it and its catalog row.
+    it in the Finder.
+  - **Delete…** asks what to remove: just the saved frames, keeping the
+    recipe, notes, log, drift readings, contact sheets and 4 example frames
+    from the last saved loop (in `examples/`), so the card stays with "frames
+    removed" and Load its recipe still works; or everything, with its
+    catalog row (kept in the folder as `catalog_row.json`, so Put Back
+    brings the pass back whole).
+  - Where deleted things go is a setting at the top of Results, used for
+    passes, models and presets alike: **moves to the Trash** (the default;
+    the space comes back when the Trash is emptied) or **deletes straight
+    away** (space back at once, nothing to put back).
+  - **Redo sheets** makes a pass's contact sheets again with the current
+    layout, from the captures it keeps (`.contact/`): for passes made before
+    the zoom below.
   - "Load its recipe" puts its recipe (steps and settings) on the Build
     tab, ready to tweak; "Save as preset" keeps the recipe as a preset.
     A pass whose recipe is already a preset shows "✓ preset …" there
@@ -389,10 +410,16 @@ in front of the command turns that off, `=1` fuses everything fusable.
     frames, that's about 53-57 dB per save for soft loop-like frames,
     invisible next to what one loop cycle does.
 
-**Contact sheets:** each pass has a `contact_A.png` (B, ...) for the last run
-of each cycle. Rows are the same randomly chosen frames for every pass of a
-source; columns are the cycle's start and every step, each scaled with
-nearest so small sizes show their real pixels.
+**Contact sheets:** each saved loop has a sheet per cycle
+(`contact/c0025_A.png`, ...; older passes `contact_A.png`). Rows are the
+same randomly chosen frames for every pass of a source; columns are the
+cycle's start and every step. Each frame has two rows: the whole frame,
+shrunk to fit, and a **zoom** on its most detailed spot (where it has the
+most edges: eyes, hair, texture), at real pixels: a 320-pixel square of the
+biggest step's frame at 1:1 (when every step is small, enlarged a whole
+number of times, marked x2, x5 ...), and the same spot of every smaller step
+enlarged with nearest to match, its scale in the corner, so its pixels show
+as blocks. Click a sheet to see it full size.
 
 The Terminal commands below still work; recipes are the same JSON the GUI
 saves as presets (in `presets/`).

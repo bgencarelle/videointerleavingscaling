@@ -9,13 +9,15 @@ frames for every pass of a source), stored as small PNGs under
 <pass>/contact/c<save>_<cycle>.png at each save. Old passes have
 <pass>/contact_<cycle>.png instead (last runs only). A sheet has one
 column per step and two rows per frame:
-the whole frame, and the middle of it enlarged (the same part of the
-picture in every column).
+the whole frame, and a zoom on its most detailed spot (the same part of
+the picture in every column).
 
-Every image is scaled to the same row height with nearest. Whole frames
-are usually shrunk to fit the row, which hides most of what a step does
-to the pixels; the enlarged middle shows a quarter of the width, so a
-small frame's real pixels show as blocks and a big frame is near 1:1.
+Whole frames are shrunk to the row height, which hides most of what a step
+does to the pixels. The zoom shows real pixels: a ZOOM-pixel square of the
+biggest step's frame at 1:1 (or, when every step is small, enlarged a whole
+number of times), and the same spot of every smaller step enlarged to match
+with nearest, so its pixels show as blocks. The spot is where the frame has
+most edges (eyes, hair, texture), not its middle, which is often flat.
 """
 from __future__ import annotations
 
@@ -29,7 +31,7 @@ ROW_H = 240
 PAD = 6
 LABEL_H = 90
 TITLE_H = 40
-DETAIL = 0.25     # the enlarged middle: this share of the width and height
+ZOOM = 320        # the zoom row: a square this many pixels of the biggest step's frame (1:1)
 NAME_W = 150
 BG = (24, 24, 24)
 FG = (230, 230, 230)
@@ -185,12 +187,45 @@ class ContactRecorder:
         return out
 
 
-def _detail(im: Image.Image) -> Image.Image:
-    """The middle DETAIL of the frame (same share of the picture at any size)."""
+def busiest(im: Image.Image, size: int) -> tuple[int, int]:
+    """Top-left of the size x size square of `im` with the most edges (sum
+    of gradient magnitude, measured on the full-size frame so the finest
+    detail counts)."""
     w, h = im.size
-    cw, ch = max(1, round(w * DETAIL)), max(1, round(h * DETAIL))
-    left, top = (w - cw) // 2, (h - ch) // 2
-    return im.crop((left, top, left + cw, top + ch))
+    if size >= w and size >= h:
+        return 0, 0
+    g = np.asarray(im.convert("L"), np.float32)
+    e = np.zeros_like(g)
+    e[:, 1:] += np.abs(np.diff(g, axis=1))
+    e[1:, :] += np.abs(np.diff(g, axis=0))
+    ii = np.pad(e.cumsum(0, dtype=np.float64).cumsum(1), ((1, 0), (1, 0)))
+    sw, sh = min(size, w), min(size, h)
+    tot = ii[sh:, sw:] - ii[:-sh, sw:] - ii[sh:, :-sw] + ii[:-sh, :-sw]
+    y, x = np.unravel_index(int(np.argmax(tot)), tot.shape)
+    return int(x), int(y)
+
+
+class Zoom:
+    """One frame's zoom: a spot given as a share of the picture, so every
+    step shows the same part of it whatever its size."""
+
+    def __init__(self, ims: list[Image.Image], size: int = ZOOM):
+        big = max(ims, key=lambda im: im.width * im.height)
+        self.W, self.H = big.size
+        self.zw, self.zh = min(size, self.W), min(size, self.H)          # in the biggest frame's pixels
+        self.k = max(1, size // max(self.zw, self.zh))                    # small frames: whole-number enlargement
+        self.x, self.y = busiest(ims[-1].resize(big.size, Image.BILINEAR) if ims[-1].size != big.size else ims[-1],
+                                 max(self.zw, self.zh))
+        self.out = (self.zw * self.k, self.zh * self.k)
+
+    def label(self) -> str:
+        return "zoom, 1:1" if self.k == 1 else f"zoom, x{self.k}"
+
+    def crop(self, im: Image.Image) -> Image.Image:
+        sx, sy = im.width / self.W, im.height / self.H
+        box = (round(self.x * sx), round(self.y * sy), round((self.x + self.zw) * sx), round((self.y + self.zh) * sy))
+        box = (box[0], box[1], max(box[2], box[0] + 1), max(box[3], box[1] + 1))
+        return im.crop(box).resize(self.out, Image.NEAREST)
 
 
 def build_sheet(cdir: Path, labels: list[str] | None, title: str = "") -> Image.Image | None:
@@ -203,16 +238,18 @@ def build_sheet(cdir: Path, labels: list[str] | None, title: str = "") -> Image.
         return None
     names = sorted(files)
     cols = sorted({k for v in files.values() for k in v})
-    # column widths from the frames that have each column
+    ims = {n: {c: Image.open(files[n][c]).convert("RGB") for c in cols if c in files[n]} for n in names}
+    zooms = {n: Zoom([ims[n][c] for c in sorted(ims[n])]) for n in names}
+    # column widths from the frames that have each column, and the zooms
     widths = {}
     for c in cols:
         for n in names:
-            if c in files[n]:
-                with Image.open(files[n][c]) as im:
-                    widths[c] = max(widths.get(c, 0), round(im.width * ROW_H / im.height))
+            if c in ims[n]:
+                im = ims[n][c]
+                widths[c] = max(widths.get(c, 0), round(im.width * ROW_H / im.height), zooms[n].out[0])
     W = NAME_W + sum(widths[c] + PAD for c in cols) + PAD
     top = TITLE_H if title else 0
-    H = top + LABEL_H + len(names) * 2 * (ROW_H + PAD) + PAD
+    H = top + LABEL_H + sum(ROW_H + zooms[n].out[1] + 2 * PAD for n in names) + PAD
     sheet = Image.new("RGB", (W, H), BG)
     draw = ImageDraw.Draw(sheet)
     f_lab, f_small = _font(22), _font(19)   # big enough to read when the sheet is shown at half size
@@ -224,23 +261,52 @@ def build_sheet(cdir: Path, labels: list[str] | None, title: str = "") -> Image.
         for k, line in enumerate(_wrap(lab, widths[c], f_lab, draw, 3)):
             draw.text((x + 2, top + 4 + k * 27), line, fill=FG, font=f_lab)
         x += widths[c] + PAD
-    for r, n in enumerate(names):
+    y = top + LABEL_H
+    for n in names:
+        z = zooms[n]
         for part in (0, 1):
-            y = top + LABEL_H + (2 * r + part) * (ROW_H + PAD)
-            draw.multiline_text((6, y + 4), n[:13] if part == 0 else "middle,\nenlarged", fill=DIM, font=f_small, spacing=4)
+            h = ROW_H if part == 0 else z.out[1]
+            draw.multiline_text((6, y + 4), n[:13] if part == 0 else z.label().replace(", ", ",\n") + "\n(most detail)",
+                                fill=DIM, font=f_small, spacing=4)
             x = NAME_W
             for c in cols:
-                p = files[n].get(c)
-                if p is not None:
-                    with Image.open(p) as im:
-                        im = im.convert("RGB")
-                        size_txt = f"{im.width}x{im.height}"
-                        if part:
-                            im = _detail(im)
+                im = ims[n].get(c)
+                if im is not None:
+                    if part == 0:
                         w = round(im.width * ROW_H / im.height)
                         sheet.paste(im.resize((w, ROW_H), Image.NEAREST), (x, y))
-                    if part == 0:
-                        draw.text((x + 4, y + ROW_H - 24), size_txt, fill=FG, font=f_small,
+                        draw.text((x + 4, y + ROW_H - 24), f"{im.width}x{im.height}", fill=FG, font=f_small,
                                   stroke_width=2, stroke_fill=(0, 0, 0))
+                    else:
+                        sheet.paste(z.crop(im), (x, y))
+                        k = z.out[0] / max(1, round(z.zw * im.width / z.W))
+                        if abs(k - 1) > 0.01:
+                            draw.text((x + 4, y + h - 24), f"x{k:.3g}", fill=FG, font=f_small,
+                                      stroke_width=2, stroke_fill=(0, 0, 0))
                 x += widths[c] + PAD
+            y += h + PAD
+    for per in ims.values():
+        for im in per.values():
+            im.close()
     return sheet
+
+
+def rebuild(folder: Path, recipe) -> list[Path]:
+    """Make a finished pass's sheets again from its kept captures
+    (<pass>/.contact), e.g. after the sheet layout changed. Whether a cycle
+    ran with the lead-in added is read from how many steps were captured."""
+    rec = ContactRecorder(folder, recipe)
+    n_lead = len(recipe.lead_in or [])
+    if n_lead and rec.dir.is_dir():
+        for d in rec.dir.iterdir():
+            m = re.match(r"r\d{4}_(.+)$", d.name)
+            if m and m.group(1) in recipe.cycles:
+                cols = {int(x.group(1)) for p in d.glob("*.png") if (x := re.search(r"__(\d+)\.png$", p.name))}
+                if cols and max(cols) > len(recipe.cycles[m.group(1)]):
+                    rec.auto.add(m.group(1))
+        rec.n_lead = n_lead
+        rec.cycles = {k: (list(recipe.lead_in) + list(v) if k in rec.auto else v) for k, v in recipe.cycles.items()}
+    out = []
+    for save in sorted(sheet_runs(recipe)):
+        out += rec.build(save)
+    return out
