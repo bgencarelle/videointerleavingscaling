@@ -85,9 +85,77 @@ def cap_gpu_memory(leave_free_gb: float = 4.0) -> str:
         rec = torch.mps.recommended_max_memory()
         frac = min(2.0, allowed / rec)
         torch.mps.set_per_process_memory_fraction(frac)
+        _CAP.update(frac=frac, rec=rec, allowed=allowed)
         note = (f"GPU memory capped at {allowed / 1024 ** 3:.1f} GB "
                 f"({leave_free_gb:g} GB left free of {total / 1024 ** 3:.0f} GB)")
     except Exception as e:  # noqa: BLE001
         note = f"memory cap not set ({type(e).__name__}: {e})"
     THROTTLE.memory_note = note
     return note
+
+
+# ------------------------------------------------ room for Core ML preparing
+# Preparing a network for the Neural Engine runs Apple's compiler in a
+# separate process, which can take a few GB for a while. If a pass keeps
+# filling the GPU meanwhile, the Mac runs out and macOS ends a process
+# outright (faceloop itself, more than once). So while one is preparing,
+# PyTorch's cap is lowered by PREPARE_ROOM_GB and its cached memory handed
+# back: a pass that wants more then gets "out of memory", which it already
+# answers by running fewer frames at a time, instead of the Mac killing it.
+PREPARE_ROOM_GB = 3.0
+_CAP: dict = {}           # the cap cap_gpu_memory set: frac, rec (bytes), allowed (bytes)
+_preparing = 0
+_prep_lock = threading.Lock()
+
+
+def gpu_cap_bytes() -> int | None:
+    """What PyTorch may use on the GPU (cap_gpu_memory), or None if not capped."""
+    a = _CAP.get("allowed")
+    return int(a) if a else None
+
+
+def gpu_budget_bytes() -> int:
+    """What PyTorch may use on the GPU: the cap, or else all of memory."""
+    cap = gpu_cap_bytes()
+    if cap:
+        return cap
+    try:
+        return int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
+    except (ValueError, OSError, AttributeError):
+        return 16 * 1024 ** 3
+
+
+def _set_fraction(frac: float) -> None:
+    try:
+        import torch
+        torch.mps.set_per_process_memory_fraction(frac)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+class room_for_preparing:
+    def __enter__(self):
+        global _preparing
+        with _prep_lock:
+            _preparing += 1
+            if _preparing == 1 and _CAP:
+                try:
+                    import torch
+                    torch.mps.empty_cache()
+                except Exception:  # noqa: BLE001
+                    pass
+                lower = max(1.0 * 1024 ** 3, _CAP["allowed"] - PREPARE_ROOM_GB * 1024 ** 3)
+                _set_fraction(lower / _CAP["rec"])
+        return self
+
+    def __exit__(self, *exc):
+        global _preparing
+        with _prep_lock:
+            _preparing -= 1
+            if _preparing == 0 and _CAP:
+                _set_fraction(_CAP["frac"])
+        return False
+
+
+def preparing() -> bool:
+    return _preparing > 0

@@ -153,3 +153,38 @@ def test_choices_written_at_once_all_land(tmp_path):
         t.join()
     assert len(json.loads(p.read_text())) == 200
     assert not [f for f in p.parent.iterdir() if f.suffix == ".tmp"]
+
+
+def test_a_new_size_runs_on_pytorch_while_it_is_prepared(tmp_path, fast, monkeypatch):
+    """The first run at a size doesn't wait for the Neural Engine
+    (coreml.in_background); the next run chooses; a run doesn't switch
+    part way through. A crash there before: PyTorch, not remembered."""
+    from faceloop import activity
+    from faceloop.engine import Progress
+    from faceloop.models import coreml
+    monkeypatch.setattr(engines, "BACKGROUND", True)
+    state = {"now": "busy"}
+    monkeypatch.setattr(coreml, "in_background", lambda path, args: (args(), state["now"])[1])
+    r, p, calls = _runner(tmp_path, True)
+    x = torch.rand(3, 3, 10, 14)
+    activity.watch(Progress())
+    try:
+        r(x)
+        assert calls["build"] == 0 and any("prepared for the Neural Engine in the background" in n for n in r.notes)
+        state["now"] = "ready"
+        r(x)
+        assert calls["build"] == 0                                   # the same run stays on PyTorch
+        activity.watch(Progress())
+        r(x)
+        assert calls["build"] == 1 and any("runs on the Neural Engine" in n for n in r.notes)
+
+        r2, p2, calls2 = _runner(tmp_path / "other", True)
+
+        def crashed(path, args):
+            raise coreml.CrashedBefore("faceloop quit unexpectedly while preparing toy")
+        monkeypatch.setattr(coreml, "in_background", crashed)
+        r2(x)
+        assert calls2["build"] == 0 and any("quit unexpectedly" in n for n in r2.notes)
+        assert not (tmp_path / "other" / "coreml" / "engines.json").exists()   # not a verdict
+    finally:
+        activity.watch(None)

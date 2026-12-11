@@ -69,12 +69,38 @@ def test_pulls_then_restarts(setup):
         app.api_update({})
 
 
-def test_already_up_to_date_still_restarts(setup):
+def test_already_running_the_latest_restarts_nothing(setup):
     app, _work, _clone, execs = setup
+    app.api_update({})
+    _wait(app, ("done", "failed"))
+    time.sleep(0.3)
+    assert not execs and app.restart["same"] is True
+    assert "nothing restarts" in app.restart["message"]
+    assert app.queue.hold is False                     # nothing was stopped either
+    app.api_update({"pull": False})                    # the page's "Restart anyway"
+    _wait(app, ("restarting", "failed"))
+    time.sleep(0.5)
+    assert execs and app.restart["same"] is False
+
+
+def test_up_to_date_but_changed_since_start_restarts(setup):
+    """A patch applied in Terminal (git am) after faceloop started: nothing
+    new to pull, but the running code isn't what's on disk."""
+    app, _work, clone, execs = setup
+    (clone / "faceloop" / "engine.py").write_text("Y = 1\n")
+    _git(clone, "commit", "-q", "-am", "applied in Terminal")
     app.api_update({})
     _wait(app, ("restarting", "failed"))
     time.sleep(0.5)
-    assert execs and "already up to date" in app.logbook.text()
+    assert execs and "changed since faceloop started" in app.logbook.text()
+
+
+def test_force_restarts_even_when_the_same(setup):
+    app, _work, _clone, execs = setup
+    app.api_update({"force": True})
+    _wait(app, ("restarting", "failed"))
+    time.sleep(0.5)
+    assert execs
 
 
 def test_broken_update_keeps_this_one_running(setup):
@@ -116,7 +142,7 @@ def test_running_pass_stops_and_is_queued_again(setup):
             job["status"] = "stopped"
             q.current = q.controls = None
     threading.Thread(target=fake_pass, daemon=True).start()
-    app.api_update({})
+    app.api_update({"force": True})
     _wait(app, ("restarting", "failed"))
     time.sleep(0.5)
     assert execs and job["status"] == "queued" and "after the restart" in job["message"]

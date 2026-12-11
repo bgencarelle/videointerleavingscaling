@@ -1611,8 +1611,14 @@ def batch_sizes(src: Size, recipe: Recipe, ram: int | None = None, models=None) 
 
     A batch lives on the GPU through all its cycles at the sizes the cycles
     use, so it can be big when those are small. The lead-in and the finish work at
-    full size, so they run a few frames (a chunk) at a time."""
-    ram = ram or total_ram_bytes()
+    full size, so they run a few frames (a chunk) at a time. Sized on what
+    PyTorch may use on the GPU (the cap the GUI sets, leaving room for the
+    Mac), not on all of memory: sized on all 16 GB, a batch and a finish
+    together could run the Mac out (an AI model's own working memory, on top,
+    is limited per call: models.ModelRunner._frames_per_call)."""
+    if not ram:
+        from .throttle import gpu_budget_bytes
+        ram = gpu_budget_bytes()
     _, lead_big = _sim(recipe.lead_in, src, src, None, src.width * src.height)
     cycles, _ = effective_cycles(recipe, src, models)
     sim = simulate_pattern(recipe, src, models, cycles=cycles)

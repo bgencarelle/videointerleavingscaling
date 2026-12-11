@@ -38,7 +38,11 @@ faceloop GUI running on that Mac (another port, another folder, or one left
 behind) is stopped first, so nothing keeps running old code: asked to quit
 cleanly like `faceloop stop`, and killed if it doesn't answer or hasn't quit
 within 2 minutes (Apply patch… does the same). That Mac
-needs to be able to `git pull` the repo (its branch tracking GitHub).
+needs to be able to `git pull` the repo (its branch tracking GitHub). When
+there's nothing new and faceloop is already running that code, nothing
+restarts: the page says so and offers **Restart anyway**, which hands back
+all the memory faceloop holds. Code applied in Terminal (`git am`) after
+faceloop started still restarts it, so the new code runs.
 
 **Applying a patch:** **Apply patch…** next to it takes a patch file (from
 `git format-patch`) on the Mac running faceloop: it pulls the latest code,
@@ -110,7 +114,24 @@ folders from any device; type or paste a path at its top (Enter opens it), or
 jump to Home or a drive under /Volumes. On the Mac itself it also has **Finder…**.
 
 `./faceloop.sh start --local` serves this Mac only. Its terminal output
-goes to `state/gui-terminal.txt`. The same steps without the script:
+goes to `state/gui-terminal.txt`, cut back to its last 2 MB once it passes
+8 MB (at start-up and between runs).
+
+**Memory between runs:** 90 seconds after the last pass, quick try or
+estimate finishes, with nothing running or queued, faceloop unloads its
+models, drops its cached resize matrices, collects garbage and hands
+PyTorch's GPU memory back to macOS (the Log says how much). Quick tries one
+after another keep their models. Batches are sized on what PyTorch may use
+on the GPU (the cap that leaves room for the Mac), and an AI model takes
+fewer full-size frames at a time (at 812×1083, about 3 instead of 16).
+
+**If faceloop dies:** while it runs, `state/running.json` is there; a clean
+quit, restart or `launchctl stop` removes it. If it's still there at
+start-up (macOS ended faceloop for lack of memory, a crash in native code,
+a power cut), the Log says so on one line: when it started, the last thing
+it logged, what it was preparing for the Neural Engine, and macOS's crash
+or memory report from then if there is one (in
+`~/Library/Logs/DiagnosticReports`). The same steps without the script:
 `.venv/bin/python -m faceloop stop`, `status` and `update` (`--no-pull` just
 restarts).
 
@@ -137,7 +158,17 @@ model for the Neural Engine the first time can take minutes (Real-ESRGAN
 general: about 5); it says how long it's been every 15 s and gives up after
 `--limit` seconds (300), and Ctrl-C stops it at any point. Passes prepare
 models the same watched way, giving up after 10 minutes (that model and
-size then stay on the GPU, remembered). `--neural` tries every tool that
+size then stay on the GPU, remembered). A pass that meets a model or step at
+a new size doesn't wait: it runs on the GPU while the Neural Engine version
+is prepared in the background, and the next pass or quick try at that size
+chooses (a pass never switches part way through). While one is preparing,
+PyTorch's GPU cap is 3 GB lower, so the two don't run the Mac out of
+memory. If faceloop dies while preparing or first loading one, that model
+and size stay on the GPU from then on (not remembered as a choice), instead
+of crashing there every time; the Models tab's Neural Engine section says
+which, and **Try again** clears it. That section also shows how much the
+converted networks take and **Clear unused** deletes the ones no pass has
+loaded for 30 days (converted again if needed). `--neural` tries every tool that
 isn't AI on the Neural Engine: each step, rounding included, captured as a
 fixed network at a loop size and converted with Core ML in half precision,
 timed against how it runs now on the same 16 frames, with the share of 8-bit
