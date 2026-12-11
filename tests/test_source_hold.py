@@ -84,9 +84,9 @@ def test_the_lead_in_and_finish_are_held_too(src, tmp_path, monkeypatch):
     seen = []
     real = E.hold_colour
 
-    def spy(y, x, ctx, stored=False):
+    def spy(y, x, ctx, stored=False, **kw):
         seen.append((ctx.cycle, ctx.frame0, y.shape[-1]))
-        return real(y, x, ctx, stored)
+        return real(y, x, ctx, stored, **kw)
     monkeypatch.setattr(E, "hold_colour", spy)
     r = _recipe(LOOP, "source", n=2)
     r["lead_in"] = [{"op": "compress", "format": "jpeg", "quality": 20}, {"op": "resize", "method": "area", "width": 48}]

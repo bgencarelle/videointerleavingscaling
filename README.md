@@ -567,8 +567,10 @@ A recipe is a JSON file with three parts:
     the alpha kept exact; the colour stays lossy). A pass is colour only
     until it's saved, so this works only on the finish's last step, done
     in one go, and the frames must be saved at that step's size (it ends
-    at the source size, or landing on the source is off). A pass chained
-    from such frames reads their colour only.
+    at the source size, or landing on the source is off). The colour hold
+    counts only the pixels that show (otherwise it would brighten them to
+    make up for black gaps nobody sees). A pass chained from such frames
+    reads their colour only.
 - `{"op": "xbr", "scale": 2}`: xBR pixel-art upscale (2, 3 or 4).
 - `{"op": "edi", "method": "hqx", "scale": 3}`: edge-directed and pixel-art
   upscalers: `dcci`, `nedi`, `icbi`, `eedi2`, `nnedi3`, `mmpx`,

@@ -63,7 +63,8 @@ DETAIL_GAIN_MAX = 1.5   # the detail hold changes a block's detail by at most th
 HOLD_ROUNDS = 4
 
 
-def hold_colour(y: torch.Tensor, x: torch.Tensor, ctx, stored: bool = False) -> torch.Tensor:
+def hold_colour(y: torch.Tensor, x: torch.Tensor, ctx, stored: bool = False,
+                mask: torch.Tensor | None = None) -> torch.Tensor:
     """The old-style colour hold (hold_method "classic"). Steps drift: each pass shifts the colour or brightness a little and a
     loop piles it up. AI: waifu2x darkens about 0.2 of 255 per pass, IRN's
     enlarge tints pink. Old video codecs' colour conversions round (40
@@ -85,7 +86,11 @@ def hold_colour(y: torch.Tensor, x: torch.Tensor, ctx, stored: bool = False) -> 
     light they're taken in), in the lead-in and finish too, so nothing a
     step leaves behind, nor what steps do to each other (codec noise
     averaged in linear light by the next resize brightens), can pile up.
-    y: the step's output, x: its input (encoded 0..1, any sizes)."""
+    y: the step's output, x: its input (encoded 0..1, any sizes).
+    mask: (1, 1, h, w) of y, 1 where it shows, 0 where it is see-through
+    (transparent gaps): the block averages are of what shows, and only that
+    is corrected, so the hold doesn't brighten the picture to make up for
+    gaps nobody sees."""
     source = ctx.hold_method == "source" and ctx.src_ref is not None
     if ctx.cycle < 1 and not source:   # in cycles: the lead-in and finish run once, nothing piles up
         return y
@@ -119,10 +124,16 @@ def hold_colour(y: torch.Tensor, x: torch.Tensor, ctx, stored: bool = False) -> 
     if s <= 0:
         return tr.encode(Y) if lin else Y
     y0 = Y.clone() if s < 1 else None
+    shown = None if mask is None else ctx.resizer.resize(mask, cw, ch, "area").clamp_min_(1e-6)
     for _ in range(HOLD_ROUNDS):
-        lo_y = ctx.resizer.resize(Y, cw, ch, "area")
+        if mask is None:
+            lo_y = ctx.resizer.resize(Y, cw, ch, "area")
+        else:   # the average of what shows
+            lo_y = ctx.resizer.resize(Y * mask, cw, ch, "area").div_(shown)
         diff = _held_part(lo_x, lo_y, ctx.hold_space, tr, lin)   # always all rounds: frames stay independent of their batch
         corr = F.interpolate(diff, size=(hy, wy), mode="bilinear", align_corners=False)
+        if mask is not None:
+            corr = corr.mul_(mask)
         Y = Y.add_(corr).clamp_(0, 1)   # in place: frames here can be big
         del corr
     if y0 is not None:   # only part of the way back
@@ -501,7 +512,11 @@ def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
     if x_in is not None:
         # steps that work on the stored values drift there; resizes in the light they blend in
         stored = op in ("edi", "xbr", "compress", "chroma", "enhance") or (op == "video" and step["mode"] == "fields")
-        return _held_step(x, x_in, ctx, stored)
+        mask = None
+        if op == "resize" and step.get("method") == "gaps" and step.get("transparent"):   # hold what shows
+            from .kernels import gap_alpha
+            mask = gap_alpha(step, x_in.shape[-2], x_in.shape[-1], x.shape[-2], x.shape[-1]).to(x)[None, None]
+        return _held_step(x, x_in, ctx, stored, mask)
     return quantize(x, ctx.rounding, ctx.transfer)
 
 
@@ -622,7 +637,7 @@ def run_op(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
 _BAYER = None
 
 
-def _held_step(y: torch.Tensor, x: torch.Tensor, ctx, stored: bool) -> torch.Tensor:
+def _held_step(y: torch.Tensor, x: torch.Tensor, ctx, stored: bool, mask: torch.Tensor | None = None) -> torch.Tensor:
     """The old-style hold: the step's output y rounded as usual, then held
     against its input x (hold_colour).
     The drift is measured on the rounded output (what the next step gets:
@@ -631,10 +646,15 @@ def _held_step(y: torch.Tensor, x: torch.Tensor, ctx, stored: bool) -> torch.Ten
     -0.37 of 255 a pass), which plain rounding would undo every time while
     it piles up; so the correction goes in as whole levels on a share of the
     pixels (ordered dither, shifted each cycle), keeping the block averages.
-    Where a step doesn't drift, nothing changes."""
-    global _BAYER
+    Where a step doesn't drift, nothing changes.
+    mask (transparent gaps, see hold_colour): only what shows is held; the
+    detail hold is left out (the step copies pixels: the only new "detail"
+    is the gaps' edges), and the gaps keep their level."""
     q = quantize(y, ctx.rounding, ctx.transfer)
-    held = hold_colour(q.clone(), x, ctx, stored=stored)
+    held = hold_colour(q.clone(), x, ctx, stored=stored, mask=mask)
+    if mask is not None:
+        held = quantize(torch.where(mask > 0, held, q), ctx.rounding, ctx.transfer)
+        return held if ctx.hold_method == "source" and ctx.src_ref is not None else _dithered(y, q, held, ctx)
     if ctx.hold_method == "source" and ctx.src_ref is not None:
         # against a fixed reference the error can't pile up past half a level, so
         # plain rounding is enough; the dither below would add its pattern as
@@ -646,6 +666,13 @@ def _held_step(y: torch.Tensor, x: torch.Tensor, ctx, stored: bool) -> torch.Ten
         elif ctx.hold_detail and ctx.hold_detail_mode != "copy" and ctx.src_detail is not None:
             held = quantize(hold_detail(held, ctx), ctx.rounding, ctx.transfer)
         return held
+    return _dithered(y, q, held, ctx)
+
+
+def _dithered(y: torch.Tensor, q: torch.Tensor, held: torch.Tensor, ctx) -> torch.Tensor:
+    """The classic hold's correction (held - q) in whole levels on a share of
+    the pixels (ordered dither, shifted each cycle); see _held_step."""
+    global _BAYER
     if ctx.rounding != "srgb":   # rounding in linear light: levels aren't even steps of the stored values
         return quantize(held, ctx.rounding, ctx.transfer)
     if _BAYER is None or _BAYER.device != y.device:

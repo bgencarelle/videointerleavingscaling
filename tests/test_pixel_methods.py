@@ -256,3 +256,22 @@ def test_gap_first():
     same = [{"op": "resize", "method": "drop", "width": 8}, {"op": "resize", "method": "drop", "width": 8, "band": 1,
                                                           "drop_lines": "both"}]
     assert len({Recipe.from_dict({**base, "cycles": {"A": [s]}}).code() for s in same}) == 1
+
+
+@pytest.mark.parametrize("detail", [0, 40])
+def test_the_hold_ignores_transparent_gaps(tmp_path, detail):
+    """The source hold on a transparent gaps step: the black gaps don't count,
+    so the pixels that show aren't brightened to make up for them."""
+    src = tmp_path / "src"
+    src.mkdir()
+    a = np.random.default_rng(0).integers(40, 220, (48, 64, 3)).astype(np.uint8)
+    Image.fromarray(a).save(src / "f0.png")
+    r = Recipe.from_dict({"lead_in": [], "land_on_source": False, "hold_method": "source", "hold_detail": detail,
+                          "cycles": {"A": [{"op": "resize", "method": "drop", "width": 64}]},
+                          "pattern": ["A"], "iterations": 1, "save_every": 1, "output": {"format": "png"},
+                          "finish": [{"op": "resize", "method": "gaps", "width": 192, "transparent": True}]})
+    res = run_pass(r, src, tmp_path / "out", device=torch.device("cpu"), batch_size=4)
+    (f,) = [p for d in res.folder.iterdir() if d.is_dir() and d.name.endswith("c0001") for p in d.glob("*.png")]
+    o = np.asarray(Image.open(f))
+    assert o.shape == (144, 192, 4) and (o[2::3, :, 3] == 0).all()
+    assert np.array_equal(o[0::3, 0::3, :3], a) and np.array_equal(o[1::3, 1::3, :3], a)
