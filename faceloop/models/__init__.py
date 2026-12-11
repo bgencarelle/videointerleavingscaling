@@ -142,17 +142,34 @@ class ModelRunner:
                                       "back on PyTorch")
         return self._call_torch(x)
 
+    # Frames per call are also limited by their size: an upscaler's working
+    # memory is many times its frames' (dozens of feature channels at the
+    # input size), and at full size 16 frames at once could take most of a
+    # 16 GB Mac (a finish of 812x1083 frames went out of memory that way).
+    # MODEL_SHARE of what PyTorch may use goes to one call; the count is a
+    # function of the frame size only, so a quick try and its pass match.
+    MODEL_SHARE = 0.25
+    FEATURES = 64 * 6       # feature channels x tensors alive at once, per input pixel (a typical ESRGAN-style net)
+
+    def _frames_per_call(self, x) -> int:
+        from ..throttle import gpu_budget_bytes
+        h, w = x.shape[-2:]
+        elt = 2 if self.dtype in (torch.float16, torch.bfloat16) or self.autocast is not None else 4
+        per = h * w * self.FEATURES * elt + h * w * self.scale ** 2 * 3 * 4 * 2
+        return max(1, min(self.micro, int(gpu_budget_bytes() * self.MODEL_SHARE // max(1, per))))
+
     def _call_torch(self, x: torch.Tensor) -> torch.Tensor:
         outs = []
         i = 0
         while i < x.shape[0]:
-            chunk = x[i:i + self.micro]
+            micro = self._frames_per_call(x)
+            chunk = x[i:i + micro]
             k = chunk.shape[0]
-            if k < self.micro:
+            if k < micro:
                 # always a full chunk: the maths a frame gets mustn't depend on how many
                 # frames share it (it does, slightly, and a loop grows that into different
                 # decay: a quick try then wouldn't match the pass, nor a pass's last batch the rest)
-                chunk = torch.cat([chunk, chunk[-1:].expand(self.micro - k, *chunk.shape[1:])], 0)
+                chunk = torch.cat([chunk, chunk[-1:].expand(micro - k, *chunk.shape[1:])], 0)
             try:
                 if self.tile:
                     y = self._run_tiled(chunk, self.tile)[:k]
@@ -162,8 +179,8 @@ class ModelRunner:
                 if "out of memory" not in str(e).lower():
                     raise
                 _empty_cache(self.device)
-                if self.micro > 1:
-                    self.micro //= 2
+                if micro > 1:
+                    self.micro = micro // 2
                 elif self.tile is None:
                     self.tile = 256
                 elif self.tile > 32:
@@ -261,6 +278,16 @@ class ModelManager:
         with self._lock:
             for key in [k for k in self._loaded if k[0] == mid]:
                 del self._loaded[key]
+
+    def unload_all(self) -> int:
+        """Unload every model, unless a pass or estimate holds some (then
+        nothing): how many were unloaded."""
+        with self._lock:
+            if self._holds:
+                return 0
+            n = len(self._loaded)
+            self._loaded.clear()
+        return n
 
     def known_ids(self) -> set[str]:
         return set(self.catalog)

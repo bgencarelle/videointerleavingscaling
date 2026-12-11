@@ -353,7 +353,8 @@
   </section>
   <section>
    <h2>Neural Engine <small class="muted">which way each model runs at each frame size, chosen by timing (on a Mac)</small></h2>
-   <div class="row"><span id="eNote" class="muted"></span><button class="small" id="eResetAll" style="margin-left:auto">Clear all and test again</button></div>
+   <div class="row"><span id="eNote" class="muted"></span><button class="small" id="eClearUnused" style="margin-left:auto;display:none" title="delete the converted networks no pass has loaded for a while; one is converted again if a pass needs it again (choices stay)">Clear unused</button><button class="small" id="eResetAll">Clear all and test again</button></div>
+   <div class="row" id="eCrashed" style="display:none"><span class="err" id="eCrashedNote"></span><button class="small" id="eTryAgain" style="margin-left:auto" title="the next pass at those sizes prepares them for the Neural Engine again">Try again</button></div>
    <table><thead><tr><th>Model</th><th>Frames</th><th>Runs on</th><th></th></tr></thead><tbody id="eBody"></tbody></table>
   </section>
 </div>
@@ -2790,8 +2791,15 @@ async function loadSpeed() {
 }
 async function loadEngines() {
   let e; try { e = await api("/api/models/engines"); } catch (err) { return; }
-  $("#eNote").textContent = e.choices.length ? `converted networks: ${fmtBytes(e.converted_bytes) || "none"}` :
-    "nothing chosen yet: a model is timed on the Neural Engine the first time it meets a frame size, or run the speed tests (speedtest --configure)";
+  $("#eNote").textContent = (e.choices.length ? `converted networks: ${e.networks || 0}, ${fmtBytes(e.converted_bytes) || "none"}` +
+      (e.unused ? ` · ${e.unused} not used for ${e.unused_days} days (${fmtBytes(e.unused_bytes)})` : "") :
+    "nothing chosen yet: a model is timed on the Neural Engine the first time it meets a frame size, or run the speed tests (speedtest --configure)") +
+    (e.preparing && e.preparing.length ? ` · preparing in the background: ${e.preparing.join(", ")}` : "");
+  $("#eClearUnused").style.display = e.unused ? "" : "none";
+  $("#eClearUnused").textContent = `Clear unused (${fmtBytes(e.unused_bytes) || "0"})`;
+  $("#eCrashed").style.display = e.crashed && e.crashed.length ? "" : "none";
+  $("#eCrashedNote").textContent = e.crashed && e.crashed.length ?
+    `faceloop quit unexpectedly while preparing ${e.crashed.join(", ")} for the Neural Engine, so ${e.crashed.length === 1 ? "it stays" : "they stay"} on the GPU` : "";
   $("#eBody").innerHTML = e.choices.map(c => `<tr><td style="font-family:var(--mono);font-size:12px">${esc(c.model)}${c.direction ? " · " + esc(c.direction) : ""}</td>
     <td class="muted">${esc(c.size)}</td><td>${c.engine === "Neural Engine" ? `<span class="badge ok">Neural Engine</span>` : esc(c.engine)}</td>
     <td><button class="small" data-ereset="${esc(c.model)}">Test again</button></td></tr>`).join("");
@@ -2806,6 +2814,13 @@ function bindModels() {
     try { await api(running ? "/api/speedtest/cancel" : "/api/speedtest/start", {}); } catch (e) { say(e.message); } loadSpeed(); };
   $("#setupWarn").onclick = () => { document.querySelector('button[data-tab="models"]').click(); };
   $("#mFilter").oninput = loadModels; $("#mShow").onchange = loadModels;
+  $("#eClearUnused").onclick = async () => {
+    try { const r = await api("/api/models/engines/clear_unused", {}); say(`deleted ${r.removed} converted network${r.removed === 1 ? "" : "s"} (${fmtBytes(r.bytes) || "0"})`); }
+    catch (err) { say(err.message); } loadEngines();
+  };
+  $("#eTryAgain").onclick = async () => {
+    try { await api("/api/models/engines/try_again", {}); } catch (err) { say(err.message); } loadEngines();
+  };
   $("#eResetAll").onclick = async () => {
     if (!await ask("Forget every engine choice and delete the converted networks? They're converted and timed again when next used.", "Clear all")) return;
     try { await api("/api/models/engines/reset", {all: true}); } catch (err) { say(err.message); } loadEngines();
@@ -2886,9 +2901,16 @@ function watchUpdate() {
       $("#updNote").textContent = "didn't work (hover, or see the Log)";
       say(st.message);
     }
-    if (st.state === "done") {   // nothing to restart (a patch that was in already)
+    if (st.state === "done") {   // nothing to restart (a patch that was in already, or the running code is the latest)
       clearInterval(updTimer); $("#updBtn").disabled = $("#patchBtn").disabled = false;
-      say(st.message);
+      if (st.same) {
+        if (await ask(st.message + ".\n\nRestart anyway? It hands back all the memory faceloop holds (as after a fresh start). " +
+                      "A running pass stops at the next resume point and continues after the restart; quick tries are stopped.", "Restart anyway")) {
+          $("#updBtn").disabled = $("#patchBtn").disabled = true;
+          try { const r = await api("/api/update", {pull: false}); $("#updNote").textContent = r.message; watchUpdate(); }
+          catch (e) { $("#updBtn").disabled = $("#patchBtn").disabled = false; say(e.message); }
+        }
+      } else say(st.message);
     }
   }, 1000);
 }

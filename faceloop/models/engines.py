@@ -26,6 +26,7 @@ from pathlib import Path
 import torch
 
 from .. import activity
+from ..activity import one_line
 
 ACCURACY = 6 / 255        # mean difference from PyTorch an engine may have
 TILE = 512                # frames over MAX_PIXELS: the Neural Engine in tiles this size …
@@ -79,6 +80,7 @@ def _sane(fn, x) -> bool:
     y = fn(one.float() if torch.is_tensor(one) else one)
     return bool(torch.isfinite(y).all()) and y.numel() > 0
 RETEST = False            # speedtest --engines: time again whatever engines.json says
+BACKGROUND = True         # a new size runs on PyTorch while its Neural Engine version is prepared (coreml.in_background)
 
 
 def _sync(device):
@@ -111,6 +113,7 @@ class EnginePicker:
         self.cpu_copy = copy.deepcopy(runner.module).float().cpu().eval()
         self.chosen: dict = {}                         # (h, w) -> callable or None (= PyTorch)
         self.remember = True                           # False: speedtest, whose choices go to choices.json
+        self.waiting: dict = {}                        # (h, w) -> the run that went on PyTorch while it was prepared
 
     # ------------------------------------------------------------ keys
     def _tag(self) -> str:
@@ -164,9 +167,16 @@ class EnginePicker:
     def pick(self, x: torch.Tensor, torch_fn):
         """The function to run frames of x's size with (None = PyTorch)."""
         h, w = x.shape[-2:]
+        if (h, w) in self.waiting and self.waiting[(h, w)] is not activity.current_run():
+            self.chosen.pop((h, w), None)               # a new run: choose again, now it may be ready
+            self.waiting.pop((h, w), None)
         if (h, w) in self.chosen:
             return self.chosen[(h, w)]
         fn = None
+        if BACKGROUND and self.remember and not RETEST and h * w <= MAX_PIXELS and self._prepare_first(x):
+            self.chosen[(h, w)] = None
+            self.waiting[(h, w)] = activity.current_run()
+            return None
         t0 = time.time()
         try:
             with activity.doing(f"choosing where {self.mid} runs at {w}x{h} (once per size)"):
@@ -175,6 +185,40 @@ class EnginePicker:
             SETUP["seconds"] += time.time() - t0
         self.chosen[(h, w)] = fn
         return fn
+
+    def _prepare_first(self, x) -> bool:
+        """True when this run should go on PyTorch while the Neural Engine
+        version of the network is prepared in the background (coreml.in_background):
+        the first time this size comes up, unless an earlier run or a
+        speed test settled it already."""
+        from . import coreml
+        h, w = x.shape[-2:]
+        r = self.runner
+        what = f"{self.mid} on {w}x{h} frames"
+        before = self._load().get(self._key(h, w))
+        if before == "torch":
+            return False
+        if before is None:
+            got = tool_choice(self.folder, f"model|{self.mid}|small", r.device)
+            if got is not None and got != "ne":   # the GPU, or a quantized version: as before
+                return False
+        hp, wp = r._pad_req(x[:1])[0].shape[-2:]
+        name = f"{self.mid}-{self._tag()}-{wp}x{hp}-fp16-v{coreml.FORMAT_VERSION}.mlpackage"
+        try:
+            state = coreml.in_background(self.folder / name,
+                                         lambda: {"module": copy.deepcopy(self.cpu_copy), "shape": (1, 3, hp, wp)})
+        except coreml.CrashedBefore as e:
+            r.notes.append(f"{what} stays on PyTorch: {e}")
+            return True
+        except Exception as e:  # noqa: BLE001  (the background preparation failed: as a failed conversion)
+            r.notes.append(f"{what} stays on PyTorch; the Neural Engine couldn't run it ({one_line(e, 120)})")
+            self._save(self._key(h, w), "torch")
+            return True
+        if state == "busy":
+            r.notes.append(f"{what} runs on PyTorch while it's prepared for the Neural Engine in the background "
+                           "(once per size); the next run at this size chooses")
+            return True
+        return False
 
     def _choose(self, x, torch_fn):
         h, w = x.shape[-2:]
@@ -210,8 +254,12 @@ class EnginePicker:
             out, ms = _timed(fn, sample)
             diff = float((out.float() - ref.float()).abs().mean()) if out.shape == ref.shape else float("inf")
         except Exception as e:  # noqa: BLE001
+            from .coreml import CrashedBefore
+            if isinstance(e, CrashedBefore):   # not a verdict: clearing the marker tries again
+                r.notes.append(f"{what} stays on PyTorch: {e}")
+                return None
             r.notes.append(f"{what} stays on PyTorch ({torch_ms:.1f} ms per frame); the Neural Engine "
-                           f"couldn't run it ({type(e).__name__}: {str(e).splitlines()[0][:100] if str(e) else ''})")
+                           f"couldn't run it ({one_line(e, 120)})")
             self._save(key, "torch")
             return None
         good = bool(torch.isfinite(out).all()) and diff <= ACCURACY

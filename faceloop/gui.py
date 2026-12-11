@@ -233,6 +233,133 @@ class JsonFile:
             tmp.replace(self.path)
 
 
+# ----------------------------------------------------------------- how the last run ended
+RUNNING = "running.json"          # in state/: there while faceloop runs; a clean quit or restart removes it
+TERMINAL_MAX = 8_000_000          # state/gui-terminal.txt (faceloop.sh's output file) is cut back past this …
+TERMINAL_KEEP = 2_000_000         # … to its last this many bytes
+
+
+def git_head() -> str | None:
+    """The commit this checkout is on, or None."""
+    if not (REPO / ".git").exists():
+        return None
+    try:
+        r = _run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10)
+        return r.stdout.strip() or None if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _gpu_bytes(device) -> int | None:
+    try:
+        if device.type == "mps":
+            return int(torch.mps.driver_allocated_memory())
+        if device.type == "cuda":
+            return int(torch.cuda.memory_reserved())
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def trim_terminal_log(path: Path, most: int = TERMINAL_MAX, keep: int = TERMINAL_KEEP) -> bool:
+    """Cut faceloop.sh's terminal file back to its last `keep` bytes once
+    it's over `most`. In place (same file, rewritten from the start, then
+    truncated), as launchd or nohup keep it open and append to it: a new
+    file would leave them writing to the old, deleted one."""
+    path = Path(path)
+    try:
+        size = path.stat().st_size
+        if size <= most:
+            return False
+        with open(path, "r+b") as f:
+            f.seek(size - keep)
+            tail = f.read()
+            nl = tail.find(b"\n")
+            tail = b"--- cut: older output dropped ---\n" + (tail[nl + 1:] if nl >= 0 else tail)
+            f.seek(0)
+            f.write(tail)
+            f.truncate()
+        return True
+    except OSError:
+        return False
+
+
+def mark_running(state_dir: Path, head: str | None) -> None:
+    try:
+        Path(state_dir).mkdir(parents=True, exist_ok=True)
+        (Path(state_dir) / RUNNING).write_text(json.dumps({
+            "pid": os.getpid(), "started": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "git": (head or "")[:7]}))
+    except OSError:
+        pass
+
+
+DIAGNOSTIC_DIRS = (Path.home() / "Library/Logs/DiagnosticReports", Path("/Library/Logs/DiagnosticReports"))
+
+
+def _reports_since(since: float, pid: int | None, dirs=DIAGNOSTIC_DIRS) -> list[str]:
+    """macOS's crash and memory reports written since `since` that concern
+    faceloop: a Python crash report, or a JetsamEvent (macOS ending
+    processes for lack of memory) naming faceloop's process."""
+    out = []
+    for d in dirs:
+        try:
+            files = [p for p in Path(d).iterdir() if p.is_file() and p.stat().st_mtime >= since]
+        except OSError:
+            continue
+        for p in sorted(files, key=lambda p: p.stat().st_mtime):
+            name = p.name.lower()
+            when = _dt.datetime.fromtimestamp(p.stat().st_mtime).strftime("%H:%M:%S")
+            if name.startswith("jetsamevent"):
+                try:
+                    text = p.read_text(errors="replace")
+                except OSError:
+                    continue
+                mine = pid is not None and re.search(rf'"pid"\s*:\s*{pid}\b', text)
+                out.append(f"{p} ({when}: macOS ended processes for lack of memory"
+                           + ("; faceloop's is among them)" if mine else ")"))
+            elif name.startswith("python") and pid is not None:
+                try:
+                    head = p.read_text(errors="replace")[:4000]
+                except OSError:
+                    continue
+                if re.search(rf'"pid"\s*:\s*{pid}\b|\[{pid}\]', head):
+                    out.append(f"{p} ({when}: a crash report for faceloop's process)")
+    return out
+
+
+def last_exit(state_dir: Path, logbook, weights_dir: Path | None = None, dirs=DIAGNOSTIC_DIRS) -> str | None:
+    """At start-up: if the last faceloop here didn't quit or restart
+    cleanly (it was killed: out of memory, a crash in native code, power),
+    one line on when, what it last logged, what it was preparing for the
+    Neural Engine (that then stays on the GPU: models.coreml), and macOS's
+    reports from then. None after a clean exit."""
+    try:
+        info = json.loads((Path(state_dir) / RUNNING).read_text())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        info = {}
+    last = logbook.text(last=1).strip()
+    lines = [f"faceloop didn't quit cleanly last time (started {info.get('started', '?')}"
+             + (f", code {info['git']}" if info.get("git") else "") + "): "
+             + (f"the last thing it logged was {last}" if last else "nothing was logged")]
+    if weights_dir is not None:
+        from .models import coreml
+        for root in (Path(weights_dir) / "coreml", Path(weights_dir) / "irn" / "coreml"):
+            for c in coreml.crashed_before(root):
+                lines.append(f"  it was preparing {c.get('what', '?')} for the Neural Engine (since {c.get('started', '?')}); "
+                             "that stays on the GPU from now on (Models, Neural Engine: Try again)")
+    try:
+        since = _dt.datetime.strptime(info.get("started", ""), "%Y-%m-%d %H:%M:%S").timestamp()
+    except ValueError:
+        since = None
+    if since is not None:
+        reps = _reports_since(since, info.get("pid"), dirs)
+        lines += [f"  macOS report: {r}" for r in reps] or [
+            "  macOS wrote no crash or memory report for it (a power cut, a forced restart or a kill -9 leave none)"]
+    return "\n".join(lines)
+
+
 # ----------------------------------------------------------------- queue
 class Logbook:
     """Everything worth sending when something goes wrong, in one place for
@@ -533,6 +660,7 @@ class Queue:
                     self.current = self.controls = self.progress = None
                     self._save()
                 self.app.remember_out(job["out"])
+                self.app.ran()
 
 
 # ----------------------------------------------------------------- app
@@ -577,6 +705,8 @@ class App:
         self._session_lock = threading.Lock()
         self.exec_new = _exec_self   # replaced in tests
         self.port: int | None = None   # set by serve()
+        self.started_head = git_head()   # the code this process runs: Update restarts only for other code
+        self._run_gen = 0                # counts finished runs, for release_memory_when_idle
 
     # ---------------------------------------------------------- helpers
     def remember_out(self, out: str):
@@ -641,6 +771,60 @@ class App:
             return "the speed tests are running"
         return None
 
+    # ------------------------------------------------------------- memory between runs
+    IDLE_RELEASE = 90.0   # seconds with nothing running before memory is handed back
+
+    def ran(self) -> None:
+        """A pass, quick try or estimate has finished: once nothing has run
+        for IDLE_RELEASE seconds, hand memory back (release_memory). Not at
+        once: quick tries one after another keep their models loaded."""
+        self._run_gen += 1
+        t = threading.Timer(self.IDLE_RELEASE, self.release_memory_when_idle, args=(self._run_gen,))
+        t.daemon = True
+        t.start()
+
+    def _idle(self) -> bool:
+        if self._busy() is not None:
+            return False
+        with self.queue.lock:
+            return self.queue.hold or not any(j["status"] == "queued" for j in self.queue.jobs)
+
+    def release_memory_when_idle(self, gen: int | None = None) -> bool:
+        if (gen is not None and gen != self._run_gen) or not self._idle():
+            return False
+        self.release_memory()
+        return True
+
+    def release_memory(self) -> None:
+        """Unload every model, forget the resize kernels' cached matrices,
+        collect garbage and hand PyTorch's cached GPU memory back to macOS:
+        most of what a restart frees, without one."""
+        import gc
+        from . import kernels
+        before = _gpu_bytes(self.device)
+        n = self.models.unload_all()
+        kernels.forget()
+        gc.collect()
+        try:
+            if self.device.type == "mps":
+                torch.mps.empty_cache()
+            elif self.device.type == "cuda":
+                torch.cuda.empty_cache()
+        except Exception:  # noqa: BLE001
+            pass
+        after = _gpu_bytes(self.device)
+        trim_terminal_log(self.state_dir / "gui-terminal.txt")
+        self.logbook.add(f"nothing running: {n} model{'' if n == 1 else 's'} unloaded and memory handed back"
+                         + (f" (GPU {before / 1024 ** 3:.1f} -> {after / 1024 ** 3:.1f} GB)" if before is not None else ""),
+                         "gui")
+
+    def clean_exit(self) -> None:
+        """faceloop is quitting or restarting on purpose: not a crash next
+        time (see last_exit), and no Neural Engine preparation left behind."""
+        from .models import coreml
+        coreml.shutdown()
+        (self.state_dir / RUNNING).unlink(missing_ok=True)
+
     # ------------------------------------------------------------- update + restart
     def api_update_status(self, _q):
         return {**self.restart, "unpushed": self._unpushed()}
@@ -667,9 +851,9 @@ class App:
                 raise ValueError("already updating")
             if any(d.get("status") == "running" for d in self.downloads.values()):
                 raise ValueError("a model is downloading; try again when it's done")
-            self.restart.update(state="updating", message="fetching the latest code...")
+            self.restart.update(state="updating", message="fetching the latest code...", same=False)
         pull = body.get("pull", True)
-        threading.Thread(target=self._update_work, args=(pull,), daemon=True).start()
+        threading.Thread(target=self._update_work, args=(pull, None, bool(body.get("force"))), daemon=True).start()
         return dict(self.restart)
 
     def api_patch(self, body):
@@ -689,7 +873,7 @@ class App:
                 raise ValueError("a model is downloading; try again when it's done")
             if not (REPO / ".git").exists():
                 raise ValueError("this folder isn't a git checkout, so patches can't be applied here")
-            self.restart.update(state="updating", message=f"applying {body.get('name') or 'the patch'}...")
+            self.restart.update(state="updating", message=f"applying {body.get('name') or 'the patch'}...", same=False)
         threading.Thread(target=self._update_work, args=(True, text), daemon=True).start()
         return dict(self.restart)
 
@@ -730,6 +914,7 @@ class App:
                 self._restart_step("quitting", "faceloop quits; queued and stopped passes will be there next time")
                 time.sleep(0.3)
             finally:
+                self.clean_exit()
                 os._exit(0)
         threading.Thread(target=work, daemon=True).start()
         return dict(self.restart)
@@ -764,7 +949,7 @@ class App:
         self.restart.update(state=state, message=message)
         self.logbook.add(message, "update")
 
-    def _update_work(self, pull: bool, patch: str | None = None):
+    def _update_work(self, pull: bool, patch: str | None = None, force: bool = False):
         try:
             git = (REPO / ".git").exists() and pull
             changed: list[str] = []
@@ -792,8 +977,15 @@ class App:
                         else:
                             self._restart_step("updating", "pushed to GitHub")
                 new = run("rev-parse", "HEAD").stdout.strip()
+                if new == self.started_head and not force:
+                    with self._restart_lock:
+                        self.restart.update(same=True)
+                    self._restart_step("done", f"already up to date, and that's the code running now ({new[:7]}), "
+                                       "so nothing restarts")
+                    return
                 if new == old:
-                    self._restart_step("updating", "already up to date")
+                    self._restart_step("updating", f"already up to date; restarting to load the code changed since "
+                                       f"faceloop started ({(self.started_head or '?')[:7]} -> {new[:7]})")
                 else:
                     changed = run("diff", "--name-only", old, new).stdout.split()
                     log = run("log", "--format=%h %s", f"{old}..{new}").stdout.strip()
@@ -818,6 +1010,7 @@ class App:
             self._park("restart")
             self._restart_step("restarting", "restarting...")
             time.sleep(0.3)  # let the status reach the page
+            self.clean_exit()
             self.exec_new()
         except Exception as e:  # noqa: BLE001
             with self.queue.lock:
@@ -1101,10 +1294,52 @@ class App:
                              "engine": {"torch": "PyTorch (GPU)"}.get(name, "Neural Engine" if "ne" in name else name)})
         rows.sort(key=lambda r: (r["model"], r["direction"], r["size"]))
         conv = 0
-        for root in (self.models.weights_dir / "coreml", self.models.weights_dir / "irn" / "coreml"):
+        for root in self._coreml_roots():
             if root.exists():
                 conv += sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
-        return {"choices": rows, "converted_bytes": conv}
+        from .models import coreml
+        nets = [n for root in self._coreml_roots() for n in coreml.networks(root)]
+        old = time.time() - self.UNUSED_DAYS * 86400
+        unused = [n for n in nets if n["used"] < old and not n["crashed"]]
+        return {"choices": rows, "converted_bytes": conv, "networks": len(nets),
+                "unused_days": self.UNUSED_DAYS, "unused": len(unused), "unused_bytes": sum(n["bytes"] for n in unused),
+                "crashed": [n["what"] for n in nets if n["crashed"]], "preparing": coreml.busy()}
+
+    UNUSED_DAYS = 30
+
+    def _coreml_roots(self) -> list[Path]:
+        return [self.models.weights_dir / "coreml", self.models.weights_dir / "irn" / "coreml"]
+
+    def api_model_engines_clear_unused(self, body):
+        """Delete converted networks not loaded for `days` days (UNUSED_DAYS):
+        each is converted again if a pass needs it again. Choices stay."""
+        from .models import coreml
+        busy = self._busy()
+        if busy:
+            raise ValueError(f"{busy}; clear them when it's finished")
+        days = float(body.get("days") or self.UNUSED_DAYS)
+        old = time.time() - days * 86400
+        n = freed = 0
+        for root in self._coreml_roots():
+            for net in coreml.networks(root):
+                if net["used"] < old and not net["crashed"]:
+                    coreml.remove(net["path"])
+                    n, freed = n + 1, freed + net["bytes"]
+        self.logbook.add(f"converted networks unused for {days:g} days deleted: {n}, {freed / 1024 ** 3:.2f} GB", "models")
+        return {"removed": n, "bytes": freed}
+
+    def api_model_engines_try_again(self, _body):
+        """Forget that faceloop died preparing networks for the Neural Engine
+        (models.coreml: those stay on the GPU till then): tried again when next needed."""
+        from .models import coreml
+        n = 0
+        for root in self._coreml_roots():
+            for net in coreml.networks(root):
+                if net["crashed"]:
+                    coreml.try_again(net["path"])
+                    n += 1
+        self.logbook.add(f"networks faceloop died preparing for the Neural Engine: {n} will be tried again", "models")
+        return {"cleared": n}
 
     def api_model_engines_reset(self, body):
         """Forget engine choices (one model's, or all with "all": true, which
@@ -1124,7 +1359,7 @@ class App:
             n += len(data) - len(keep)
             f.write_text(json.dumps(keep, indent=1, sort_keys=True))
         if body.get("all"):
-            for root in (self.models.weights_dir / "coreml", self.models.weights_dir / "irn" / "coreml"):
+            for root in self._coreml_roots():
                 if root.exists():
                     for p in root.iterdir():
                         if p.name != "engines.json":
@@ -1443,6 +1678,7 @@ class App:
                         torch.mps.empty_cache()
                 except Exception:  # noqa: BLE001
                     pass
+                self.ran()
 
         threading.Thread(target=work, daemon=True).start()
         return {"id": eid}
@@ -1584,6 +1820,7 @@ class App:
                 book.add("FAILED: " + traceback.format_exc(), "try")
             finally:
                 t["seconds"] = round(time.time() - t["started"], 1)
+                self.ran()
         threading.Thread(target=work, daemon=True, name=f"try-{tid}").start()
         return {"id": tid}
 
@@ -2034,6 +2271,8 @@ POST_ROUTES = {"/api/pick_folder": "api_pick_folder", "/api/source": "api_source
                "/api/try/start": "api_try_start", "/api/try/cancel": "api_try_cancel",
                "/api/models/download": "api_model_download", "/api/models/delete": "api_model_delete",
                "/api/models/engines/reset": "api_model_engines_reset",
+               "/api/models/engines/clear_unused": "api_model_engines_clear_unused",
+               "/api/models/engines/try_again": "api_model_engines_try_again",
                "/api/models/download_many": "api_model_download_many", "/api/check/start": "api_check_start",
                "/api/speedtest/start": "api_speedtest_start", "/api/speedtest/cancel": "api_speedtest_cancel",
                "/api/results/note": "api_results_note", "/api/results/delete": "api_results_delete",
@@ -2254,7 +2493,20 @@ def serve(port: int = 8765, open_browser: bool = True, app: App | None = None, l
         sys.stdout = _Tee(sys.stdout, app.logbook, "terminal")
         sys.stderr = _Tee(sys.stderr, app.logbook, "terminal")
         app.tee = True
+    note = last_exit(app.state_dir, app.logbook, app.models.weights_dir)
     app.logbook.add("GUI started\n" + environment(), "gui")
+    if note:
+        app.logbook.add(note, "gui")
+    mark_running(app.state_dir, app.started_head)
+    trim_terminal_log(app.state_dir / "gui-terminal.txt")
+    try:   # launchctl stop / kill: quit as Ctrl-C does, so it isn't taken for a crash next time
+        import signal
+
+        def _term(*_a):
+            raise KeyboardInterrupt
+        signal.signal(signal.SIGTERM, _term)
+    except (ValueError, OSError):   # not the main thread (tests)
+        pass
     app.port = port
     key = lan_key(app.state_dir, new=new_key) if lan else None
     httpd = ThreadingHTTPServer(("0.0.0.0" if lan else "127.0.0.1", port), make_handler(app, port, lan, key))
@@ -2276,4 +2528,5 @@ def serve(port: int = 8765, open_browser: bool = True, app: App | None = None, l
         print("\nbye; queued and stopped jobs will be there next time")
     finally:
         httpd.server_close()
+        app.clean_exit()
     return app

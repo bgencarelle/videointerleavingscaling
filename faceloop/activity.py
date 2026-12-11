@@ -17,6 +17,12 @@ def watch(progress) -> None:
     _local.progress = progress
 
 
+def current_run():
+    """The engine.Progress of the pass or quick try this thread runs (None
+    outside one): tells one run from the next."""
+    return getattr(_local, "progress", None)
+
+
 @contextlib.contextmanager
 def doing(text: str):
     """progress.activity = text while the block runs (nested: the innermost
@@ -31,3 +37,12 @@ def doing(text: str):
         yield
     finally:
         p.activity, p.activity_since = before
+
+
+def one_line(e: BaseException, n: int = 160) -> str:
+    """An exception as one short line, for a note in the log: torch's
+    messages run to several lines, and the Log shows each as a line of its
+    own (the reason then read "... (Size-like symbols: none)" and, on the
+    next line, "Cau)")."""
+    text = " ".join(str(e).split())
+    return f"{type(e).__name__}: {text[:n]}{'…' if len(text) > n else ''}" if text else type(e).__name__

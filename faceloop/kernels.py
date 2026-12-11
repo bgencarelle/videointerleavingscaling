@@ -161,7 +161,15 @@ def _quant(v: float, bits: int) -> float:
     return round(v * q) / q
 
 
-@lru_cache(maxsize=512)
+# weights_1d's matrices are dense float64, (n_out, n_in): one between two
+# full sizes is 10-40 MB, and a run whose sizes change a little every cycle
+# (gradual resizes: ~10 px in 71 resizes) makes a new pair each time. 512 of
+# them could hold several GB for good; these few cover a pass's sizes in turn,
+# and the GUI forgets them all between runs (forget()).
+WEIGHTS_CACHE = 48
+
+
+@lru_cache(maxsize=WEIGHTS_CACHE)
 def weights_1d(n_in: int, n_out: int, method: str, antialias: bool = True,
                fixed_point: bool = False, phase_bits: int = 4, coef_bits: int = 6,
                sigma: float = 0.5, blur: float = 1.0) -> torch.Tensor:
@@ -353,6 +361,13 @@ def frequency_weights(n_in: int, n_out: int, method: str, antialias: bool = True
     return _trig(n, t / step, keep, "dct") @ W
 
 
+def forget() -> None:
+    """Drop the cached weight matrices and plans (the GUI, between runs)."""
+    weights_1d.cache_clear()
+    ewa_plan.cache_clear()
+    _axis_plan.cache_clear()
+
+
 class KernelResizer:
     """Applies 1-D weight matrices on a device, caching float32 copies."""
 
@@ -512,26 +527,39 @@ KernelResizer.EWA_BYTES = 256 * 1024 ** 2
 
 
 # ------------------------------------------------------------- anti-ringing
+@lru_cache(maxsize=64)
+def _axis_plan(n_in: int, n_out: int) -> tuple[tuple[int, ...], tuple[int, ...], int]:
+    """_axis_ranges as plain numbers, and the widest range: worked out in
+    Python, not with tensors, so capturing a step for the Neural Engine
+    (torch.export, nesteps.py) sees fixed numbers, not a value it would have
+    to read off a tensor (which it can't). Python floats are float64, so the
+    same sums as before give the same indices."""
+    s = n_in / n_out
+    a, b = [], []
+    for o in range(n_out):
+        if n_out < n_in:
+            lo, hi = math.floor(o * s), math.ceil((o + 1) * s) - 1
+        else:
+            lo = math.floor((o + 0.5) * s - 0.5)
+            hi = lo + 1
+        a.append(min(max(lo, 0), n_in - 1))
+        b.append(min(max(hi, 0), n_in - 1))
+    return tuple(a), tuple(b), max(j - i for i, j in zip(a, b)) + 1
+
+
 def _axis_ranges(n_in: int, n_out: int) -> tuple[torch.Tensor, torch.Tensor]:
     """For each output position along one axis, the first and last input
     positions it draws on: shrinking, the input pixels it covers; enlarging,
-    the two around it. On the CPU, in float64 (exact for any size; Apple's
-    GPU has no float64): only the indices go to the frames' device."""
-    o = torch.arange(n_out, dtype=torch.float64)
-    s = n_in / n_out
-    if n_out < n_in:
-        a = torch.floor(o * s)
-        b = torch.ceil((o + 1) * s) - 1
-    else:
-        u = (o + 0.5) * s - 0.5
-        a = torch.floor(u)
-        b = a + 1
-    return a.clamp(0, n_in - 1).long(), b.clamp(0, n_in - 1).long()
+    the two around it. Exact for any size (worked out in float64, on the
+    CPU: Apple's GPU has no float64); only the indices go to the frames'
+    device."""
+    a, b, _ = _axis_plan(n_in, n_out)
+    return torch.tensor(a, dtype=torch.long), torch.tensor(b, dtype=torch.long)
 
 
 def _axis_minmax(lo: torch.Tensor, hi: torch.Tensor, n_out: int, dim: int) -> tuple[torch.Tensor, torch.Tensor]:
     a, b = _axis_ranges(lo.shape[dim], n_out)
-    span = int((b - a).max()) + 1
+    span = _axis_plan(lo.shape[dim], n_out)[2]
     mn = mx = None
     for k in range(span):
         idx = torch.minimum(a + k, b).to(lo.device)

@@ -28,13 +28,65 @@ from pathlib import Path
 import torch
 
 from . import activity
+from .activity import one_line
 
 MAX_LEVELS = 2            # a value may come out at most this many levels apart …
 MAX_SHARE = 0.25          # … and at most this share of values at all
 OPS = ("resize", "xbr", "edi", "chroma", "video")
 PREPARE_LIMIT = 60.0      # seconds Core ML may take preparing a step: a step that takes longer (the EWA
                           # filters enlarging took over 300 s) isn't one to wait for in a pass
+BACKGROUND = True         # a new size runs on the GPU while its Neural Engine version is prepared (coreml.in_background)
 NOT_PYTORCH = ("hqx", "eedi2", "nnedi3", "vt-fast", "vt-best", "metalfx")
+
+
+class _Muted:
+    """sys.stderr, except that what the threads in `quiet` write goes nowhere."""
+
+    def __init__(self, stream):
+        self.stream, self.quiet = stream, set()
+
+    def write(self, data):
+        import threading
+        return len(data) if threading.get_ident() in self.quiet else self.stream.write(data)
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
+class _quiet_torch:
+    """torch kept quiet while a step is captured. When a step can't be (it
+    then simply stays on the GPU, with a one-line reason), torch.export
+    writes a warning and the whole captured graph to the terminal, twice,
+    which went into the Log as hundreds of lines. Only the capturing
+    thread's output is dropped: a pass running alongside still logs."""
+
+    _lock = __import__("threading").Lock()
+    _users = 0
+
+    def __enter__(self):
+        import logging
+        import sys
+        import threading
+        with _quiet_torch._lock:
+            if not isinstance(sys.stderr, _Muted):
+                sys.stderr = _Muted(sys.stderr)
+            sys.stderr.quiet.add(threading.get_ident())
+            _quiet_torch._users += 1
+            self.log = logging.getLogger("torch")
+            self.level = self.log.level
+            self.log.setLevel(logging.CRITICAL)   # torch's loggers all sit under "torch"
+
+    def __exit__(self, *exc):
+        import sys
+        import threading
+        with _quiet_torch._lock:
+            _quiet_torch._users -= 1
+            if isinstance(sys.stderr, _Muted):
+                sys.stderr.quiet.discard(threading.get_ident())
+                if _quiet_torch._users == 0:
+                    sys.stderr = sys.stderr.stream
+                    self.log.setLevel(self.level)
+        return False
 
 
 def movable(step: dict) -> bool:
@@ -76,6 +128,7 @@ class StepEngines:
         self.folder = Path(folder)
         self.device = device
         self.chosen: dict = {}    # key -> callable or None (as written)
+        self.waiting: dict = {}   # key -> the run that stayed on the GPU while it was prepared
         self.notes: list[str] = []
 
     # ------------------------------------------------------------ keys
@@ -116,6 +169,12 @@ class StepEngines:
         if h * w > MAX_PIXELS:
             return None
         key = self._key(step, ctx, h, w)
+        if key in self.waiting and self.waiting[key] is not activity.current_run():
+            self.chosen.pop(key, None)   # a new run: choose again, now it may be ready
+            self.waiting.pop(key, None)
+        if key not in self.chosen and BACKGROUND and self._prepare_first(x, step, ctx, key):
+            self.chosen[key] = None
+            self.waiting[key] = activity.current_run()
         if key not in self.chosen:
             from .models.irn import SETUP
             t0 = time.time()
@@ -123,8 +182,10 @@ class StepEngines:
                 with activity.doing(f"choosing where {self._what(step, w, h)} runs (once per size)"):
                     self.chosen[key] = self._choose(x, step, ctx, key)
             except Exception as e:  # noqa: BLE001  (anything wrong: as written, as before)
-                self.notes.append(f"{self._what(step, w, h)} stays on the GPU ({type(e).__name__}: {str(e)[:120]})")
-                self._save(key, "torch")
+                from .models.coreml import CrashedBefore
+                self.notes.append(f"{self._what(step, w, h)} stays on the GPU ({e if isinstance(e, CrashedBefore) else one_line(e)})")
+                if not isinstance(e, CrashedBefore):   # that one isn't a verdict: clearing the marker tries again
+                    self._save(key, "torch")
                 self.chosen[key] = None
             finally:
                 SETUP["seconds"] += time.time() - t0
@@ -135,11 +196,57 @@ class StepEngines:
         name = step.get("method") or step.get("mode") or step["op"]
         return f"{step['op']} {name} on {w}x{h} frames"
 
+    def _package(self, key):
+        from .models.coreml import FORMAT_VERSION
+        return self.folder / f"step-{hashlib.sha256(key.encode()).hexdigest()[:16]}-v{FORMAT_VERSION}.mlpackage"
+
+    def _prepare_first(self, x, step, ctx, key) -> bool:
+        """True when this run should keep the step on the GPU while its
+        Neural Engine version is prepared in the background: the first time
+        this size comes up, unless an earlier run or a speed test settled it."""
+        from .models import coreml
+        h, w = x.shape[-2:]
+        before = self._load().get(key)
+        if before == "torch" or coreml.prepared(self._package(key)):
+            return False
+        if before is None:
+            from .engine import run_op
+            from .models.engines import step_class, tool_choice
+            one = run_op(x[:1].clone(), step, ctx)
+            if tool_choice(self.folder, step_class(step, w, h, one.shape[-1], one.shape[-2]), self.device) == "gpu":
+                return False
+        what = self._what(step, w, h)
+        try:
+            ep, shape = self._capture(x, step, ctx)
+        except Exception:  # noqa: BLE001  (_choose finds the same and says so)
+            return False
+        try:
+            state = coreml.in_background(self._package(key), lambda: {"module": ep, "shape": shape, "limit": PREPARE_LIMIT})
+        except coreml.CrashedBefore as e:
+            self.notes.append(f"{what} stays on the GPU ({e})")
+            return True
+        except Exception as e:  # noqa: BLE001
+            self.notes.append(f"{what} stays on the GPU ({one_line(e)})")
+            self._save(key, "torch")
+            return True
+        if state == "busy":
+            self.notes.append(f"{what} stays on the GPU while it's prepared for the Neural Engine in the background "
+                              "(once per size); the next run at this size chooses")
+            return True
+        return False
+
     def _network(self, x, step, ctx, key):
         """The step captured and converted for the Neural Engine: a function
         on (N,3,H,W) frames, as run_op returns them."""
+        from .models.coreml import build
+        ep, shape = self._capture(x, step, ctx)
+        ml = build(ep, shape, self._package(key), "fp16", "ne", limit=PREPARE_LIMIT)
+        dev = x.device
+        return lambda t: ml(t).to(dev, torch.float32)
+
+    def _capture(self, x, step, ctx):
+        """(the step as a fixed network, torch.export, the shape it takes)."""
         from .engine import run_op
-        from .models.coreml import FORMAT_VERSION, build
         c = copy.copy(ctx)
         c.check, c.models, c.ne, c.undo = None, None, None, []
         from . import fuse
@@ -150,15 +257,13 @@ class StepEngines:
             b = (x[1:2] if x.shape[0] > 1 else x[:1].flip(-1)).detach().float().cpu().clone()
             with torch.no_grad():
                 run_op(a.clone(), step, c)   # its weights built first: constants in the network
-                ep = torch.export.export(_OpNet(step, c), (a,), strict=False).run_decompositions({})
+                with _quiet_torch():
+                    ep = torch.export.export(_OpNet(step, c), (a,), strict=False).run_decompositions({})
                 if not torch.equal(ep.module()(b.clone()), run_op(b.clone(), step, c)):
                     raise RuntimeError("it can't be captured as a fixed network")
         finally:
             fuse.set_enabled(was)
-        name = f"step-{hashlib.sha256(key.encode()).hexdigest()[:16]}-v{FORMAT_VERSION}.mlpackage"
-        ml = build(ep, tuple(a.shape), self.folder / name, "fp16", "ne", limit=PREPARE_LIMIT)
-        dev = x.device
-        return lambda t: ml(t).to(dev, torch.float32)
+        return ep, tuple(a.shape)
 
     def _apart(self, y, ref, ctx):
         from .colour import quantize

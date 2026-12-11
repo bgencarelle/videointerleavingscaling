@@ -565,6 +565,7 @@ class IRN(nn.Module):
         torch_ms = best.ms
         torch_diff = float((out - ref).abs().mean())
         tried = []
+        crashed = False
         tol = ACCURACY[self.precision]
         for name, label, build in cands:
             try:
@@ -582,6 +583,11 @@ class IRN(nn.Module):
                 if eng.ms <= best.ms * RULE:   # as fast or faster: frees the GPU (engines.RULE)
                     best = eng
             except Exception as e:  # noqa: BLE001
+                from .coreml import CrashedBefore
+                if isinstance(e, CrashedBefore):   # not a verdict: not remembered, so clearing the marker tries again
+                    crashed = True
+                    tried.append(f"{label}: {e}")
+                    continue
                 tried.append(f"{label}: couldn't run ({type(e).__name__}: {str(e).splitlines()[0][:120] if str(e) else ''})")
             finally:
                 out = None
@@ -590,6 +596,8 @@ class IRN(nn.Module):
                           f"{best.label}: {best.ms:.1f} ms per frame (PyTorch {torch_ms:.1f} ms, off by "
                           f"{torch_diff * 255:.2f}/255 on average; tried "
                           + "; ".join(tried) + ")")
+        if crashed:
+            best.unsure = True
         return best
 
 
