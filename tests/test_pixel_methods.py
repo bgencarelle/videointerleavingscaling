@@ -101,3 +101,38 @@ def test_a_pass_with_them(tmp_path, light):
     out = sorted(np.asarray(Image.open(f).convert("RGB")).tobytes() for f in d.glob("*.png"))
     ins = sorted(np.asarray(Image.open(f).convert("RGB")).tobytes() for f in src.iterdir())
     assert out == ins
+
+
+def test_gaps_at_the_same_size():
+    from faceloop.kernels import grid_gaps
+    x = _img(9, 12)
+    y = grid_gaps(x, cell=3, gap=1)
+    keep = torch.ones(9, 12, dtype=torch.bool)
+    keep[2::3, :] = False
+    keep[:, 2::3] = False
+    assert torch.equal(y[..., keep], x[..., keep]) and (y[..., ~keep] == 0).all()
+    r = grid_gaps(x, cell=4, gap=2, level=128, lines="columns")
+    assert torch.equal(r[..., :, 0::4], x[..., :, 0::4]) and (r[..., :, 2::4] == 128 / 255).all()
+    base = {"lead_in": [{"op": "resize", "method": "area", "width": 16}], "finish": [],
+            "cycles": {"A": [{"op": "resize", "method": "gaps", "width": None, "cell": 4}]},
+            "pattern": ["A"], "iterations": 2, "save_every": 2}
+    r = Recipe.from_dict(base)
+    r.validate()
+    assert "gapc4x1" in r.slug()
+    for bad in ({"method": "bicubic", "width": None}, {"method": "gaps", "width": None, "cell": 3, "gap": 3},
+                {"method": "gaps", "width": 32, "cell": 4}, {"method": "gaps", "width": None, "cell": 1}):
+        with pytest.raises(RecipeError):
+            Recipe.from_dict({**base, "cycles": {"A": [{"op": "resize", **bad}]}}).validate()
+
+
+def test_a_pass_with_gaps_at_the_same_size(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    Image.fromarray(np.full((12, 12, 3), 200, np.uint8)).save(src / "f0.png")
+    r = Recipe.from_dict({"lead_in": [], "finish": [], "land_on_source": False, "colour_hold": 0,
+                          "cycles": {"A": [{"op": "resize", "method": "gaps", "width": None}]},
+                          "pattern": ["A"], "iterations": 1, "save_every": 1, "output": {"format": "png"}})
+    res = run_pass(r, src, tmp_path / "out", device=torch.device("cpu"), batch_size=4)
+    (f,) = [p for d in res.folder.iterdir() if d.is_dir() and d.name.endswith("c0001") for p in d.glob("*.png")]
+    a = np.asarray(Image.open(f).convert("L"))
+    assert a.shape == (12, 12) and (a[2::3, :] == 0).all() and (a[0::3, 0::3] == 200).all()

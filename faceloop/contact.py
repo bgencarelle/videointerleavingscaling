@@ -60,7 +60,7 @@ def step_label(s: dict) -> str:
         if s["method"] == "drop" and s.get("keep") == "last":
             extra.append("last")
         if s["method"] == "gaps":
-            extra.append(f"{s.get('gap', 1)}px" + ({"grid": "", "rows": " rows", "columns": " columns"}[s.get("gap_lines", "grid")])
+            extra.append(("" if s.get("width") is not None else f"every {s.get('cell', 3)}px, ") + f"{s.get('gap', 1)}px" + ({"grid": "", "rows": " rows", "columns": " columns"}[s.get("gap_lines", "grid")])
                          + (f" level {s['gap_level']}" if s.get("gap_level") else ""))
         if s["method"] == "gaussian":
             extra.append(f"σ{s.get('sigma', 0.5):g}")

@@ -550,7 +550,10 @@ A recipe is a JSON file with three parts:
     `"grid"` (default), `"rows"` (scanlines) or `"columns"`. A block keeps
     at least one pixel of its colour, so there's a gap only where a pixel
     becomes 2 or more; whatever shrinks it later takes the gaps in
-    (darker with black ones).
+    (darker with black ones). With no `width` ("keep the size" in the
+    menu) it doesn't resize: it draws the gaps over the frame at its own
+    size, the last `"gap"` of every `"cell"` pixels (2-64, default 3),
+    counted from the top-left.
 - `{"op": "xbr", "scale": 2}`: xBR pixel-art upscale (2, 3 or 4).
 - `{"op": "edi", "method": "hqx", "scale": 3}`: edge-directed and pixel-art
   upscalers: `dcci`, `nedi`, `icbi`, `eedi2`, `nnedi3`, `mmpx`,
