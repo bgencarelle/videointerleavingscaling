@@ -1210,8 +1210,12 @@ function stepHTML(s, i, n) {
       <label class="muted" title="gap width in output pixels, along each pixel's right and bottom edges (a block always keeps at least one pixel of its colour)">gap
         <input data-k="gap" type="number" min="1" max="16" step="1" style="width:52px" value="${s.gap ?? 1}"> px</label>
       <select data-k="gap_lines" title="where the gaps go">${[["grid", "grid"], ["rows", "between rows (scanlines)"], ["columns", "between columns"]].map(([v, t]) => `<option ${(s.gap_lines || "grid") === v ? "selected" : ""} value="${v}">${t}</option>`).join("")}</select>
-      <label class="muted" title="the gaps' grey level: 0 black, 255 white">level
-        <input data-k="gap_level" type="number" min="0" max="255" step="1" style="width:60px" value="${s.gap_level ?? 0}"></label>`;
+      ${s.transparent ? "" : `<label class="muted" title="the gaps' grey level: 0 black, 255 white">level
+        <input data-k="gap_level" type="number" min="0" max="255" step="1" style="width:60px" value="${s.gap_level ?? 0}"></label>`}
+      ${(() => { const last = state.finish.length && state.finish[state.finish.length - 1] === s;
+        return `<label class="muted" title="${last ? "the gaps are see-through: the saved frames get an alpha channel (PNG, or WebP with its alpha kept exact)"
+          : "only the finish's last step can make its gaps see-through: a pass is colour only until it's saved, so anything after the gaps would blend them into the picture"}">
+          <input type="checkbox" data-k="transparent" ${s.transparent ? "checked" : ""} ${last || s.transparent ? "" : "disabled"}> transparent</label>`; })()}`;
     if (s.method === "perceptual") f += `
       <label class="muted" title="patch size in the small image; 2 is the paper's">patch
         <select data-k="patch">${[2, 3, 4].map(k => `<option ${(s.patch || 2) === k ? "selected" : ""} value="${k}">${k}×${k}</option>`).join("")}</select></label>`;
@@ -1223,7 +1227,7 @@ function stepHTML(s, i, n) {
     if (RINGING.includes(s.method)) f += `
       <select data-k="antiring" title="anti-ringing: clamps each new pixel between the darkest and brightest source pixels it comes from, so the filter can't overshoot at edges (halos, dark rims). In a loop those compound into harsh, over-contrasty edges; 0.75 keeps the contrast and stops the build-up">${[[0, "rings (as designed)"], [0.5, "anti-ring ½"], [0.75, "anti-ring ¾"], [1, "anti-ring full"]].map(([v, t]) => opt(String(v), t, String(s.antiring ?? 0) === String(v))).join("")}</select>`;
     const g = s.gradual;
-    if (!(s.method === "gaps" && s.width == null)) f += `
+    if (!(s.method === "gaps" && (s.width == null || s.transparent))) f += `
       <select data-k="gby" title="get to the size in many small resizes with this same filter: its character builds up like copies of copies">${[["", "in one go"], ["px", "in steps of … px"], ["pct", "in steps of … %"], ["steps", "in … steps"]].map(([v, t]) => opt(v, t, (g ? g.by : "") === v)).join("")}</select>`;
     if (g) f += `
       <input data-k="gamt" type="number" style="width:64px" value="${g.amount}" ${g.by === "pct" ? 'min="0.5" max="50" step="0.5"' : g.by === "px" ? 'min="1" step="1"' : 'min="2" max="1000" step="1"'}
@@ -1488,6 +1492,7 @@ function renderSteps(el, list, empty = "no steps") {
         changed(); return;
       }
       if (k === "noaa") { if (inp.checked) s.antialias = false; else delete s.antialias; }
+      if (k === "transparent") { if (inp.checked) { s.transparent = true; delete s.gap_level; delete s.gradual; } else delete s.transparent; render(); changed(); return; }
       else if (k === "fixed_point") { if (inp.checked) s.fixed_point = true; else { delete s.fixed_point; delete s.phase_bits; delete s.coef_bits; } render(); return; }
       else if (k === "phase_bits" || k === "coef_bits") {
         const [lo, hi, d] = k === "phase_bits" ? [1, 8, 4] : [2, 12, 6], v = parseInt(inp.value, 10);
@@ -1603,7 +1608,7 @@ function renderSteps(el, list, empty = "no steps") {
       if (k === "method" && s.method !== "dpid") delete s.lambda;
       if (k === "method" && s.method !== "gaussian") delete s.sigma;
       if (k === "method" && s.method !== "drop") delete s.keep;
-      if (k === "method" && s.method !== "gaps") { delete s.gap; delete s.gap_level; delete s.gap_lines; delete s.cell;
+      if (k === "method" && s.method !== "gaps") { delete s.gap; delete s.gap_level; delete s.gap_lines; delete s.cell; delete s.transparent;
         if (s.width == null) s.width = "source"; }   // only gaps can keep the size
       if (k === "method") keepBlur(s);
       if (k === "method" && s.op === "resize" && NO_FP(s.method)) dropFP(s);

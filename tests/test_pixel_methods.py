@@ -136,3 +136,45 @@ def test_a_pass_with_gaps_at_the_same_size(tmp_path):
     (f,) = [p for d in res.folder.iterdir() if d.is_dir() and d.name.endswith("c0001") for p in d.glob("*.png")]
     a = np.asarray(Image.open(f).convert("L"))
     assert a.shape == (12, 12) and (a[2::3, :] == 0).all() and (a[0::3, 0::3] == 200).all()
+
+
+@pytest.mark.parametrize("fmt", ["png", "webp"])
+def test_transparent_gaps(tmp_path, fmt):
+    src = tmp_path / "src"
+    src.mkdir()
+    for i in range(2):
+        Image.fromarray(np.full((8, 8, 3), 90 + i, np.uint8)).save(src / f"f{i}.png")
+    base = {"lead_in": [], "land_on_source": False, "colour_hold": 0,
+            "cycles": {"A": [{"op": "resize", "method": "area", "width": "loop"}]},
+            "pattern": ["A"], "iterations": 1, "save_every": 1, "output": {"format": fmt, "quality": 90}}
+    r = Recipe.from_dict({**base, "finish": [{"op": "resize", "method": "gaps", "width": 24, "transparent": True}]})
+    res = run_pass(r, src, tmp_path / "out", device=torch.device("cpu"), batch_size=4)
+    (d,) = [p for p in res.folder.iterdir() if p.is_dir() and p.name.endswith("c0001")]
+    for f in d.glob("*." + fmt):
+        with Image.open(f) as im:
+            assert im.mode == "RGBA" and im.size == (24, 24)
+            a = np.asarray(im)[..., 3]
+        assert (a[2::3, :] == 0).all() and (a[:, 2::3] == 0).all() and (a[0::3, 0::3] == 255).all()
+    from faceloop.imageio import load_frame                    # chained on: colour only, as always
+    assert load_frame(next(d.glob("*." + fmt)))[0].shape == (24, 24, 3)
+
+
+def test_transparent_gaps_only_at_the_end():
+    base = {"lead_in": [{"op": "resize", "method": "area", "width": 16}], "finish": [],
+            "cycles": {"A": [{"op": "resize", "method": "area", "width": "loop"}]},
+            "pattern": ["A"], "iterations": 1, "save_every": 1}
+    gaps = {"op": "resize", "method": "gaps", "width": 48, "transparent": True}
+    Recipe.from_dict({**base, "finish": [gaps]}).validate()
+    Recipe.from_dict({**base, "finish": [{**gaps, "width": None, "cell": 4}]}).validate()   # at the same size too
+    for bad in ({**base, "finish": [gaps, {"op": "resize", "method": "area", "width": "source"}]},
+                {**base, "cycles": {"A": [gaps, {"op": "resize", "method": "area", "width": "loop"}]}},
+                {**base, "finish": [{"op": "resize", "method": "bicubic", "width": 48, "transparent": True}]},
+                {**base, "finish": [{**gaps, "gradual": {"by": "steps", "amount": 2}}]}):
+        with pytest.raises(RecipeError):
+            Recipe.from_dict(bad).validate()
+    from faceloop.engine import check_pattern
+    from faceloop.sizes import Size
+    landing = Recipe.from_dict({**base, "finish": [gaps], "land_on_source": True})
+    with pytest.raises(RecipeError, match="landing"):
+        check_pattern(landing, Size(64, 64))
+    check_pattern(Recipe.from_dict({**base, "finish": [{**gaps, "width": "source"}], "land_on_source": True}), Size(64, 64))

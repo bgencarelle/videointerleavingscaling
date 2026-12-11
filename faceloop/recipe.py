@@ -524,6 +524,14 @@ class Recipe:
                         raise RecipeError(f"{where}: antiring must be 0 (off) to 1 (full)")
                 if "keep" in s and (s.get("method") != "drop" or s["keep"] not in ("first", "last")):
                     raise RecipeError(f"{where}: keep is only for drop: \"first\" or \"last\" pixel of each group")
+                if "transparent" in s:
+                    if s.get("method") != "gaps" or not isinstance(s["transparent"], bool):
+                        raise RecipeError(f"{where}: transparent (true or false) is only for gaps")
+                    if s["transparent"] and where.split(" (")[0] != f"finish step {len(self.finish)}":
+                        raise RecipeError(f"{where}: transparent gaps only work as the finish's last step: passes carry "
+                                          "colour only, so anything after them would blend the gaps into the picture")
+                    if s["transparent"] and s.get("gradual"):
+                        raise RecipeError(f"{where}: transparent gaps are done in one go (no gradual)")
                 if w is None and s.get("method") != "gaps":
                     raise RecipeError(f"{where}: a resize needs a width ('source', 'loop' or pixels); only gaps can keep the size")
                 if "cell" in s and (s.get("method") != "gaps" or w is not None):
@@ -854,7 +862,7 @@ def _ident_step(s: dict) -> dict:
     if s.get("op") == "chroma" and s.get("up") == "nearest":   # the default, as before there was a choice
         return {k: v for k, v in s.items() if k != "up"}
     if s.get("op") == "resize" and s.get("method") in ("drop", "gaps"):   # defaults written out or not: the same pixels
-        dflt = {"keep": "first", "gap": 1, "gap_level": 0, "gap_lines": "grid", "cell": 3}
+        dflt = {"keep": "first", "gap": 1, "gap_level": 0, "gap_lines": "grid", "cell": 3, "transparent": False}
         return {k: v for k, v in s.items() if dflt.get(k, object()) != v}
     return s
 
@@ -875,7 +883,7 @@ def _plain_step_slug(s: dict) -> str:
         if s["method"] == "drop" and s.get("keep") == "last":
             m += "L"
         if s["method"] == "gaps":
-            m += ("" if s.get("width") is not None else f"c{s.get('cell', 3)}x") + f"{s.get('gap', 1)}" + ("" if not s.get("gap_level") else f"v{s['gap_level']}") \
+            m += ("" if s.get("width") is not None else f"c{s.get('cell', 3)}x") + f"{s.get('gap', 1)}" + ("t" if s.get("transparent") else "") + ("" if not s.get("gap_level") else f"v{s['gap_level']}") \
                 + {"grid": "", "rows": "r", "columns": "c"}[s.get("gap_lines", "grid")]
         if s["method"] == "perceptual" and s.get("patch", 2) != 2:
             m += f"p{s['patch']}"

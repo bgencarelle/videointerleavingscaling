@@ -206,10 +206,23 @@ def webp_backend() -> tuple[LibWebP | None, str]:
 
 
 def save_frame(path: Path, rgb: np.ndarray, icc: bytes | None, output: dict) -> None:
-    """Atomic write: temp file in the same folder, then rename."""
+    """Atomic write: temp file in the same folder, then rename. rgb may have
+    a 4th channel, alpha (transparent gaps): WebP then keeps it lossless
+    beside the lossy colour (Pillow's libwebp, no sharp YUV), PNG as RGBA."""
     path = Path(path)
     fmt = output.get("format", "webp")
     tmp = path.with_name("." + path.name + ".tmp")
+    if rgb.shape[-1] == 4:
+        im = Image.fromarray(rgb, "RGBA")
+        if fmt == "webp":
+            im.save(tmp, "WEBP", quality=float(output.get("quality", 95)), alpha_quality=100, method=4,
+                    exact=False, icc_profile=icc or None)
+        elif fmt == "png":
+            im.save(tmp, "PNG", compress_level=3, icc_profile=icc or None)
+        else:
+            raise ValueError(f"unknown format {fmt}")
+        os.replace(tmp, path)
+        return
     if fmt == "webp":
         q = float(output.get("quality", 95))
         sharp = bool(output.get("sharp_yuv", True))
