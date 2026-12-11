@@ -449,9 +449,16 @@
    <div class="row"><label class="f">Convert to</label>
      <select id="cvKind"><option value="sbs">JPEG, side by side (colour | alpha)</option><option value="jpg">JPEG (alpha dropped: over black)</option><option value="webp">WebP, smaller (alpha kept exact)</option></select>
      <label class="muted">quality <input id="cvQ" class="num" type="number" min="1" max="100" value="90" style="width:60px"></label>
-     <label class="muted">size <select id="cvScale"><option value="100">100%</option><option value="75">75%</option><option value="50">50%</option><option value="25">25%</option></select></label>
      <label class="muted" id="cvChromaL" title="JPEG normally keeps colour at half resolution. Full resolution (4:4:4) keeps the picture's colour from tinting the first few columns of the matte next to the seam, and keeps saturated edges sharp; files are about half as big again"><input type="checkbox" id="cvChroma"> full colour detail</label>
      <label class="muted"><input type="checkbox" id="cvOver"> convert again what's done already</label></div>
+   <div class="row"><label class="f" for="cvSizeBy">Size</label>
+     <select id="cvSizeBy"><option value="keep">as they are</option><option value="pct">percent</option><option value="w">width</option><option value="h">height</option></select>
+     <input id="cvSizeN" class="num" type="number" min="1" style="width:76px;display:none" aria-label="size"><span class="muted" id="cvSizeUnit"></span>
+     <select id="cvScaler" style="display:none" aria-label="scaler" title="how the frames are resized before saving">
+       <option value="best" title="Lanczos, as sharp as a plain filter gets, with its halos clamped off; shrinking is done in linear light, so fine bright detail (hair, edges) keeps its brightness">best: sharp, no halos (Lanczos, linear light)</option>
+       <option value="fit" title="shrinking: the small picture that enlarges back closest to the original, the sharpest that stays faithful; can show a little ringing; enlarging: as best">sharpest faithful shrink</option>
+       <option value="area" title="a plain average of what each new pixel covers: the softest, nothing sharpened">smooth (area average)</option></select>
+     <span class="muted" id="cvSizeNote"></span></div>
    <div class="row"><label class="f">Saves to</label><span class="muted" style="font-family:var(--mono)" id="cvOut">—</span></div>
    <div class="row"><button id="cvCheck">Check</button><button id="cvCompare" title="the folder's middle frame as it is and at three qualities, with the size each would make the folder">Compare qualities</button>
      <button class="primary" id="cvStart" disabled>Convert</button><button id="cvStop" style="display:none">Stop</button><span class="muted" id="cvNote"></span></div>
@@ -3294,7 +3301,26 @@ let cvTimer = null, CV_TRIES = [], CV_LOADED = false;
 const CV_Q = {sbs: 90, jpg: 90, webp: 85};
 function cvBody() {
   return {src: $("#cvSrc").value.trim(), kind: $("#cvKind").value, quality: Math.max(1, Math.min(100, +$("#cvQ").value || CV_Q[$("#cvKind").value])),
-          scale: +$("#cvScale").value, overwrite: $("#cvOver").checked, full_chroma: $("#cvChroma").checked};
+          scale: cvSize(), scaler: $("#cvScaler").value, overwrite: $("#cvOver").checked, full_chroma: $("#cvChroma").checked};
+}
+// the size setting as the server takes it: "100" (as they are), "50" (%), "w1280", "h720"
+function cvSize() {
+  const by = $("#cvSizeBy").value, n = Math.round(+$("#cvSizeN").value) || 0;
+  if (by === "keep" || !n) return "100";
+  return by === "pct" ? String(n) : by + n;
+}
+function cvSizeShow() {
+  const by = $("#cvSizeBy").value;
+  $("#cvSizeN").style.display = $("#cvScaler").style.display = by === "keep" ? "none" : "";
+  $("#cvSizeUnit").textContent = {keep: "", pct: "%", w: "px wide", h: "px high"}[by];
+  $("#cvSizeN").max = by === "pct" ? 400 : 16384;
+}
+function cvSizeSet(spec) {
+  spec = String(spec || "100");
+  if (spec === "100") { $("#cvSizeBy").value = "keep"; $("#cvSizeN").value = 50; }
+  else if (/^[wh]/.test(spec)) { $("#cvSizeBy").value = spec[0]; $("#cvSizeN").value = spec.slice(1); }
+  else { $("#cvSizeBy").value = "pct"; $("#cvSizeN").value = spec; }
+  cvSizeShow();
 }
 function cvStale() { $("#cvStart").disabled = true; $("#cvOut").textContent = "—"; }
 async function cvCheck() {
@@ -3302,6 +3328,8 @@ async function cvCheck() {
   if (!$("#cvSrc").value.trim()) { $("#cvNote").textContent = "choose a folder"; return null; }
   let p; try { p = await api("/api/convert/check", cvBody()); } catch (e) { $("#cvNote").textContent = e.message; return null; }
   $("#cvOut").textContent = p.out;
+  const [w0, h0] = p.size_from, [w1, h1] = p.size_to;
+  $("#cvSizeNote").textContent = w0 === w1 && h0 === h1 ? `${w0}×${h0} (the middle frame)` : `${w0}×${h0} → ${w1}×${h1} (the middle frame${w1 * h1 > w0 * h0 ? ", enlarged" : ""})`;
   $("#cvNote").textContent = `${p.frames} frames in ${p.folders} folder${p.folders === 1 ? "" : "s"}, ${fmtBytes(p.bytes)}` +
     (p.done ? ` · ${p.done} converted already${$("#cvOver").checked ? " (done again)" : " (skipped)"}` : "");
   $("#cvStart").disabled = false;
@@ -3338,7 +3366,8 @@ async function cvPoll() {
     if (s.src) $("#cvSrc").value = s.src;
     if (s.kind) $("#cvKind").value = s.kind;
     if (s.quality) $("#cvQ").value = s.quality;
-    if (s.scale) $("#cvScale").value = s.scale;
+    cvSizeSet(s.scale);
+    if (s.scaler) $("#cvScaler").value = s.scaler;
     $("#cvChroma").checked = !!s.full_chroma;
     cvChromaShow();
   }
@@ -3358,7 +3387,12 @@ function bindConvert() {
   $("#cvPick").onclick = async () => { const p = await pickFolder("Folder to convert", $("#cvSrc").value.trim()); if (p) { $("#cvSrc").value = p; cvCheck(); } };
   $("#cvSrc").oninput = cvStale;
   $("#cvKind").onchange = () => { $("#cvQ").value = CV_Q[$("#cvKind").value]; $("#cvCmp").style.display = "none"; cvChromaShow(); if ($("#cvSrc").value.trim()) cvCheck(); };
-  ["#cvQ", "#cvScale", "#cvOver", "#cvChroma"].forEach(id => $(id).onchange = () => { if ($("#cvSrc").value.trim()) cvCheck(); });
+  ["#cvQ", "#cvSizeN", "#cvScaler", "#cvOver", "#cvChroma"].forEach(id => $(id).onchange = () => { if ($("#cvSrc").value.trim()) cvCheck(); });
+  $("#cvSizeBy").onchange = () => {
+    const by = $("#cvSizeBy").value, n = +$("#cvSizeN").value;
+    if (by === "pct" && !(n >= 1 && n <= 400)) $("#cvSizeN").value = 50;
+    if ((by === "w" || by === "h") && n <= 400) $("#cvSizeN").value = by === "w" ? 1280 : 720;
+    cvSizeShow(); if ($("#cvSrc").value.trim()) cvCheck(); };
   $("#cvCheck").onclick = cvCheck;
   $("#cvCompare").onclick = cvCompare;
   $("#cvActual").onchange = () => $("#cvImg").style.maxWidth = $("#cvActual").checked ? "none" : "100%";

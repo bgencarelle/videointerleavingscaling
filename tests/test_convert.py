@@ -163,3 +163,67 @@ def test_full_colour_keeps_the_seam_clean(tmp_path):
         m = np.asarray(Image.open(Path(p["out"]) / "x.jpg")).astype(int)[:, w:]
         tint.append(int(np.abs(m[..., 0] - m[..., 2]).max()))
     assert tint[1] < tint[0] and tint[1] <= 6
+
+
+# ---------------------------------------------------------------- the scaler
+def test_size_settings():
+    assert [convert.parse_size(x) for x in (None, 100, "50%", "37.5", "w1280", "H720 px")] == ["100", "100", "50", "37.5", "w1280", "h720"]
+    for bad in ("0", "401", "w0", "x50", "w12.5"):
+        with pytest.raises(ValueError):
+            convert.parse_size(bad)
+    assert convert.target_size(810, 1080, "50") == (405, 540)
+    assert convert.target_size(810, 1080, "w1280") == (1280, 1707)
+    assert convert.target_size(810, 1080, "h720") == (540, 720)
+    assert convert.target_size(810, 1080, "200") == (1620, 2160)
+
+
+def test_scaled_folder_and_names(tmp_path):
+    src = tmp_path / "loops"
+    _frames(src, size=(90, 120))
+    p = convert.plan(str(src), "webp", 85, "h60")
+    assert p["out"] == str(tmp_path / "loops_webp85_h60") and p["size_from"] == [90, 120] and p["size_to"] == [45, 60]
+    assert convert.plan(str(src), "jpg", 90, "50", scaler="area")["out"] == str(tmp_path / "loops_jpg90_50pct_area")
+    assert convert.plan(str(src), "jpg", 90, "100", scaler="area")["out"] == str(tmp_path / "loops_jpg90")   # no resize: no scaler
+    with pytest.raises(ValueError):
+        convert.plan(str(src), "jpg", 90, "50", scaler="bogus")
+    job = _run(p)
+    assert job.state == "done"
+    with Image.open(tmp_path / "loops_webp85_h60" / "a" / "f0.webp") as im:
+        assert im.size == (45, 60) and im.mode == "RGBA"
+    up = _run(convert.plan(str(src), "sbs", 90, "150"))
+    with Image.open(Path(up.out) / "a" / "f0.jpg") as im:
+        assert im.size == (270, 180)                              # 135 wide, twice for side by side
+
+
+def _scale(rgb, alpha, spec, scaler="best"):
+    return convert._scaled(rgb, alpha, spec, scaler)
+
+
+def test_best_has_no_halos_and_keeps_bright_detail():
+    # a hard edge: Lanczos overshoots it; best clamps that off
+    img = np.zeros((64, 64, 3), np.uint8)
+    img[:, 32:] = 255
+    up, _ = _scale(img, None, "300")
+    row = up[100, :, 0].astype(int)
+    assert row.min() == 0 and row.max() == 255                    # nothing past black or white...
+    from PIL import Image as I
+    pil = np.asarray(I.fromarray(img).resize((192, 192), I.LANCZOS))[100, :, 0].astype(int)
+    assert ((pil == 0) | (pil == 255)).sum() < ((row == 0) | (row == 255)).sum()   # ...where plain Lanczos rings
+    # one-pixel white lines on black, halved: linear light keeps them as bright as they are
+    lines = np.zeros((64, 64, 3), np.uint8)
+    lines[:, ::2] = 255
+    small, _ = _scale(lines, None, "50", "area")
+    assert abs(small.astype(int) - 188).max() <= 1                # half the light (188), not half the stored value (128)
+
+
+def test_alpha_doesnt_bleed():
+    rgb = np.zeros((40, 40, 3), np.uint8)
+    rgb[:, :20] = (255, 0, 0)            # red where it's kept, green under the transparent half
+    rgb[:, 20:] = (0, 255, 0)
+    alpha = np.zeros((40, 40), np.uint8)
+    alpha[:, :20] = 255
+    for scaler in ("best", "fit", "area"):
+        out, a = _scale(rgb, alpha, "50", scaler)
+        seen = a > 0
+        assert out[seen][:, 1].max() <= 2, scaler                 # no green in anything visible
+        assert out.shape == (20, 20, 3) and a.shape == (20, 20)

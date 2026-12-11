@@ -429,7 +429,7 @@ def cmd_convert(args):
     JPEGs or smaller WebP: see convert.py."""
     from .convert import ConvertJob, plan
     try:
-        p = plan(args.folder, args.to, args.quality, args.size, args.out, full_chroma=args.full_colour)
+        p = plan(args.folder, args.to, args.quality, args.size, args.out, full_chroma=args.full_colour, scaler=args.scaler)
     except ValueError as e:
         print(f"error: {e}")
         return 1
@@ -752,7 +752,11 @@ def main(argv=None):
     cv.add_argument("--to", choices=("sbs", "jpg", "webp"), default="sbs",
                     help="sbs: JPEG twice as wide, colour left, alpha right (default); jpg: alpha dropped; webp: alpha kept exact")
     cv.add_argument("-q", "--quality", type=int, default=None, help="1-100 (default 90 for JPEG, 85 for WebP)")
-    cv.add_argument("--size", type=int, default=100, choices=(100, 75, 50, 25), help="%% of the width and height")
+    cv.add_argument("--size", default="100", help="%% of the width and height (e.g. 50, up to 400), or a width "
+                    "(w1280) or height (h720) in pixels, the other side following (default 100: as they are)")
+    cv.add_argument("--scaler", choices=("best", "fit", "area"), default="best",
+                    help="best: Lanczos without halos, in linear light when shrinking (default); fit: the sharpest "
+                         "faithful shrink; area: a plain average, softest")
     cv.add_argument("-o", "--out", default=None, help="output folder (default: next to it, folder_sbs, folder_webp85 …)")
     cv.add_argument("-w", "--workers", type=int, default=None, help="threads (default: every core)")
     cv.add_argument("--overwrite", action="store_true", help="convert again what's converted already")

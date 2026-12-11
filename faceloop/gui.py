@@ -1516,12 +1516,12 @@ class App:
             return self.matte_job.status()
 
     # ---------------------------------------------------------- convert a folder
-    CONVERT_KEYS = ("src", "kind", "quality", "scale", "overwrite", "full_chroma")
+    CONVERT_KEYS = ("src", "kind", "quality", "scale", "scaler", "overwrite", "full_chroma")
 
     def _convert_plan(self, body) -> dict:
         from . import convert
         return convert.plan(body.get("src", ""), body.get("kind", "sbs"), body.get("quality"), body.get("scale", 100),
-                            full_chroma=bool(body.get("full_chroma")))
+                            full_chroma=bool(body.get("full_chroma")), scaler=body.get("scaler") or "best")
 
     def api_convert_check(self, body):
         """What converting the folder would do (frames, size on disk, where
@@ -1543,7 +1543,7 @@ class App:
         mime = {"jpg": "image/jpeg", "webp": "image/webp"}
         orig = frame.read_bytes()
         omime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}[frame.suffix.lower()]
-        tries = convert.preview(str(frame), p["kind"], qs, p["scale"], p["full_chroma"])
+        tries = convert.preview(str(frame), p["kind"], qs, p["scale"], p["full_chroma"], p["scaler"])
         per = p["bytes"] / p["frames"]   # the folder's average frame, to scale each try to the whole folder
         return {**p, "frame": str(frame.relative_to(p["src"])),
                 "original": {"bytes": len(orig), "data": f"data:{omime};base64," + base64.b64encode(orig).decode()},

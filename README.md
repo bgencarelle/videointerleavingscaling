@@ -88,7 +88,17 @@ yours) and shows each with its size and what the whole folder would come
 to; flip between them and the original. For pictures like these about 80 is
 where most people stop seeing a difference, 85–90 is safe; gradients and
 fine grain show it first, and each lossy save adds its own damage, so
-convert once from the best copy. **size** shrinks to 75/50/25%. **full
+convert once from the best copy. **Size** resizes the frames before they're
+saved: by a percentage (1–400%), or to a width or height in pixels (each
+frame keeps its shape; the middle frame's new size is shown). The scaler:
+**best** (the default) is Lanczos, as sharp as a plain filter gets, with its
+halos clamped off, and shrinks in linear light so fine bright detail (hair,
+edges) keeps its brightness instead of greying; **sharpest faithful
+shrink** is the small picture that enlarges back closest to the original
+(a touch sharper, can ring a little); **smooth** is a plain area average.
+With alpha the colour is weighted by it, so nothing under transparent
+pixels bleeds into the edges. A size other than 100% goes in the output
+folder's name (`_50pct`, `_w1280`). **full
 colour detail** (JPEG) keeps colour at full resolution (4:4:4): JPEG
 normally halves it, which lets the picture's colour tint the first few
 columns of the matte next to the seam (up to 35 levels in red where the
