@@ -1333,8 +1333,8 @@ function stepHTML(s, i, n) {
       ${sel("keep", [["first", "keep the first (cut toward the right / bottom)"], ["last", "keep the last (cut toward the left / top)"]], "which bands of each group stay")}
       <label class="muted" title="move the band grid this many lines (right or down); ramp it to make the cuts travel">shift ${num("shift", 0, 100000, "lines", 64)}</label>
       ${sel("fill", [["stretch", "stretched back"], ["holes", "left as holes"]], "stretched back: what's left is pushed together and stretched to the size it was; left as holes: the cut bands stay where they were, blanked")}
-      ${g("fill") === "holes" ? `of <label class="muted" title="the picture's own colour: see-through holes over what was there (when saved as PNG or WebP)"><input type="checkbox" data-k="s_pic" ${g("level") === "picture" ? "checked" : ""}> the picture's colour</label>
-        ${g("level") === "picture" ? "" : `level ${num("level", 0, 255, "0 black … 255 white (a stored value)", 56)}`}
+      ${g("fill") === "holes" ? `: <label class="muted" title="the picture's own colour: see-through holes over what was there (when saved as PNG or WebP)"><input type="checkbox" data-k="s_pic" ${g("level") === "picture" ? "checked" : ""}> the picture's own colour</label>
+        ${g("level") === "picture" ? "" : `or level ${num("level", 0, 255, "0 black … 255 white (a stored value)", 56)}`}
         <label class="muted" title="0: solid; 100: clear (see-through when saved as PNG or WebP)">see-through ${`<input data-k="s_transparent" type="number" min="0" max="100" step="1" style="width:52px" value="${s.transparent === true ? 100 : s.transparent || 0}">`}%</label>`
       : `with <select data-k="s_stretch">${SLICE_STRETCH.map(k => opt(k, KERNEL_LABEL[k] || k, g("stretch") === k)).join("")}</select>
       ${sel("seams", [["blend", "blended seams"], ["clean", "clean seams"]], "blend: the filter reaches across the cuts (soft joins); clean: each piece is stretched on its own (hard joins)")}`}`;

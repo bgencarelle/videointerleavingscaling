@@ -47,21 +47,22 @@ NAME_W = 150
 BG = (24, 24, 24)
 FG = (230, 230, 230)
 DIM = (150, 150, 150)
-SHEET_Q = 90      # sheets are WebP at this quality
+SHEET_Q = 90      # the progression sheet is WebP at this quality
+STEP_Q = 80       # the step sheets (big, mostly for a look at what each step does) at this
 SHEET_FRAMES = 3  # progression sheet: sample frames (rows), 2..5
 PROG_COLS = 40    # ... and at most this many saves (columns)
 PROG_H = 180      # ... each this tall
 KEEP_H = 360      # the thumbnails kept for it: at most this tall
 
 
-def save_sheet(sheet: Image.Image, path: Path) -> Path:
+def save_sheet(sheet: Image.Image, path: Path, quality: int = SHEET_Q) -> Path:
     """Write a sheet as WebP, all at once (a reader never sees half of one)."""
     path.parent.mkdir(exist_ok=True)
     tmp = path.with_name("." + path.name + ".tmp")
     if sheet.width > 16383 or sheet.height > 16383:   # WebP's limit
         k = 16383 / max(sheet.width, sheet.height)
         sheet = sheet.resize((max(1, int(sheet.width * k)), max(1, int(sheet.height * k))), Image.LANCZOS)
-    sheet.save(tmp, "WEBP", quality=SHEET_Q, method=4)
+    sheet.save(tmp, "WEBP", quality=quality, method=4)
     tmp.replace(path)
     return path
 
@@ -313,7 +314,7 @@ class ContactRecorder:
                      + ("" if run == save else f" (its last run before c{save})"))
             sheet = build_sheet(cdir, self.labels(cyc) if cyc in self.recipe.cycles else None, title)
             if sheet is not None:
-                out.append(save_sheet(sheet, self.folder / "contact" / f"c{save:04d}_{cyc}.webp"))
+                out.append(save_sheet(sheet, self.folder / "contact" / f"c{save:04d}_{cyc}.webp", STEP_Q))
                 old = self.folder / "contact" / f"c{save:04d}_{cyc}.png"   # (made by an older version)
                 if old.exists():
                     old.unlink()

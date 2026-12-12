@@ -471,7 +471,7 @@ def part_reverts(steps: list[dict]) -> list[str]:
 def revert_label(steps: list[dict]) -> str | None:
     """The contact sheets' heading for the column after a part's last step."""
     r = part_reverts(steps)
-    return ("back (automatic): " + ", ".join(r).replace("°", " deg")) if r else None
+    return ("back (automatic): " + ", ".join(r)) if r else None
 
 
 def _target(step: dict, src: Size, cur: Size, loop: Size | None = None) -> Size | None:
