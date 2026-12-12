@@ -684,11 +684,20 @@ A recipe is a JSON file with three parts:
   converts it back at its end before handing the frames on (`"undo": false`
   keeps it). Modes: `negative`, `invert_luma` (brightness flipped, colour
   kept), `invert_channel` (`"channel"` r/g/b), `swap` (`"order"` bgr, rbg,
-  grb, gbr, brg), `hue` (`"angle"` in degrees), `yuv` / `lab` / `hsv`
-  (that colour space shown as RGB), `601_as_709` / `709_as_601` (YCbCr made
-  with one matrix and read with the other). The colour hold leaves the
+  grb, gbr, brg), `hue` (`"angle"` in degrees, its colour plane turned in
+  `"space"` `ycc` (YCbCr, the default), `lab`, `oklab` or `yiq`, the
+  lightness left alone), `adjust` (one channel, `"channel"` 0, 1 or 2, of a
+  `"space"`: `rgb`, `ycc`, `lab`, `oklab`, `lch`, `oklch`, `hsv`, `hsl` or
+  `yiq`, multiplied by `"scale"` (1.25 by default; 0.01-100, negative flips
+  it) then moved by `"offset"` (-1 to 1, in the channel's 0..1 as shown
+  as RGB; for a hue channel 0.25 is a quarter turn), then back to RGB),
+  `yuv` / `lab` / `oklab` / `lch` / `oklch` / `hsv` / `hsl` / `yiq` (that
+  colour space shown as RGB, each channel scaled to 0..1; CMY would be the
+  negative), `601_as_709` / `709_as_601` (YCbCr made with one matrix and
+  read with the other). The hue's `angle` and adjust's `scale` and `offset`
+  can ramp; the part converts back with that cycle's own value. The colour hold leaves the
   converted steps alone and runs once after converting back. Colours pushed
-  out of range (`invert_luma`, `hue`, the matrix swaps) are clipped, so
+  out of range (`invert_luma`, `hue`, `adjust`, the matrix swaps) are clipped, so
   those don't come back exactly. No width.
 - `{"op": "compress", "format": "jpeg", "quality": 30}`: saved in a lossy
   format in memory and read back. `jpeg` (`quality` 50, `subsampling` 420),

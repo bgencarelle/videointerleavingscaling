@@ -19,6 +19,7 @@ RAMPS = {
     "resize": ("blur", "antiring"),
     "slice": ("band", "cut", "shift"),
     "rotate": ("angle",),
+    "colour": ("angle", "scale", "offset"),   # hue turns, adjust (recolour.py); converted back with the cycle's own value
 }
 INTS = {"quality", "band", "cut", "shift"}          # whole numbers: rounded on the way
 MAX_CYCLES = 100000
