@@ -110,8 +110,7 @@ def hold_colour(y: torch.Tensor, x: torch.Tensor, ctx, stored: bool = False,
         mask = seen if mask is None else seen * mask
     n_x = None   # the share of each block counted on the reference's side
     if source:
-        ref = np.array(ctx.src_ref[ctx.frame0:ctx.frame0 + y.shape[0]], dtype=np.float32)
-        ref = torch.from_numpy(ref).to(y.device)
+        ref = _batch_ref(ctx, "src_ref", y.shape[0], y.device)
         for st in ctx.undo:   # the frames' turns and mirrors so far
             ref = _orient(ref, st)
         cw = max(1, min(x.shape[-1], wy, ref.shape[-1]) // ctx.hold_block)
@@ -160,6 +159,19 @@ def hold_colour(y: torch.Tensor, x: torch.Tensor, ctx, stored: bool = False,
     return tr.encode(Y) if lin else Y
 
 
+def _batch_ref(ctx, name: str, n: int, device, scale: float = 1.0) -> torch.Tensor:
+    """The batch's frames of a hold reference (ctx.src_ref, src_seen,
+    src_detail) as float32 on the device, times scale: read and copied over
+    once per batch, not at every step. Not to be changed in place."""
+    arr = getattr(ctx, name)
+    key = (id(arr), ctx.frame0, n, str(device), scale)
+    got = ctx.ref_cache.get(name)
+    if got is None or got[0] != key:
+        t = torch.from_numpy(np.array(arr[ctx.frame0:ctx.frame0 + n], dtype=np.float32)).to(device)
+        got = ctx.ref_cache[name] = (key, t * scale if scale != 1.0 else t)
+    return got[1]
+
+
 def _block_means(ctx, x: torch.Tensor, m: torch.Tensor | None, cw: int, ch: int):
     """x's block averages (cw x ch blocks) of the pixels m counts (all
     without m), and the share counted (None without m)."""
@@ -175,7 +187,7 @@ def _seen(ctx, n: int, h: int, w: int, device) -> torch.Tensor | None:
     frames are, at h x w, against the threshold. None when nothing is left out."""
     if ctx.src_seen is None:
         return None
-    a = torch.from_numpy(np.array(ctx.src_seen[ctx.frame0:ctx.frame0 + n], dtype=np.float32) / 255.0).to(device)
+    a = _batch_ref(ctx, "src_seen", n, device, 1 / 255.0)
     for st in ctx.undo:
         a = _orient(a, st)
     if a.shape[-2:] != (h, w):
@@ -219,8 +231,7 @@ def hold_detail(y: torch.Tensor, ctx) -> torch.Tensor:
     only: it puts back what the source had, it doesn't sharpen past it. The
     band averages out over a block, so the colour hold's block averages stay.
     y: the held output (encoded 0..1)."""
-    ref = np.array(ctx.src_detail[ctx.frame0:ctx.frame0 + y.shape[0]], dtype=np.float32)
-    ref = torch.from_numpy(ref).to(y.device)
+    ref = _batch_ref(ctx, "src_detail", y.shape[0], y.device)
     for st in ctx.undo:
         ref = _orient(ref, st)
     hy, wy = y.shape[-2:]
@@ -328,6 +339,7 @@ class StepContext:
     frame0: int = 0           # sequence position of the batch's first frame
     finishing: int | None = None   # while the finish runs: the cycle it saves (grain differs at each save)
     src_ref: object | None = None   # hold_method "source": (n, 3, h, w) source frames, stored values, area-scaled
+    ref_cache: dict = field(default_factory=dict)   # _batch_ref: the running batch's references on the device
     batch_names: list | None = None   # the batch's file names, set only while a cycle runs on it
     turn: int = 0             # degrees the frames are turned by rotate steps in the running part
     undo: list = field(default_factory=list)   # rotate / mirror steps run in this part, to undo at its end
@@ -368,14 +380,41 @@ def _free_turn(x: torch.Tensor, deg: float, w: int, h: int, mode: str) -> torch.
     xo = torch.arange(w, dtype=torch.float32, device=x.device) + 0.5 - w / 2
     yo, xo = yo[:, None], xo[None, :]
     grid = torch.stack(((xo * c - yo * s) * (2 / wi), (xo * s + yo * c) * (2 / hi)), -1)
+    if mode == "bicubic" and x.device.type == "mps":   # the Mac's GPU has no bicubic grid_sample
+        return _bicubic_at(x, grid)
     grid = grid.expand(x.shape[0], h, w, 2).to(x.dtype)
-    try:
-        return F.grid_sample(x, grid, mode=mode, padding_mode="border", align_corners=False)
-    except (NotImplementedError, RuntimeError):   # a GPU without this sampling (bicubic): on the CPU
-        if x.device.type == "cpu":
-            raise
-        return F.grid_sample(x.cpu(), grid.cpu(), mode=mode, padding_mode="border",
-                             align_corners=False).to(x.device)
+    return F.grid_sample(x, grid, mode=mode, padding_mode="border", align_corners=False)
+
+
+def _bicubic_at(x: torch.Tensor, grid: torch.Tensor) -> torch.Tensor:
+    """grid_sample(x, grid, "bicubic", padding_mode="border", align_corners=False)
+    for one (h, w, 2) grid shared by the batch, by gathering the 16 pixels
+    around each point (the same weights as PyTorch's, A = -0.75); for GPUs
+    whose grid_sample has no bicubic."""
+    n, c, hi, wi = x.shape
+    h, w = grid.shape[:2]
+    px = ((grid[..., 0] + 1) * wi - 1) / 2   # input pixel coordinates (centres at whole numbers)
+    py = ((grid[..., 1] + 1) * hi - 1) / 2
+    x0, y0 = px.floor(), py.floor()
+    tx, ty = px - x0, py - y0
+
+    def cubic(t):   # the 4 weights for offsets -1, 0, 1, 2 at fraction t
+        a = -0.75
+        w0 = ((a * (t + 1) - 5 * a) * (t + 1) + 8 * a) * (t + 1) - 4 * a
+        w1 = ((a + 2) * t - (a + 3)) * t * t + 1
+        u = 1 - t
+        w2 = ((a + 2) * u - (a + 3)) * u * u + 1
+        return (w0, w1, w2, 1 - w0 - w1 - w2)
+
+    wx, wy = cubic(tx), cubic(ty)
+    flat = x.reshape(n, c, hi * wi)
+    out = torch.zeros(n, c, h * w, device=x.device, dtype=x.dtype)
+    for j in range(4):
+        row = (y0 + (j - 1)).clamp(0, hi - 1).long() * wi
+        for i in range(4):
+            idx = (row + (x0 + (i - 1)).clamp(0, wi - 1).long()).reshape(-1)
+            out.add_(flat[:, :, idx] * (wx[i] * wy[j]).reshape(1, 1, -1).to(x.dtype))
+    return out.reshape(n, c, h, w)
 
 
 def _orient(x: torch.Tensor, step: dict, back: bool = False) -> torch.Tensor:
@@ -2374,6 +2413,20 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
     pool = ThreadPoolExecutor(max_workers=max(2, (os.cpu_count() or 4) - 1))  # encoding is all CPU
     loader = ThreadPoolExecutor(max_workers=4)  # reads the next batch while the GPU works
     writer = ThreadPoolExecutor(max_workers=1)  # keeps each batch once its saves are on disk, in order
+    side = ThreadPoolExecutor(max_workers=1)    # drift readings and contact sheets, off the GPU's way
+    side_jobs: list = []         # (save number, its folder's name or None, futures): logged once done
+
+    def flush_side(block: bool = False):
+        """Log the drift of saves whose readings are done (all of them with block)."""
+        while side_jobs and (block or all(f.done() for f in side_jobs[0][2])):
+            b_, name, fs = side_jobs.pop(0)
+            for f in fs:
+                try:
+                    f.result()
+                except Exception as e:  # noqa: BLE001  (a reading or a sheet must never stop a pass)
+                    _log(f"couldn't finish the drift readings or contact sheets of {name or f'c{b_:04d}'}: {e}")
+            if name and meter is not None and meter.line(b_):
+                _log(f"drift at {name}: {meter.line(b_)}")
     saved_size = None
     noted: set[str] = set()
     stopped = False
@@ -2526,7 +2579,7 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
             saved_before, fc_before = progress.images_saved, progress.frame_cycles
             for k in tm:
                 tm[k] = 0.0
-            cdir = None
+            cdir, drift_futs = None, []
             if write:
                 cdir = save_dir(folder, b, stem)
                 cdir.mkdir(exist_ok=True)
@@ -2554,9 +2607,7 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
                                 raise NotExact()
                             saved_size = Size(u8.shape[2], u8.shape[1])
                             if meter is not None and meter.wants(i + c, i + c + u8.shape[0]):
-                                t1 = time.time()
-                                meter.take(b, i + c, u8[..., :3])
-                                tm["drift"] = tm.get("drift", 0.0) + time.time() - t1
+                                drift_futs.append(side.submit(meter.take, b, i + c, u8[..., :3]))
                             cf = []
                             for p, img in zip(frames[i + c:i + c + u8.shape[0]], u8):
                                 cf.append(pool.submit(save_frame, cdir / (p.stem + "." + recipe.output.get("format", "webp")),
@@ -2614,7 +2665,9 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
             if kind == "saved" and write:
                 mark_exact(save_dir(folder, b, stem), recipe, b, [p.name for p in frames], ctx.loop)
             if recorder is not None:
-                recorder.build(b)
+                drift_futs.append(side.submit(recorder.build, b))
+            side_jobs.append((b, save_dir(folder, b, stem).name if write else None, drift_futs))
+            flush_side()
             _free_gpu(device)
             dt = time.time() - tb
             fc = progress.frame_cycles - fc_before
@@ -2625,8 +2678,6 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
                  + f" · {_fmt_eta(time.time() - t0)} elapsed" + (f" · ~{_fmt_eta(eta)} left" if eta else "")
                  + " · " + _fmt_split(tm, dt))
             progress.split = _fmt_split(tm, dt)
-            if meter is not None and meter.line(b):
-                _log(f"drift at {save_dir(folder, b, stem).name}: {meter.line(b)}")
             a = b
             if controls.stop_after_save and write and a < recipe.iterations:   # asked for: this save is enough for now
                 controls.stopped_at_save = save_dir(folder, b, stem).name
@@ -2651,6 +2702,10 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
         activity.watch(None)
         writer.shutdown(wait=True)
         pool.shutdown(wait=True)
+        flush_side(block=True)
+        side.shutdown(wait=True)
+        if recorder is not None:
+            recorder.close()
         loader.shutdown(wait=False, cancel_futures=True)
         work.close()
         if not write:
