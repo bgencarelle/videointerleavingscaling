@@ -2,11 +2,10 @@
 import json
 
 import numpy as np
-import pytest
 import torch
 from PIL import Image
 
-from faceloop.recipe import Recipe, RecipeError
+from faceloop.recipe import Recipe
 
 ON = {
     "lead_in": [{"op": "resize", "method": "area", "width": 32}],
@@ -31,8 +30,7 @@ def test_off_steps_dont_run():
 
 def test_a_cycle_with_every_step_off():
     d = {**ON, "cycles": {"A": [{**s, "off": True} for s in ON["cycles"]["A"]]}}
-    with pytest.raises(RecipeError, match="turned off"):
-        Recipe.from_dict(d)
+    assert Recipe.from_dict(d).cycles["A"] == []   # an empty cycle: it hands the frames on as they are
 
 
 def test_build_sizes_and_presets(tmp_path):
