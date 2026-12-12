@@ -1731,7 +1731,7 @@ function renderCycles() {
       <button class="small" data-delc ${Object.keys(state.cycles).length < 2 ? "disabled" : ""}>remove cycle</button></div>
       <div class="steps"></div>`;
     box.appendChild(d);
-    renderSteps($(".steps", d), state.cycles[name]);
+    renderSteps($(".steps", d), state.cycles[name], "no steps: this cycle hands the frames on as they are");
     $("[data-addc]", d).onclick = () => { state.cycles[name].push(defaultStep("resize")); render(); };
     $("[data-dupc]", d).onclick = () => {
       const used = Object.keys(state.cycles); const nn = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").find(c => !used.includes(c));

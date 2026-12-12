@@ -442,9 +442,6 @@ class Recipe:
         for c in self.pattern:
             if c not in self.cycles:
                 raise RecipeError(f"pattern uses cycle {c!r}, which is not defined")
-        for name in self.pattern:
-            if not self.cycles[name]:
-                raise RecipeError(f"cycle {name!r} has no steps (or every one is turned off)")
         if self.iterations < 1:
             raise RecipeError("iterations must be >= 1")
         for where, st in self.all_steps():
@@ -832,7 +829,7 @@ class Recipe:
 
     def slug(self, gan_models: set[str] | None = None, max_len: int = 80) -> str:
         lead = "-".join(_step_slug(s) for s in self.lead_in) or "src"   # no lead-in: loop at the source size
-        cyc = "+".join("-".join(_step_slug(s) for s in self.cycles[k]) for k in _unique(self.pattern))
+        cyc = "+".join("-".join(_step_slug(s) for s in self.cycles[k]) or "same" for k in _unique(self.pattern))   # same: an empty cycle
         fin = "-".join(_step_slug(s) for s in self.finish)
         if self.land_on_source and self.land_method != "area":
             fin = (fin + "-" if fin else "") + "to" + KERNEL_SHORT.get(self.land_method, self.land_method)

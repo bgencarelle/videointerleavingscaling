@@ -1731,7 +1731,8 @@ def describe_plan(recipe: Recipe, src: Size, models=None, cycles: dict | None = 
         if k not in seen:
             seen.add(k)
             extra = " (starts with the lead-in again, added automatically so sizes don't keep growing)" if k in auto else ""
-            lines.append(f"  cycle {k}{extra}, first run from {cur.width}x{cur.height}: " + " | ".join(parts))
+            lines.append(f"  cycle {k}{extra}, first run from {cur.width}x{cur.height}: "
+                         + (" | ".join(parts) or "no steps, the frames go on as they are"))
         cur = end
     lines.append(f"  pattern {pattern_text(recipe.pattern)}: {recipe.iterations} cycles, saving every {recipe.save_every}")
     fin, fend = walk(recipe.finish, cur, loop)

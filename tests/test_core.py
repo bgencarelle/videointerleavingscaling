@@ -928,3 +928,18 @@ def test_queue_stop_after_next_save(tmp_path):
     assert not ctl.stop_after_save and job["message"] == ""
     with q.lock:
         q.current = q.controls = None
+
+
+def test_an_empty_cycle_hands_the_frames_on(tmp_path):
+    d = _recipe(iterations=2, save_every=2).to_dict()
+    d["cycles"]["B"] = []
+    r = Recipe.from_dict(d)
+    assert "+same" in r.slug()
+    src, _ = _make_source(tmp_path)
+    lines = []
+    res = run_pass(r, src, tmp_path / "out", device=torch.device("cpu"), batch_size=8, log=lines.append)
+    assert any("cycle B" in ln and "no steps" in ln for ln in lines)
+    d["cycles"]["B"] = [{"op": "mirror", "axis": "x"}, {"op": "mirror", "axis": "x"}]   # nothing, the long way
+    other = run_pass(Recipe.from_dict(d), src, tmp_path / "o2", device=torch.device("cpu"), batch_size=8)
+    for f in sorted(save_dir(res.folder, 2).glob("*.webp")):
+        assert f.read_bytes() == (save_dir(other.folder, 2) / f.name).read_bytes()
