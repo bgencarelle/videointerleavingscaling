@@ -131,6 +131,9 @@ def step_label(s: dict) -> str:
     if op == "slice":
         from .recipe import slice_text
         return slice_text(s)
+    if op == "gaps":
+        from .recipe import gaps_text
+        return gaps_text(s) + (f"->{ws}" if ws else "")
     if op == "chroma":
         return f"chroma {s.get('mode', '420')}"
     if op == "colour":

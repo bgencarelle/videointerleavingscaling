@@ -119,6 +119,141 @@ TWINS = {"catrom": "bicubic", "spline16": "bicubic", "spline36": "lanczos", "spl
          "ewa_lanczossharp": "ewa_lanczos"}
 
 
+# ------------------------------------------------ gaps & holes (op "gaps")
+# One step for blanking lines of the picture, in two kinds:
+#   in place (no width): the frame keeps its size; of each group of `of`
+#     bands of `band` lines, `cut` are blanked where they are (the last ones
+#     with keep "first", the first with "last"), the grid moved `shift`
+#     lines; columns, rows or both. band, cut and shift can ramp.
+#   spread out (a width): each pixel becomes a block with `gap` lines of
+#     blank between (lines both, rows or columns; at "end" or "start" of
+#     each block): the frame grows to the width.
+# The blank is `level` (0-255, a stored value) and, with `transparent` (true
+# or a %), see-through, which gives the frames an alpha; level "picture"
+# (see-through only) leaves the picture's own colour under it.
+# The engine runs it as it ran before (gaps_form): in place as cut & stretch
+# with holes (no colour hold after it), or, with "held": true (recipes made
+# when it was the resize method gaps), as that resize, held as then; spread
+# out as that resize. So old passes keep their pixels, codes and folders.
+GAPS_DEFAULTS = {"lines": "both", "band": 1, "cut": 1, "of": 3, "keep": "first", "shift": 0,
+                 "level": 0, "transparent": False}
+GAPS_IN_PLACE = set(GAPS_DEFAULTS) | {"held"}
+GAPS_SPREAD = {"width", "gap", "lines", "at", "level", "transparent", "gradual"}
+_GAP_LINES_OLD = {"both": "grid", "rows": "rows", "columns": "columns"}
+
+
+def gaps_form(s: dict) -> dict:
+    """A gaps step as the engine runs it (see above); any other step as it is."""
+    if s.get("op") != "gaps":
+        return s
+    was = dict(s.get("was") or {})   # keys an old resize step carried that gaps never read: kept for its code
+    if s.get("width") is not None:
+        d = {"op": "resize", "method": "gaps", **was, "width": s["width"]}
+        for new, old in (("gap", "gap"), ("level", "gap_level"), ("transparent", "transparent"),
+                         ("gradual", "gradual"), ("at", "gap_at")):
+            if new in s:
+                d[old] = s[new]
+        if "lines" in s:
+            d["gap_lines"] = _GAP_LINES_OLD.get(s["lines"], s["lines"])
+        return d
+    g = lambda k: s.get(k, GAPS_DEFAULTS[k])   # noqa: E731
+    if s.get("held"):
+        d = {"op": "resize", "method": "gaps", **was, "cell": g("band") * g("of"), "gap": g("band") * g("cut")}
+        if g("keep") == "last":
+            d["gap_at"] = "start"
+        if g("lines") != "both":
+            d["gap_lines"] = _GAP_LINES_OLD.get(g("lines"), g("lines"))
+        for new, old in (("level", "gap_level"), ("transparent", "transparent")):
+            if new in s:
+                d[old] = s[new]
+        return d
+    d = {"op": "slice", "fill": "holes", **{k: s[k] for k in ("keep", "shift", "level", "transparent", "ramp") if k in s}}
+    for k in ("lines", "band", "cut", "of"):
+        d[k] = g(k)
+    return d
+
+
+def gaps_from_old(s: dict) -> dict:
+    """Steps made before gaps & holes was a step of its own: the resize
+    method gaps, and cut & stretch left as holes, as the gaps step that runs
+    the same (gaps_form gives them back)."""
+    if s.get("op") == "resize" and s.get("method") == "gaps":
+        mine = {"op", "method", "width", "gap", "gap_level", "gap_lines", "gap_at", "transparent", "off"} \
+            | ({"gradual"} if s.get("width") is not None else {"cell"})   # (the other one stays: checked as before)
+        d = {"op": "gaps"}
+        if s.get("width") is not None:
+            d["width"] = s["width"]
+            for old, new in (("gap", "gap"), ("gap_level", "level"), ("transparent", "transparent"),
+                             ("gradual", "gradual"), ("gap_at", "at")):
+                if old in s:
+                    d[new] = s[old]
+            if "gap_lines" in s:
+                d["lines"] = {"grid": "both"}.get(s["gap_lines"], s["gap_lines"])
+        else:
+            d.update({"held": True, "band": 1, "of": s.get("cell", 3), "cut": s.get("gap", 1),
+                      "lines": {"grid": "both"}.get(s.get("gap_lines", "grid"), s.get("gap_lines"))})
+            if s.get("gap_at") == "start":
+                d["keep"] = "last"
+            for old, new in (("gap_level", "level"), ("transparent", "transparent")):
+                if old in s:
+                    d[new] = s[old]
+        if s.get("off"):
+            d["off"] = True
+        was = {k: v for k, v in s.items() if k not in mine}
+        if was:
+            d["was"] = was
+        return d
+    if s.get("op") == "slice" and s.get("fill") == "holes":
+        d = {"op": "gaps", "lines": s.get("lines", "columns"), "band": s.get("band", 8), "of": s.get("of", 2),
+             "cut": s.get("cut", 1)}
+        d.update({k: s[k] for k in ("keep", "shift", "level", "transparent", "ramp", "off") if k in s})
+        return d
+    return s
+
+
+def gaps_text(s: dict) -> str:
+    """A gaps step in words."""
+    lv = s.get("level", 0)
+    colour = "the picture's colour" if lv == "picture" else {0: "black", 255: "white"}.get(lv, f"level {lv}")
+    from .kernels import see_through
+    t = see_through(s)
+    see = "" if not t else ", see-through" if t >= 1 else f", {round(t * 100)}% see-through"
+    lines = {"both": "", "rows": " between rows", "columns": " between columns"}
+    if s.get("width") is not None:
+        return (f"gaps of {s.get('gap', 1)} px{lines[s.get('lines', 'both')]} between pixels ({colour}{see})"
+                + (", gap first" if s.get("at") == "start" else ""))
+    g = lambda k: s.get(k, GAPS_DEFAULTS[k])   # noqa: E731
+    what = {"columns": "columns", "rows": "rows", "both": "columns and rows"}[g("lines")]
+    side = "last" if g("keep") == "first" else "first"
+    return (f"holes: {g('cut')} of {g('of')} bands of {g('band')} {what} ({side}"
+            + (f", shifted {g('shift')}" if g("shift") else "") + f") of {colour}{see}"
+            + (", held (as made before)" if s.get("held") else ""))
+
+
+def gaps_check(s: dict, where: str) -> None:
+    """The gaps step's own keys; the rest is checked on gaps_form(s)."""
+    spread = s.get("width") is not None
+    keys = (GAPS_SPREAD if spread else GAPS_IN_PLACE) | {"op", "off", "ramp", "was"}
+    extra = set(s) - keys
+    if extra:
+        raise RecipeError(f"{where}: gaps {'spread out (with a width)' if spread else 'in place (no width)'} "
+                          f"take no {', '.join(sorted(extra))}")
+    if "lines" in s and s["lines"] not in ("both", "rows", "columns"):
+        raise RecipeError(f"{where}: gaps go between columns, rows or both")
+    if "at" in s and s["at"] not in ("end", "start"):
+        raise RecipeError(f"{where}: at is end (after each pixel) or start (before it)")
+    if "was" in s and not isinstance(s["was"], dict):
+        raise RecipeError(f"{where}: was is what an old resize step carried")
+    if s.get("held") is not None and not isinstance(s["held"], bool):
+        raise RecipeError(f"{where}: held is true or false")
+    if s.get("held") and (s.get("shift", 0) or "ramp" in s):
+        raise RecipeError(f"{where}: held (as made before) is for gaps as they were then: no shift, no ramp")
+    if s.get("held") and s.get("band", 1) * s.get("of", 3) > 64:
+        raise RecipeError(f"{where}: held (as made before) is for gaps as they were then: groups of at most 64 lines")
+    if spread and "ramp" in s:
+        raise RecipeError(f"{where}: gaps spread out don't ramp")
+
+
 def drop_off(steps) -> list[dict]:
     """Steps turned off ("off": true, from the Build tab's off button, for
     trying a recipe without them) don't run: the recipe is the one without
@@ -337,9 +472,9 @@ class Recipe:
         etc. step with a "width") are converted: that step, then an area
         resize to that width (what the landing was)."""
         tools = to_existing_tools if migrate else (lambda steps: steps)   # what a saved pass really ran: as it was
-        d = {**d, **{k: drop_off(d[k]) for k in ("lead_in", "finish") if k in d}}
+        d = {**d, **{k: drop_off([gaps_from_old(st) for st in d[k] or []]) for k in ("lead_in", "finish") if k in d}}
         if isinstance(d.get("cycles"), dict):
-            d["cycles"] = {k: drop_off(v) for k, v in d["cycles"].items()}
+            d["cycles"] = {k: drop_off([gaps_from_old(st) for st in v or []]) for k, v in d["cycles"].items()}
         d = {**d, **{k: tools(use_twins(split_landing(d[k]))) for k in ("lead_in", "finish") if k in d}}
         d = turn_whole_pass(d)
         if "cycles" in d:
@@ -515,6 +650,9 @@ class Recipe:
                                       "same part (it would size the bigger, turned frame); put it before the turn or "
                                       "in the next part (the turn is undone at the part's end)")
         for where, s in checks:
+            if s.get("op") == "gaps":   # its own keys, then as the engine runs it
+                gaps_check(s, where)
+                s = gaps_form(s)
             for key in ("method", "model", "down"):
                 if s.get(key) in REMOVED:
                     raise RecipeError(f"{where}: {REMOVED[s[key]]}")
@@ -586,7 +724,7 @@ class Recipe:
                     raise RecipeError(f"{where}: gaps in the picture's own colour only show when they're see-through "
                                       "(transparent): solid, they'd be no gaps at all")
                 if w is None and s.get("method") != "gaps":
-                    raise RecipeError(f"{where}: a resize needs a width ('source', 'loop' or pixels); only gaps can keep the size")
+                    raise RecipeError(f"{where}: a resize needs a width ('source', 'loop' or pixels)")
                 if "cell" in s and (s.get("method") != "gaps" or w is not None):
                     raise RecipeError(f"{where}: cell is only for gaps that keep the size (no width)")
                 if "cell" in s and not (isinstance(s["cell"], int) and not isinstance(s["cell"], bool) and 2 <= s["cell"] <= 64):
@@ -973,6 +1111,12 @@ def slice_text(s: dict) -> str:
 
 
 def unheld(s: dict) -> bool:
+    if s.get("op") == "gaps":
+        return _unheld(gaps_form(s))
+    return _unheld(s)
+
+
+def _unheld(s: dict) -> bool:
     """Steps the colour hold leaves alone: changing the colours is what they
     are for. Palettes and fax are made of a few exact colours, which the
     hold's correction would fill back in with thousands of others. A cut and
@@ -986,6 +1130,12 @@ def unheld(s: dict) -> bool:
 
 
 def _ident_step(s: dict) -> dict:
+    if s.get("op") == "gaps":   # as the engine runs it: old passes keep their codes
+        return _ident_old(gaps_form(s))
+    return _ident_old(s)
+
+
+def _ident_old(s: dict) -> dict:
     """A step as it counts for the folder code. Steps whose pixels changed
     carry a version, so passes made before and after don't share a folder:
     compression 2 (the grid no longer walks, the picture turns every other
@@ -1027,6 +1177,12 @@ def _see_slug(t) -> str:
 
 
 def _step_slug(s: dict) -> str:
+    if s.get("op") == "gaps":   # as the engine runs it: old passes keep their folder names
+        return _slug_old(gaps_form(s))
+    return _slug_old(s)
+
+
+def _slug_old(s: dict) -> str:
     from .ramp import slug as ramp_slug
     return _plain_step_slug(s) + ramp_slug(s)
 

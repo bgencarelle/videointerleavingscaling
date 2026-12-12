@@ -584,30 +584,6 @@ A recipe is a JSON file with three parts:
     `keep` that gives the four ways of a slice: columns or rows, the first
     band dropped (`last`) or kept (`first`). To cut and stretch back in
     one step, use `slice` below.
-  - `gaps` enlarges each pixel into a block with gaps along its right and
-    bottom edges, like a screen's pixel grid: `"gap"` pixels wide (1-16,
-    default 1), `"gap_level"` 0 (black, default) to 255, `"gap_lines"`
-    `"grid"` (default), `"rows"` (scanlines) or `"columns"`. A block keeps
-    at least one pixel of its colour, so there's a gap only where a pixel
-    becomes 2 or more; whatever shrinks it later takes the gaps in
-    (darker with black ones). With no `width` ("keep the size" in the
-    menu) it doesn't resize: it draws the gaps over the frame at its own
-    size, the last `"gap"` of every `"cell"` pixels (2-64, default 3),
-    counted from the top-left. `"gap_at": "start"` puts each gap before
-    its pixels instead (left and top edges; a mask of N rows every 2N from
-    the top is `"cell": 2N, "gap": N, "gap_lines": "rows", "gap_at":
-    "start"`). `"transparent"` makes the gaps see-through: `true` clear,
-    or how see-through as a percentage (`50`: half; `0` or `false`:
-    solid). From that step on the frames carry an alpha channel (see
-    `alpha` below), saved with them (PNG, or WebP with the alpha kept
-    exact; the colour stays lossy). The gaps' colour is `"gap_level"`, or
-    with see-through gaps `"picture"`: the picture's own colour stays under
-    them (the menu's default once they're see-through), so steps after
-    them blend in picture rather than black. It works anywhere, done in one go;
-    steps after it move the alpha along, and the ones that blend (smooth
-    resizes, AI models) soften the gaps' edges, more with each cycle. The
-    colour hold counts only the pixels, see-through gaps or not (otherwise
-    it would brighten them to make up for black gaps nobody sees).
 - `{"op": "xbr", "scale": 2}`: xBR pixel-art upscale (2, 3 or 4).
 - `{"op": "edi", "method": "hqx", "scale": 3}`: edge-directed and pixel-art
   upscalers: `dcci`, `nedi`, `icbi`, `eedi2`, `nnedi3`, `mmpx`,
@@ -647,13 +623,36 @@ A recipe is a JSON file with three parts:
   adds no colour). With the source hold, the steps after it are still held
   against the uncut source, which pulls their coarse colour back toward it;
   the classic hold follows the cut.
-  `"fill": "holes"` leaves the cut bands where they are instead (nothing
-  moves or is stretched; `stretch` and `seams` don't apply): blanked to
-  `level` (0 black, the default, to 255 white), and with `transparent`
-  (true, or 1-99 % see-through) see-through, which gives the frames an
-  alpha (saved as PNG or WebP with it). `"level": "picture"` (see-through
-  only) keeps the picture's own colour under the holes, so later steps
-  that blend fill them in with picture rather than black.
+- `{"op": "gaps", "band": 1, "cut": 1, "of": 3, "lines": "both"}` (the
+  Build tab's "gaps & holes"): blanks lines of the picture, in two kinds.
+  - **In place** (no `width`): the frame keeps its size. On the same band
+    grid as cut & stretch, of each group of `of` bands (2-64) of `band`
+    lines (1-4096), `cut` are blanked where they are (the last ones with
+    `keep` `first`, the default; the first with `last`), across
+    (`columns`), down (`rows`) or `both` (the default: a grid); `shift`
+    moves the grid that many lines. `band`, `cut` and `shift` can ramp
+    (holes that sweep from wide bands to single lines, or travel). The
+    colour hold leaves it alone.
+  - **Spread out** (a `width`): each pixel becomes a block with a gap of
+    `gap` pixels (1-16, default 1) along its right and bottom edges (`"at":
+    "start"`: left and top), `lines` `both` (a screen's pixel grid), `rows`
+    (scanlines) or `columns`, and the frame grows to the width. A block
+    keeps at least one pixel of its colour, so there's a gap only where a
+    pixel becomes 2 or more; whatever shrinks it later takes the gaps in.
+  - Either way the blank is `level` (0 black, the default, to 255 white);
+    `transparent` (`true`, or how see-through as a %) makes it
+    see-through, which gives the frames an alpha channel from there on
+    (see `alpha` below), saved with them (PNG, or WebP with the alpha kept
+    exact). `"level": "picture"` (see-through only) leaves the picture's
+    own colour under it, so steps after it blend in picture rather than
+    black. Steps after it move the alpha along; the ones that blend
+    (smooth resizes, AI models) soften its edges, more with each cycle.
+  - Recipes from before it was a step of its own load as it, with the same
+    pixels, code and folder name: the resize method `gaps` (at the frame's
+    own size it becomes in place with `"held": true`, the colour hold
+    running after it as it did then; untick "held (as made before)" to
+    leave the holes alone, which makes a new folder), and cut & stretch
+    with `"fill": "holes"`.
 - `{"op": "resize", "method": "dpid", "width": 54, "lambda": 1.0}`: DPID,
   detail-preserving downscaling (keeps small highlights that stand out).
   `lambda` 0 = plain box filter; higher = more emphasis on standout pixels.

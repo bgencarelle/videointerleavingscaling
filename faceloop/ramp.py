@@ -18,6 +18,7 @@ RAMPS = {
     "enhance": ("la", "ca", "sigma", "strength", "amount", "size", "colour", "midtones"),
     "resize": ("blur", "antiring"),
     "slice": ("band", "cut", "shift"),
+    "gaps": ("band", "cut", "shift"),   # in place only (recipe.gaps_check)
     "rotate": ("angle",),
     "colour": ("angle", "scale", "offset"),   # hue turns, adjust (recolour.py); converted back with the cycle's own value
 }

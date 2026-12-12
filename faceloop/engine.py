@@ -659,6 +659,8 @@ def makes_alpha(step: dict) -> bool:
     """A step that gives frames see-through parts: gaps with see-through
     gaps, a cut that leaves see-through holes."""
     from .kernels import see_through
+    from .recipe import gaps_form
+    step = gaps_form(step)
     return ((step.get("op") == "resize" and step.get("method") == "gaps")
             or (step.get("op") == "slice" and step.get("fill") == "holes")) and see_through(step) > 0
 
@@ -666,6 +668,9 @@ def makes_alpha(step: dict) -> bool:
 def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
     """One step. Frames with an alpha channel (N, 4, H, W): the step works on
     the colour only, as always, and the alpha follows (follow_alpha)."""
+    if step.get("op") == "gaps":   # gaps & holes: run as it ran before it was a step of its own (recipe.gaps_form)
+        from .recipe import gaps_form
+        step = gaps_form(step)
     if x.shape[1] != 4 and not makes_alpha(step):
         return _apply_colour(x, step, ctx)
     rgb, a = (x[:, :3].contiguous(), x[:, 3:].contiguous()) if x.shape[1] == 4 else (x, None)
