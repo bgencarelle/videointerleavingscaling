@@ -33,7 +33,7 @@ def made(tmp_path):
     for i in range(10):
         Image.fromarray((rng.random((48, 64, 3)) * 255).astype(np.uint8)).save(src / f"f{i:04d}.png")
     out = tmp_path / "out"
-    res = run_pass(Recipe.from_dict(RECIPE), src, out, device=torch.device("cpu"), batch_size=8)
+    res = run_pass(Recipe.from_dict(RECIPE), src, out, device=torch.device("cpu"), batch_size=8, step_sheets=True)
     app = App(state_dir=tmp_path / "state", device=torch.device("cpu"), presets_dir=tmp_path / "presets")
     app.remember_out(str(out))
     return app, res.folder, out
@@ -53,7 +53,7 @@ def test_delete_keeping_the_recipe_and_sheets(made):
     r = app.api_results_delete({"folder": str(folder), "keep": True})
     assert r["kept"] and r["freed"] == plan["trash_bytes"]
     assert not save_dirs(folder) and not (folder / ".work").exists()
-    assert (folder / "recipe.json").exists() and list((folder / "contact").glob("*.png"))
+    assert (folder / "recipe.json").exists() and list((folder / "contact").glob("*.webp"))
     assert len(list((folder / "examples").glob("*"))) == 4
     trashed = {p.name for p in _trash().iterdir()}               # the frames went to the Trash, not off the disk
     assert {Path(x).name for x in plan["trash"]} <= trashed
@@ -157,10 +157,10 @@ def test_zoom_enlarges_small_frames_whole_numbers(tmp_path):
 
 def test_sheets_can_be_redone(made):
     app, folder, _ = made
-    sheets = sorted((folder / "contact").glob("*.png"))
+    sheets = sorted((folder / "contact").glob("*.webp"))
     for s in sheets:
         s.unlink()
     assert app.api_results_sheets({"folder": str(folder)})["sheets"] == len(sheets)
-    assert sorted((folder / "contact").glob("*.png")) == sheets
+    assert sorted((folder / "contact").glob("*.webp")) == sheets
     with Image.open(sheets[0]) as im:     # the lead-in ran in cycle A: its columns are labelled
         assert im.width > 3 * 64

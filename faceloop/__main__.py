@@ -411,7 +411,8 @@ def cmd_run(args):
     mm = ModelManager()
     t = time.time()
     res = run_pass(r, Path(args.source), Path(args.out), models=mm, device=pick_device(args.device),
-                   batch_size=args.batch, frame_limit=args.limit, log=print)
+                   batch_size=args.batch, frame_limit=args.limit, log=print,
+                   step_sheets=args.step_sheets, sheet_frames=args.sheet_frames)
     print(f"done: {res.folder} ({_fmt_secs(time.time() - t)})")
     return 0
 
@@ -740,6 +741,9 @@ def main(argv=None):
     r.add_argument("--out", required=True)
     r.add_argument("--batch", type=int, default=None)
     r.add_argument("--limit", type=int, default=None, help="only the first N frames (for trying things)")
+    r.add_argument("--step-sheets", action="store_true", help="also make step-by-step contact sheets at each save")
+    r.add_argument("--sheet-frames", type=int, default=3, choices=range(2, 6), metavar="2..5",
+                   help="sample frames on the progression sheet (default 3)")
     g = sub.add_parser("gui")
     g.add_argument("--port", type=int, default=8765)
     g.add_argument("--no-browser", action="store_true")

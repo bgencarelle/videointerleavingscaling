@@ -126,7 +126,8 @@ def plan(folder: Path) -> dict:
     return {"trash": [str(p) for p in gone], "trash_bytes": gone_bytes,
             "examples": [str(p) for p in examples], "keep_bytes": total - gone_bytes + ex_bytes,
             "total_bytes": total, "trimmed": (folder / TRIMMED).exists(),
-            "sheets": len(list((folder / "contact").glob("*.png"))) + len(list(folder.glob("contact_*.png")))}
+            "sheets": len([p for p in (folder / "contact").glob("*") if p.suffix in (".png", ".webp")])
+            + len(list(folder.glob("contact_*.png")))}
 
 
 def trim(folder: Path, trash=to_trash) -> dict:

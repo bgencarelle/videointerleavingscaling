@@ -660,9 +660,11 @@ class Queue:
                 book.add(line, who)
             try:
                 recipe = Recipe.from_dict(job["recipe"])
+                sheets = self.app.sheet_setting()
                 res = run_pass(recipe, Path(job["source"]), Path(job["out"]), models=self.app.models,
                                device=self.app.device, progress=prog, controls=ctl,
-                               gpu_lock=self.app.gpu_lock, log=on_line)
+                               gpu_lock=self.app.gpu_lock, log=on_line,
+                               step_sheets=sheets["step_sheets"], sheet_frames=sheets["sheet_frames"])
                 with self.lock:
                     job["folder"] = str(res.folder)
                     job["status"] = "stopped" if res.stopped else "done"
@@ -1404,7 +1406,7 @@ class App:
         return {"forgotten": n}
 
     def api_settings(self, _q):
-        return {**self.settings.read(), "session": self.session.read(), "notify_here": self.NOTIFY_HERE}
+        return {**self.settings.read(), **self.sheet_setting(), "session": self.session.read(), "notify_here": self.NOTIFY_HERE}
 
     SESSION_KEYS = ("build", "tab", "try_frames", "try_cycles", "try_id")
 
@@ -1857,6 +1859,25 @@ class App:
         self.settings.write(s)
         return {"trash": s["trash"]}
 
+    def sheet_setting(self) -> dict:
+        """The contact sheets passes make: the progression sheet's sample
+        frames (2..5), and whether the step-by-step sheets are made too."""
+        s = self.settings.read()
+        try:
+            k = min(5, max(2, int(s.get("sheet_frames", 3))))
+        except (TypeError, ValueError):
+            k = 3
+        return {"sheet_frames": k, "step_sheets": s.get("step_sheets") is True}
+
+    def api_sheets_setting(self, body):
+        s = self.settings.read()
+        if "sheet_frames" in body:
+            s["sheet_frames"] = min(5, max(2, int(body["sheet_frames"])))
+        if "step_sheets" in body:
+            s["step_sheets"] = bool(body["step_sheets"])
+        self.settings.write(s)
+        return self.sheet_setting()
+
     def api_results_sheets(self, body):
         """Make a pass's contact sheets again from the captures it keeps
         (after the sheet layout changed)."""
@@ -2300,6 +2321,7 @@ class App:
                 "source_folder": info.get("source", {}).get("folder"),   # the frames the pass was made from
                 "contact": [str(p) for p in sorted(folder.glob("contact_*.png"))],   # passes before sheets per save
                 "sheets": _sheets_by_save(folder), "can_redo_sheets": (folder / ".contact").is_dir(),
+                "progress_sheet": _progress_sheet(folder),
                 "drift": drift_read(folder),
                 "sample": sample, "recipe": _saved_recipe(info), "ident": _ident_of(folder),
                 "mtime": rec.stat().st_mtime,
@@ -2395,13 +2417,19 @@ def _catalog_row(folder: Path) -> dict | None:
 
 
 def _sheets_by_save(folder: Path) -> dict:
-    """{"25": [sheet paths], ...}: each saved loop's contact sheets."""
+    """{"25": [sheet paths], ...}: each saved loop's step sheets (WebP, or
+    PNG from older versions)."""
     out: dict = {}
     d = folder / "contact"
     if d.is_dir():
-        for p in sorted(d.glob("c*_*.png")):
+        for p in sorted(p for p in d.iterdir() if re.match(r"c\d{4}_.+\.(webp|png)$", p.name)):
             out.setdefault(str(int(p.name[1:5])), []).append(str(p))
     return out
+
+
+def _progress_sheet(folder: Path) -> str | None:
+    p = folder / "contact" / "progress.webp"
+    return str(p) if p.exists() else None
 
 
 def _read_notes(folder: Path) -> dict:
@@ -2472,7 +2500,7 @@ POST_ROUTES = {"/api/pick_folder": "api_pick_folder", "/api/source": "api_source
                "/api/preview": "api_preview", "/api/estimate/start": "api_estimate_start",
                "/api/estimate/cancel": "api_estimate_cancel", "/api/recent/load": "api_recent_load",
                "/api/throttle": "api_throttle", "/api/settings/delete": "api_delete_setting",
-               "/api/settings/notify": "api_notify_setting",
+               "/api/settings/notify": "api_notify_setting", "/api/settings/sheets": "api_sheets_setting",
                "/api/queue/add": "api_queue_add", "/api/queue/action": "api_queue_action",
                "/api/presets/load": "api_preset_load", "/api/presets/save": "api_preset_save",
                "/api/presets/delete": "api_preset_delete", "/api/presets/rename": "api_preset_rename",

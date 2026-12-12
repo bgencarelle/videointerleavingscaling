@@ -500,6 +500,11 @@
      <span class="seg" role="radiogroup" aria-labelledby="delWayL">
        <button class="small" data-delway="trash" role="radio" title="passes, models and presets you delete go to the Trash: Put Back works until it's emptied, and the space comes back only then">moves to the Trash</button><button class="small" data-delway="now" role="radio" title="deleted straight off the disk: the space comes back at once, nothing to put back">deletes straight away</button></span>
      <span class="muted" id="delWayNote"></span></div>
+   <div class="row"><span class="f">Sheets</span>
+     <label class="muted" title="the progression sheet: these frames, spread through the sequence, as the source and as each saved loop has them">sample frames
+       <select id="sheetFrames"><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+     <label class="muted" title="what each step of a cycle does, on a few frames, at each save: slower, and bigger on disk"><input type="checkbox" id="stepSheets"> step-by-step sheets too</label>
+     <span class="muted">(for passes started from now on)</span></div>
   </section>
   <div class="cards" id="cards"></div>
 </div>
@@ -2524,6 +2529,8 @@ new MutationObserver(() => { if (!nameQueued) { nameQueued = true; requestAnimat
 const PREFS = {trash: true, notify: true, notify_sound: true, notify_here: false};
 function showPrefs(s) {
   for (const k of ["trash", "notify", "notify_sound"]) PREFS[k] = s[k] !== false;
+  if ("sheet_frames" in s) $("#sheetFrames").value = String(s.sheet_frames);
+  if ("step_sheets" in s) $("#stepSheets").checked = !!s.step_sheets;
   if ("notify_here" in s) PREFS.notify_here = !!s.notify_here;
   document.querySelectorAll("[data-delway]").forEach(b => {
     const on = (b.dataset.delway === "trash") === PREFS.trash;
@@ -2538,6 +2545,8 @@ function bindPrefs() {
   const nset = async extra => { try { showPrefs(await api("/api/settings/notify", {notify: $("#notifyOn").checked, notify_sound: $("#notifySound").checked, ...extra})); } catch (e) { say(e.message); } };
   $("#notifyOn").onchange = () => nset(); $("#notifySound").onchange = () => nset();
   $("#notifyTest").onclick = () => nset({test: true});
+  const sset = async () => { try { showPrefs(await api("/api/settings/sheets", {sheet_frames: +$("#sheetFrames").value, step_sheets: $("#stepSheets").checked})); } catch (e) { say(e.message); } };
+  $("#sheetFrames").onchange = sset; $("#stepSheets").onchange = sset;
 }
 const goneWord = () => PREFS.trash ? "Move to Trash" : "Delete";
 const goneNote = () => PREFS.trash ? "It goes to the Trash (Put Back works until you empty it)." : "It's deleted straight away: this can't be undone.";
@@ -2652,10 +2661,15 @@ async function loadResults() {
 const SHEET_SEL = {};   // pass folder -> the saved loop whose contact sheets are shown
 function sheetsHTML(p) {
   const img = c => `<a href="${fileUrl(c)}" target="_blank"><img loading="lazy" src="${thumbUrl(c, 1200)}" title="${esc(c.split("/").pop())} (click for full size)"></a>`;
+  const prog = p.progress_sheet ? `<div class="desc">progression: sample frames, from the source through each saved loop</div>
+      <a href="${fileUrl(p.progress_sheet)}" target="_blank"><img loading="lazy" src="${thumbUrl(p.progress_sheet, 2048)}" title="click for full size"></a>` : "";
+  return prog + stepSheetsHTML(p, img);
+}
+function stepSheetsHTML(p, img) {
   const saves = Object.keys(p.sheets || {}).map(Number).sort((a, b) => a - b);
   if (!saves.length) return p.contact.length ? `<div class="desc">contact sheets (each cycle's last run):</div>` + p.contact.map(img).join("") : "";
   const sel = saves.includes(SHEET_SEL[p.folder]) ? SHEET_SEL[p.folder] : saves[saves.length - 1];
-  return `<div class="desc">contact sheets for saved loop:
+  return `<div class="desc">step-by-step sheets for saved loop:
       ${saves.map(n => `<button class="small" data-sheet="${esc(p.folder)}" data-n="${n}" ${n === sel ? 'style="border-color:var(--accent);color:var(--accent)"' : ""}>c${n}</button>`).join(" ")}</div>` +
     p.sheets[String(sel)].map(img).join("");
 }
@@ -2716,7 +2730,7 @@ function renderResults() {
           ${p.source_folder ? `<option value="${esc(p.source_folder)}">the frames it was made from</option>` : ""}</select>
         <button class="small" data-insrc="${RESULTS.indexOf(p)}">Load</button></div>` : ""}
       ${sheetsHTML(p)}
-      ${p.can_redo_sheets && Object.keys(p.sheets || {}).length ? `<button class="small" data-resheets="${RESULTS.indexOf(p)}" title="make this pass's contact sheets again from what it kept, with the current layout (the zoom on the most detailed spot, at real pixels)">Redo sheets</button>` : ""}
+      ${p.can_redo_sheets && (Object.keys(p.sheets || {}).length || p.progress_sheet) ? `<button class="small" data-resheets="${RESULTS.indexOf(p)}" title="make this pass's contact sheets again from what it kept, with the current layout (the zoom on the most detailed spot, at real pixels)">Redo sheets</button>` : ""}
       ${driftHTML(p.drift)}
       ${p.trimmed && p.trimmed.examples.length ? `<div class="desc" style="margin-top:6px">kept frames from its last saved loop:</div><div class="strip">${p.trimmed.examples.map(e =>
         `<a href="${fileUrl(e)}" target="_blank"><img loading="lazy" style="width:auto;height:120px;margin:0" src="${thumbUrl(e, 360)}" alt="example frame ${esc(e.split("/").pop())}"></a>`).join("")}</div>` : p.sample ? `<div class="desc" style="margin-top:6px">last saved frame:</div><a href="${fileUrl(p.sample)}" target="_blank"><img class="sample" loading="lazy" src="${thumbUrl(p.sample, 640)}"></a>` : ""}

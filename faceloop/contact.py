@@ -1,4 +1,14 @@
-"""Contact sheets: what each step of a cycle does, on the same frames.
+"""Contact sheets.
+
+The progression sheet (contact/progress.webp, made for every pass): a few
+sample frames spread through the sequence (rows, SHEET_FRAMES by default),
+as the source and as each saved loop has them (columns, at most PROG_COLS
+saves: evenly spaced, the first and the latest always in). Thumbnails of
+those frames are kept under <pass>/.contact/saves/ as each save is written,
+and the sheet is drawn again at every save.
+
+Step sheets (optional: run_pass(step_sheets=True)): what each step of a
+cycle does, on the same frames.
 
 Every saved loop (c25, c50, ...) gets its own set of sheets: for each cycle
 of the pattern, its last run up to that save (for c25 with pattern A, B:
@@ -37,6 +47,37 @@ NAME_W = 150
 BG = (24, 24, 24)
 FG = (230, 230, 230)
 DIM = (150, 150, 150)
+SHEET_Q = 90      # sheets are WebP at this quality
+SHEET_FRAMES = 3  # progression sheet: sample frames (rows), 2..5
+PROG_COLS = 40    # ... and at most this many saves (columns)
+PROG_H = 180      # ... each this tall
+KEEP_H = 360      # the thumbnails kept for it: at most this tall
+
+
+def save_sheet(sheet: Image.Image, path: Path) -> Path:
+    """Write a sheet as WebP, all at once (a reader never sees half of one)."""
+    path.parent.mkdir(exist_ok=True)
+    tmp = path.with_name("." + path.name + ".tmp")
+    if sheet.width > 16383 or sheet.height > 16383:   # WebP's limit
+        k = 16383 / max(sheet.width, sheet.height)
+        sheet = sheet.resize((max(1, int(sheet.width * k)), max(1, int(sheet.height * k))), Image.LANCZOS)
+    sheet.save(tmp, "WEBP", quality=SHEET_Q, method=4)
+    tmp.replace(path)
+    return path
+
+
+def sample_indices(n_frames: int, k: int = SHEET_FRAMES) -> list[int]:
+    """k frames spread evenly through the sequence (the middle of each k-th)."""
+    k = max(1, min(int(k), n_frames))
+    return sorted({min(n_frames - 1, int((i + 0.5) * n_frames / k)) for i in range(k)})
+
+
+def pick_columns(saves: list[int], cap: int = PROG_COLS) -> list[int]:
+    """At most cap of the saves, evenly spaced, the first and the last always in."""
+    saves = sorted(saves)
+    if len(saves) <= cap:
+        return saves
+    return sorted({saves[round(i * (len(saves) - 1) / (cap - 1))] for i in range(cap)})
 
 
 def _font(size: int):
@@ -179,10 +220,12 @@ class ContactRecorder:
     """Pass to run_pass(on_contact=...). Keeps captures on disk across batches."""
     per_run = True   # run_pass passes run=<cycle number> with each capture
 
-    def __init__(self, folder: Path, recipe):
+    def __init__(self, folder: Path, recipe, step_sheets: bool = True, sources: dict | None = None):
         self.folder = Path(folder)
         self.recipe = recipe
         self.dir = self.folder / ".contact"
+        self.step_sheets = step_sheets
+        self.sources = dict(sources or {})   # progression sheet: {frame stem: its source file}
         self.cycles = recipe.cycles  # the cycles as run (may start with the lead-in)
         self.auto: set = set()
         self.n_lead = 0
@@ -191,17 +234,45 @@ class ContactRecorder:
         self._lock = threading.Lock()
 
     def __call__(self, cycle: str, step_i: int, names: list[str], imgs: np.ndarray, run: int = 0):
-        d = self.dir / f"r{run:04d}_{cycle}"
-        if self._io is None:
-            from concurrent.futures import ThreadPoolExecutor
-            self._io = ThreadPoolExecutor(max_workers=2)
-
-        def write(names=list(names), imgs=imgs, d=d, k=step_i + 1):
+        def write(names=list(names), imgs=imgs, d=self.dir / f"r{run:04d}_{cycle}", k=step_i + 1):
             d.mkdir(parents=True, exist_ok=True)
             for name, img in zip(names, imgs):
                 Image.fromarray(img).save(d / f"{name}__{k:02d}.png", compress_level=1)
+        self._submit(write)
+
+    def _submit(self, fn) -> None:
+        if self._io is None:
+            from concurrent.futures import ThreadPoolExecutor
+            self._io = ThreadPoolExecutor(max_workers=2)
         with self._lock:   # (finished ones dropped, unless they failed: flush raises that)
-            self._pending = [f for f in self._pending if not f.done() or f.exception()] + [self._io.submit(write)]
+            self._pending = [f for f in self._pending if not f.done() or f.exception()] + [self._io.submit(fn)]
+
+    def keep_saved(self, save: int, stem: str, img: np.ndarray) -> None:
+        """Keep a thumbnail of a sample frame as saved loop `save` has it."""
+        def write(img=img, d=self.dir / "saves" / stem):
+            d.mkdir(parents=True, exist_ok=True)
+            _thumb(Image.fromarray(img)).save(d / f"{save:04d}.png", compress_level=1)
+        self._submit(write)
+
+    def _keep_sources(self) -> None:
+        for stem, src in self.sources.items():
+            d = self.dir / "saves" / stem
+            if not (d / "source.png").exists():
+                d.mkdir(parents=True, exist_ok=True)
+                with Image.open(src) as im:
+                    _thumb(im.convert("RGBA" if im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info
+                                      else "RGB")).save(d / "source.png", compress_level=1)
+
+    def build_progress(self, upto: int | None = None) -> Path | None:
+        """The progression sheet, with the saves kept so far (up to `upto`)."""
+        self.flush()
+        try:
+            self._keep_sources()
+        except OSError:
+            pass   # (a source moved away: the sheet goes without that column)
+        sheet = build_progress_sheet(self.dir / "saves", upto,
+                                     f"{self.folder.name}  ·  sample frames, from the source through each saved loop")
+        return None if sheet is None else save_sheet(sheet, self.folder / "contact" / "progress.webp")
 
     def flush(self) -> None:
         """Wait for the captures written so far (raising what went wrong)."""
@@ -222,10 +293,16 @@ class ContactRecorder:
             labels = ["(lead-in) " + lab for lab in labels[:self.n_lead]] + labels[self.n_lead:]
         return ["cycle start"] + labels
 
-    def build(self, save: int) -> list[Path]:
-        """The sheets of saved loop `save`, one per cycle of the pattern."""
+    def build(self, save: int, progress: bool = True) -> list[Path]:
+        """The progression sheet, and the step sheets of saved loop `save`
+        (one per cycle of the pattern) when they're made."""
         self.flush()
         out = []
+        p = self.build_progress(save) if progress else None
+        if p is not None:
+            out.append(p)
+        if not self.step_sheets:
+            return out
         for cyc, run in sorted(sheet_runs(self.recipe).get(save, {}).items()):
             cdir = self.dir / f"r{run:04d}_{cyc}"
             if not cdir.is_dir():
@@ -234,13 +311,68 @@ class ContactRecorder:
                      + ("" if run == save else f" (its last run before c{save})"))
             sheet = build_sheet(cdir, self.labels(cyc) if cyc in self.recipe.cycles else None, title)
             if sheet is not None:
-                path = self.folder / "contact" / f"c{save:04d}_{cyc}.png"
-                path.parent.mkdir(exist_ok=True)
-                tmp = path.with_name("." + path.name + ".tmp")
-                sheet.save(tmp, "PNG", compress_level=3)
-                tmp.replace(path)
-                out.append(path)
+                out.append(save_sheet(sheet, self.folder / "contact" / f"c{save:04d}_{cyc}.webp"))
+                old = self.folder / "contact" / f"c{save:04d}_{cyc}.png"   # (made by an older version)
+                if old.exists():
+                    old.unlink()
         return out
+
+
+def _thumb(im: Image.Image) -> Image.Image:
+    if im.height > KEEP_H:
+        im = im.resize((max(1, round(im.width * KEEP_H / im.height)), KEEP_H), Image.LANCZOS)
+    return im
+
+
+def build_progress_sheet(sdir: Path, upto: int | None = None, title: str = "") -> Image.Image | None:
+    """Rows: the sample frames kept under sdir/<frame>/; columns: the source,
+    then the saved loops (at most PROG_COLS of them)."""
+    if not sdir.is_dir():
+        return None
+    rows = {}
+    for d in sorted(p for p in sdir.iterdir() if p.is_dir()):
+        got = {}
+        for f in d.glob("*.png"):
+            if f.stem == "source":
+                got[0] = f
+            elif f.stem.isdigit() and (upto is None or int(f.stem) <= upto):
+                got[int(f.stem)] = f
+        if any(k > 0 for k in got):
+            rows[d.name] = got
+    if not rows:
+        return None
+    saves = pick_columns(sorted({k for g in rows.values() for k in g if k > 0}))
+    cols = ([0] if any(0 in g for g in rows.values()) else []) + saves
+    ims = {n: {c: on_checks(Image.open(g[c])) for c in cols if c in g} for n, g in rows.items()}
+    widths = {c: max(round(ims[n][c].width * PROG_H / ims[n][c].height) for n in ims if c in ims[n]) for c in cols}
+    f_lab, f_small = _font(20), _font(17)
+    top, lab_h, name_w = (TITLE_H if title else 0), 30, 130
+    W = name_w + sum(widths[c] + PAD for c in cols) + PAD
+    H = top + lab_h + len(ims) * (PROG_H + PAD) + PAD
+    sheet = Image.new("RGB", (W, H), BG)
+    draw = ImageDraw.Draw(sheet)
+    if title:
+        draw.text((6, 6), title + ("" if len(saves) == len({k for g in rows.values() for k in g if k > 0})
+                                   else f"  ({len(saves)} of the saves, evenly spaced)"), fill=FG, font=_font(24))
+    x = name_w
+    for c in cols:
+        draw.text((x + 2, top + 4), "source" if c == 0 else f"c{c}", fill=FG, font=f_lab)
+        x += widths[c] + PAD
+    y = top + lab_h
+    for n, per in ims.items():
+        draw.text((6, y + 4), n[:12], fill=DIM, font=f_small)
+        x = name_w
+        for c in cols:
+            im = per.get(c)
+            if im is not None:
+                w = round(im.width * PROG_H / im.height)
+                sheet.paste(im.resize((w, PROG_H), Image.LANCZOS), (x, y))
+            x += widths[c] + PAD
+        y += PROG_H + PAD
+    for per in ims.values():
+        for im in per.values():
+            im.close()
+    return sheet
 
 
 def busiest(im: Image.Image, size: int) -> tuple[int, int]:
@@ -351,7 +483,7 @@ def rebuild(folder: Path, recipe) -> list[Path]:
     """Make a finished pass's sheets again from its kept captures
     (<pass>/.contact), e.g. after the sheet layout changed. Whether a cycle
     ran with the lead-in added is read from how many steps were captured."""
-    rec = ContactRecorder(folder, recipe)
+    rec = ContactRecorder(folder, recipe, step_sheets=True)
     n_lead = len(recipe.lead_in or [])
     if n_lead and rec.dir.is_dir():
         for d in rec.dir.iterdir():
@@ -364,5 +496,7 @@ def rebuild(folder: Path, recipe) -> list[Path]:
         rec.cycles = {k: (list(recipe.lead_in) + list(v) if k in rec.auto else v) for k, v in recipe.cycles.items()}
     out = []
     for save in sorted(sheet_runs(recipe)):
-        out += rec.build(save)
-    return out
+        rec.step_sheets = any((rec.dir / f"r{r:04d}_{c}").is_dir() for c, r in sheet_runs(recipe)[save].items())
+        out += rec.build(save, progress=False)
+    p = rec.build_progress()
+    return out + ([p] if p is not None else [])

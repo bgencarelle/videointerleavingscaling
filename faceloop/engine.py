@@ -2101,7 +2101,8 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
              batch_size: int | None = None, frame_limit: int | None = None,
              progress: Progress | None = None, controls: Controls | None = None,
              on_contact: Callable | None = None, log: Callable[[str], None] | None = None,
-             write: bool = True, contact: bool = True, gpu_lock=None) -> PassResult:
+             write: bool = True, contact: bool = True, gpu_lock=None,
+             step_sheets: bool = False, sheet_frames: int = 3) -> PassResult:
     """gpu_lock: held around each GPU stretch (lead-in, one cycle, one finish),
     so another thread (the GUI's estimate) can use the GPU in between."""
     source = Path(source)
@@ -2140,10 +2141,13 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
     if progress is not None:
         progress.folder = str(folder)
     recorder = None
-    if write and contact and on_contact is None:
-        from .contact import ContactRecorder
-        recorder = ContactRecorder(folder, recipe)
-        on_contact = recorder
+    if write and contact:   # the progression sheet always; the step sheets when asked for
+        from .contact import ContactRecorder, sample_indices
+        recorder = ContactRecorder(folder, recipe, step_sheets=step_sheets and on_contact is None,
+                                   sources={frames[i].stem: frames[i] for i in sample_indices(len(frames), sheet_frames)})
+        if recorder.step_sheets:
+            on_contact = recorder
+    sampled = set(recorder.sources) if recorder is not None else set()
     lock = gpu_lock if gpu_lock is not None else contextlib.nullcontext()
     if write:
         folder.mkdir(parents=True, exist_ok=True)
@@ -2610,6 +2614,8 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
                                 drift_futs.append(side.submit(meter.take, b, i + c, u8[..., :3]))
                             cf = []
                             for p, img in zip(frames[i + c:i + c + u8.shape[0]], u8):
+                                if p.stem in sampled:
+                                    recorder.keep_saved(b, p.stem, img.copy())
                                 cf.append(pool.submit(save_frame, cdir / (p.stem + "." + recipe.output.get("format", "webp")),
                                                       img, icc, recipe.output))
                                 progress.images_saved += 1

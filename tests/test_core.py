@@ -545,8 +545,8 @@ def test_chained_pass_on_saved_output(tmp_path):
     src, _ = _make_source(tmp_path)
     out = tmp_path / "out"
     r = _recipe(iterations=2, save_every=2)
-    first = run_pass(r, src, out, device=torch.device("cpu"), batch_size=8)
-    second = run_pass(r, save_dir(first.folder, 2), out, device=torch.device("cpu"), batch_size=8)
+    first = run_pass(r, src, out, device=torch.device("cpu"), batch_size=8, step_sheets=True)
+    second = run_pass(r, save_dir(first.folder, 2), out, device=torch.device("cpu"), batch_size=8, step_sheets=True)
     label = second.folder.parent.name
     assert label == f"faces_src+{r.code()}c0002"
     info = json.loads((second.folder / "recipe.json").read_text())
@@ -588,21 +588,21 @@ def test_reserve_slices_change_nothing_and_idle(tmp_path, monkeypatch):
     from faceloop import throttle
     src, _ = _make_source(tmp_path, n=8)
     r = _recipe(iterations=3, save_every=3)
-    full = run_pass(r, src, tmp_path / "a", device=torch.device("cpu"), batch_size=8)
+    full = run_pass(r, src, tmp_path / "a", device=torch.device("cpu"), batch_size=8, step_sheets=True)
     monkeypatch.setattr(throttle, "SLICE", 3)
     slept = []
     monkeypatch.setattr(_time, "sleep", lambda s: slept.append(s))
     throttle.THROTTLE.set("25")
     try:
-        res = run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), batch_size=8)
+        res = run_pass(r, src, tmp_path / "b", device=torch.device("cpu"), batch_size=8, step_sheets=True)
     finally:
         throttle.THROTTLE.set("off")
     for f in sorted((save_dir(full.folder, 3)).glob("*.webp")):
         assert f.read_bytes() == (save_dir(res.folder, 3) / f.name).read_bytes()
-    assert (res.folder / "contact" / "c0003_A.png").exists()
+    assert (res.folder / "contact" / "c0003_A.webp").exists()
     assert slept and all(s >= 0 for s in slept)
-    a = Image.open(full.folder / "contact" / "c0003_A.png")
-    b = Image.open(res.folder / "contact" / "c0003_A.png")
+    a = Image.open(full.folder / "contact" / "c0003_A.webp")
+    b = Image.open(res.folder / "contact" / "c0003_A.webp")
     assert a.size == b.size and a.tobytes() == b.tobytes()
 
 
@@ -779,9 +779,9 @@ def test_contact_sheets_per_saved_loop(tmp_path):
     r = _recipe(iterations=5, save_every=2)          # pattern A, B; saves 2, 4, 5
     assert sheet_runs(r) == {2: {"A": 1, "B": 2}, 4: {"A": 3, "B": 4}, 5: {"A": 5, "B": 4}}
     src, _ = _make_source(tmp_path)
-    res = run_pass(r, src, tmp_path / "out", device=torch.device("cpu"), batch_size=8)
-    got = sorted(p.name for p in (res.folder / "contact").glob("*.png"))
-    assert got == ["c0002_A.png", "c0002_B.png", "c0004_A.png", "c0004_B.png", "c0005_A.png", "c0005_B.png"]
+    res = run_pass(r, src, tmp_path / "out", device=torch.device("cpu"), batch_size=8, step_sheets=True)
+    got = sorted(p.name for p in (res.folder / "contact").glob("c*.webp"))
+    assert got == ["c0002_A.webp", "c0002_B.webp", "c0004_A.webp", "c0004_B.webp", "c0005_A.webp", "c0005_B.webp"]
     from faceloop.gui import _sheets_by_save
     assert sorted(_sheets_by_save(res.folder)) == ["2", "4", "5"]
 
