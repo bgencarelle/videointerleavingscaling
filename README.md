@@ -268,7 +268,9 @@ in front of the command turns that off, `=1` fuses everything fusable.
 
 - **Build:** choose the source and output folders, then build the pass:
   - lead-in steps (once, down to the loop size)
-  - one or more cycles of steps (each step is a method plus a size)
+  - one or more cycles of steps (each step is a method plus a size; a
+    cycle with no steps hands the frames on as they are, e.g. to space out
+    another cycle in the pattern)
   - the pattern (e.g. `A - B`, or runs like `25A - 3B - 34A - B - 12C`), the number of cycles, and how often to save
   - the finish (a copy at each save, landed on the source size or left where it ends)
   - pass settings: rounding, how plain resizes blend, and holding the
@@ -386,8 +388,9 @@ in front of the command turns that off, `=1` fuses everything fusable.
   - Remove takes a job off the queue straight away; **Undo** at the bottom of
     the page puts it back where it was (its files are never touched).
 - **Results:** every pass in an output folder, filterable and sortable
-  (newest, oldest, name, starred). Each card shows a contact sheet per cycle
-  and the last saved frame as thumbnails (click for full size).
+  (newest, oldest, name, starred). Each card shows its progression sheet
+  (below), any step-by-step sheets and the last saved frame as thumbnails
+  (click for full size).
   - **View** opens the viewer: frames with ← →, saved loops with ↑ ↓,
     playback at any fps (space), and a comparison with another loop or
     another pass, side by side or with a wipe that follows the mouse (W);
@@ -434,8 +437,18 @@ in front of the command turns that off, `=1` fuses everything fusable.
     frames, that's about 53-57 dB per save for soft loop-like frames,
     invisible next to what one loop cycle does.
 
-**Contact sheets:** each saved loop has a sheet per cycle
-(`contact/c0025_A.png`, ...; older passes `contact_A.png`). Rows are the
+**Progression sheet:** every pass makes `contact/progress.webp`: a few
+sample frames spread evenly through the sequence (rows: 3 by default, 2-5
+set at the top of Results, "Sheets"), as the source has them and then as
+each saved loop has them (columns: c25, c50, ...; with more than 40 saves,
+40 of them evenly spaced, the first and the latest always in). It's drawn
+again at every save, from small copies of those frames kept in
+`.contact/saves/` as each save is written.
+
+**Step-by-step sheets** (off unless "step-by-step sheets too" is ticked at
+the top of Results, or `faceloop run --step-sheets`; they cost time and
+disk): each saved loop has a sheet per cycle
+(`contact/c0025_A.webp`, ...; older passes `.png`, or `contact_A.png`). Rows are the
 same randomly chosen frames for every pass of a source; columns are the
 cycle's start and every step. Each frame has two rows: the whole frame,
 shrunk to fit, and a **zoom** on its most detailed spot (where it has the
@@ -443,7 +456,10 @@ most edges: eyes, hair, texture), at real pixels: a 320-pixel square of the
 biggest step's frame at 1:1 (when every step is small, enlarged a whole
 number of times, marked x2, x5 ...), and the same spot of every smaller step
 enlarged with nearest to match, its scale in the corner, so its pixels show
-as blocks. Click a sheet to see it full size.
+as blocks. When a cycle converts colours or turns the frames, the last
+column, "back (automatic)", shows what it hands on: converted back and
+turned upright again, as the next cycle gets them; Build shows the same as
+a ↺ row after the cycle's last step. Click a sheet to see it full size.
 
 The Terminal commands below still work; recipes are the same JSON the GUI
 saves as presets (in `presets/`).
@@ -475,6 +491,12 @@ check failed, the header shows a red "⚠ setup" until it's fixed.
 Neural Engine, so passes start on the faster one rather than timing it on
 their first frames. Run it again after downloading new models. It takes from
 several minutes to an hour; queued passes wait for it.
+
+**Frames in Desktop, Documents, Downloads or iCloud Drive:** macOS keeps
+those folders private to the apps you've allowed, so faceloop started from
+Terminal (or over SSH) may get "Operation not permitted" there; it says so,
+and the folder browser marks them. Keep frames and output in a folder of
+their own in your home folder (e.g. `~/frames`) instead.
 
 ## Try it
 
@@ -625,6 +647,13 @@ A recipe is a JSON file with three parts:
   adds no colour). With the source hold, the steps after it are still held
   against the uncut source, which pulls their coarse colour back toward it;
   the classic hold follows the cut.
+  `"fill": "holes"` leaves the cut bands where they are instead (nothing
+  moves or is stretched; `stretch` and `seams` don't apply): blanked to
+  `level` (0 black, the default, to 255 white), and with `transparent`
+  (true, or 1-99 % see-through) see-through, which gives the frames an
+  alpha (saved as PNG or WebP with it). `"level": "picture"` (see-through
+  only) keeps the picture's own colour under the holes, so later steps
+  that blend fill them in with picture rather than black.
 - `{"op": "resize", "method": "dpid", "width": 54, "lambda": 1.0}`: DPID,
   detail-preserving downscaling (keeps small highlights that stand out).
   `lambda` 0 = plain box filter; higher = more emphasis on standout pixels.

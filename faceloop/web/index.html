@@ -624,7 +624,7 @@ const ENH_DEF = {unsharp: {lx: 5, ly: 5, la: 1, cx: 5, cy: 5, ca: 0}, gblur: {si
 const ENH_RANGE = {lx: [3, 23], ly: [3, 23], cx: [3, 23], cy: [3, 23], la: [-2, 5], ca: [-2, 5], sigma: [0, 1024], sigmaV: [-1, 1024], steps: [1, 6], strength: [0, 1], amount: [0, 64], size: [0, 8], colour: [0, 1], midtones: [0, 1]};
 const RINGING = ["bicubic", "lanczos", "lanczos2", "lanczos4", "lanczos8", "mitchell", "magic", "ewa_lanczos", "ewa_robidoux", "ewa_robidouxsharp", "dct", "fft", "wavelet97", "fit_bicubic", "fit_lanczos"];
 const RAMPS = {compress: ["quality"], enhance: ["la", "ca", "sigma", "strength", "amount", "size", "colour", "midtones"], resize: ["blur", "antiring"], slice: ["band", "shift", "cut"]};
-const SLICE_DEF = {lines: "columns", band: 8, cut: 1, of: 2, keep: "first", shift: 0, stretch: "lanczos", seams: "blend"};
+const SLICE_DEF = {lines: "columns", band: 8, cut: 1, of: 2, keep: "first", shift: 0, stretch: "lanczos", seams: "blend", fill: "stretch", level: 0};
 const SLICE_STRETCH = ["nearest", "bilinear", "bicubic", "lanczos", "lanczos2", "lanczos4", "lanczos8", "mitchell", "bspline", "hermite", "magic"];
 const RAMP_NAME = {angle: "angle (the frames turn over the run)", band: "band width (a sweep)", shift: "where the cuts fall (they travel)", cut: "bands cut of each group", quality: "quality", la: "brightness amount", ca: "colour amount", sigma: "sigma", strength: "strength", amount: "grain amount",
   size: "grain size", colour: "grain colour", midtones: "midtones", blur: "sharper/softer", antiring: "anti-ringing"};
@@ -769,7 +769,7 @@ const HINT = {
     colour: "Converts the colours (inverts, swaps channels, or shows another colour space as RGB). The steps after it work on the converted picture, so their mistakes land in other colours; this part converts back at its end, before handing the frames on. The colour hold leaves the converted steps alone and runs once after converting back.",
     enhance: "Sharpens or softens with ffmpeg's own filters, without changing the size. In a loop it compounds: halos ring outward and contrast at edges climbs; the colour hold keeps the overall brightness.",
     video: "Old video effects: interlacing, or squeezing one axis and stretching it back.",
-    slice: "Cuts bands out of the picture and stretches what's left back to the size it was, in one go: no in-between picture, nothing resized or rounded twice, and no step or landing needed after it. Of each group of bands, the ones cut go; the picture between them is pushed together and stretched, so it slides toward the cuts. Blend seams: the filter reaches across the cuts, soft joins (as cutting, then resizing); clean: each piece is stretched on its own, hard joins, nothing bleeds across. The ramp moves the band width (a sweep from wide bands to single lines over the run) or where the cuts fall (they travel). The colour hold leaves this step alone (held, its colour would be pulled back to where things were); with the source hold the later steps still pull the coarse colour toward the uncut picture, so the classic hold, which follows the cut, suits it better.",
+    slice: "Cuts bands out of the picture and stretches what's left back to the size it was, in one go: no in-between picture, nothing resized or rounded twice, and no step or landing needed after it. Of each group of bands, the ones cut go; the picture between them is pushed together and stretched, so it slides toward the cuts. Blend seams: the filter reaches across the cuts, soft joins (as cutting, then resizing); clean: each piece is stretched on its own, hard joins, nothing bleeds across. Left as holes: nothing moves; the same bands are blanked where they are, to a level, or see-through (over the picture's own colour, or a level), so later steps fill them in or work around them. The ramp moves the band width (a sweep from wide bands to single lines over the run) or where the cuts fall (they travel). The colour hold leaves this step alone (held, its colour would be pulled back to where things were); with the source hold the later steps still pull the coarse colour toward the uncut picture, so the classic hold, which follows the cut, suits it better.",
     compress: "Saves each frame in memory in a lossy format and reads it back, like a real file. Block edges move a few pixels each cycle, so they spread over the frame instead of digging into the same lines; the picture itself doesn't move. The size menu runs it at a size, the way these formats were used (176×144 video calls, 352×240 Video CD): the frames shrink to fit, are compressed there and grow back, so the blocks come out as big as they looked then.",
     mirror: "Flips the frames (lossless). The steps after it work on the mirrored picture, so anything that leans one way (nearest's choices, pixel-art rules, the edge methods' creep, interlace fields, AI grain) leans the other way; the ↻ lines say which steps that changes. If this part doesn't flip them back itself, it does so automatically at its end, so saved frames stand like the source and masks still fit.",
     rotate: "Turns the frames (lossless; any other angle resamples: the frame grows to hold the whole turned picture, its edge colour carried on into the corners, and at this part's end it's turned back and cut to size, so a turn there and back softens it a little, about a third of a level on average with bicubic; no step that sets a size can follow it in the same part). The steps after it work on the turned picture, so interlace lines, sideways colour smear, pixel-art creep and AI grain run the other way; the ↻ lines say which steps that changes. Sizes after a quarter turn are the turned frame's. If this part doesn't turn them back itself, it does so automatically at its end, so saved frames stand like the source and masks still fit.",
@@ -1323,8 +1323,12 @@ function stepHTML(s, i, n) {
       ${num("cut", 1, Math.max(1, g("of") - 1), "bands cut from each group", 48)} of every ${num("of", 2, 64, "bands in each group", 48)},
       ${sel("keep", [["first", "keep the first (cut toward the right / bottom)"], ["last", "keep the last (cut toward the left / top)"]], "which bands of each group stay")}
       <label class="muted" title="move the band grid this many lines (right or down); ramp it to make the cuts travel">shift ${num("shift", 0, 100000, "lines", 64)}</label>
-      stretched back with <select data-k="s_stretch">${SLICE_STRETCH.map(k => opt(k, KERNEL_LABEL[k] || k, g("stretch") === k)).join("")}</select>
-      ${sel("seams", [["blend", "blended seams"], ["clean", "clean seams"]], "blend: the filter reaches across the cuts (soft joins); clean: each piece is stretched on its own (hard joins)")}`;
+      ${sel("fill", [["stretch", "stretched back"], ["holes", "left as holes"]], "stretched back: what's left is pushed together and stretched to the size it was; left as holes: the cut bands stay where they were, blanked")}
+      ${g("fill") === "holes" ? `of <label class="muted" title="the picture's own colour: see-through holes over what was there (when saved as PNG or WebP)"><input type="checkbox" data-k="s_pic" ${g("level") === "picture" ? "checked" : ""}> the picture's colour</label>
+        ${g("level") === "picture" ? "" : `level ${num("level", 0, 255, "0 black … 255 white (a stored value)", 56)}`}
+        <label class="muted" title="0: solid; 100: clear (see-through when saved as PNG or WebP)">see-through ${`<input data-k="s_transparent" type="number" min="0" max="100" step="1" style="width:52px" value="${s.transparent === true ? 100 : s.transparent || 0}">`}%</label>`
+      : `with <select data-k="s_stretch">${SLICE_STRETCH.map(k => opt(k, KERNEL_LABEL[k] || k, g("stretch") === k)).join("")}</select>
+      ${sel("seams", [["blend", "blended seams"], ["clean", "clean seams"]], "blend: the filter reaches across the cuts (soft joins); clean: each piece is stretched on its own (hard joins)")}`}`;
   } else if (s.op === "xbr") {
     f = `<select data-k="scale">${[2, 3, 4].map(k => `<option ${s.scale === k ? "selected" : ""} value="${k}">×${k}</option>`).join("")}</select>`;
   } else if (s.op === "edi") {
@@ -1504,8 +1508,22 @@ function renderSteps(el, list, empty = "no steps") {
         if (isNaN(v) || v === 0 || Math.abs(v) >= 360) v = 30;
         s.angle = v; changed(); render(); return; }
       if (k === "fresample") { if (inp.value === "bicubic") delete s.resample; else s.resample = inp.value; changed(); return; }
+      if (k === "s_fill" && s.op === "slice") {
+        if (inp.value === "holes") { s.fill = "holes"; delete s.stretch; delete s.seams; }
+        else { delete s.fill; delete s.level; delete s.transparent; }
+        changed(); render(); return;
+      }
+      if (k === "s_pic" && s.op === "slice") {
+        if (inp.checked) { s.level = "picture"; if (!s.transparent) s.transparent = true; } else delete s.level;
+        changed(); render(); return;
+      }
+      if (k === "s_transparent" && s.op === "slice") {
+        const v = Math.max(0, Math.min(100, parseInt(inp.value, 10) || 0));
+        if (v === 0) { delete s.transparent; if (s.level === "picture") delete s.level; } else s.transparent = v === 100 ? true : v;
+        changed(); render(); return;
+      }
       if (k.startsWith("s_") && s.op === "slice") {
-        const key = k.slice(2), lim = {band: [1, 4096], cut: [1, 63], of: [2, 64], shift: [0, 100000]}[key];
+        const key = k.slice(2), lim = {band: [1, 4096], cut: [1, 63], of: [2, 64], shift: [0, 100000], level: [0, 255]}[key];
         let v = inp.value;
         if (lim) { v = parseInt(v, 10); v = isNaN(v) ? SLICE_DEF[key] : Math.max(lim[0], Math.min(lim[1], v)); }
         if (key === "band" || v !== SLICE_DEF[key] || (s.ramp && key in s.ramp)) s[key] = v; else delete s[key];

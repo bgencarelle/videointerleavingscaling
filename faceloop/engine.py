@@ -656,9 +656,11 @@ def _free_gpu(device):
 
 
 def makes_alpha(step: dict) -> bool:
-    """A step that gives frames see-through parts: gaps with see-through gaps."""
+    """A step that gives frames see-through parts: gaps with see-through
+    gaps, a cut that leaves see-through holes."""
     from .kernels import see_through
-    return step.get("op") == "resize" and step.get("method") == "gaps" and see_through(step) > 0
+    return ((step.get("op") == "resize" and step.get("method") == "gaps")
+            or (step.get("op") == "slice" and step.get("fill") == "holes")) and see_through(step) > 0
 
 
 def apply_step(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
@@ -693,8 +695,9 @@ def follow_alpha(a: torch.Tensor | None, h_in: int, w_in: int, y: torch.Tensor, 
         a = torch.ones(n, 1, h_in, w_in, device=y.device, dtype=y.dtype)
     if op in ORIENT_OPS:
         a = _orient(a, step)
-    elif op == "slice":   # cut and stretched with the picture
-        a = ctx.resizer.cut_stretch(a, step)
+    elif op == "slice":   # cut and stretched with the picture (holes: left where they are)
+        if step.get("fill", "stretch") != "holes":
+            a = ctx.resizer.cut_stretch(a, step)
     elif (h, w) != (h_in, w_in):
         m = step.get("method") if op == "resize" else None
         if m in ALPHA_COPIES:
@@ -703,8 +706,8 @@ def follow_alpha(a: torch.Tensor | None, h_in: int, w_in: int, y: torch.Tensor, 
         else:
             a = ctx.resizer.resize(a, w, h, "area" if w * h < w_in * h_in else "bicubic")
     if makes_alpha(step):
-        from .kernels import gap_alpha
-        a = a * gap_alpha(step, h_in, w_in, h, w).to(a)
+        from .kernels import gap_alpha, slice_alpha
+        a = a * (slice_alpha(step, h, w) if op == "slice" else gap_alpha(step, h_in, w_in, h, w)).to(a)
     return a.clamp_(0, 1).mul_(255).round_().div_(255)   # whole levels, as the colour
 
 

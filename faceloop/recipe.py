@@ -913,11 +913,13 @@ def _whole(v, lo: int, hi: int) -> bool:
 
 
 SLICE_DEFAULTS = {"lines": "columns", "band": 8, "cut": 1, "of": 2, "keep": "first", "shift": 0,
-                  "stretch": "lanczos", "seams": "blend"}
+                  "stretch": "lanczos", "seams": "blend", "fill": "stretch", "level": 0, "transparent": False}
+SLICE_HOLES_ONLY = ("level", "transparent")   # fill "holes" only
+SLICE_STRETCH_ONLY = ("stretch", "seams")     # fill "stretch" only
 
 
 def slice_check(s: dict, where: str) -> None:
-    from .kernels import SLICE_LINES, SLICE_SEAMS, SLICE_STRETCH
+    from .kernels import SLICE_FILL, SLICE_LINES, SLICE_SEAMS, SLICE_STRETCH
     extra = set(s) - set(SLICE_DEFAULTS) - {"op", "ramp", "off"}
     if extra:
         raise RecipeError(f"{where}: a cut-and-stretch step takes no {', '.join(sorted(extra))}")
@@ -938,6 +940,19 @@ def slice_check(s: dict, where: str) -> None:
         raise RecipeError(f"{where}: stretch with one of {', '.join(SLICE_STRETCH)}")
     if g("seams") not in SLICE_SEAMS:
         raise RecipeError(f"{where}: seams blend or clean")
+    if g("fill") not in SLICE_FILL:
+        raise RecipeError(f"{where}: what's cut is stretched over (fill \"stretch\") or left as holes (\"holes\")")
+    if g("fill") == "holes":
+        lv, tr = g("level"), g("transparent")
+        if not (lv == "picture" or _whole(lv, 0, 255)):
+            raise RecipeError(f"{where}: the holes' level is 0 (black) to 255 (white), or \"picture\" (the picture's own colour)")
+        if not (isinstance(tr, bool) or _whole(tr, 0, 100)):
+            raise RecipeError(f"{where}: transparent is true, false, or how see-through the holes are (0-100 %)")
+        if lv == "picture" and tr in (False, 0):
+            raise RecipeError(f"{where}: holes in the picture's own colour need to be see-through "
+                              "(transparent): solid, they'd be no holes at all")
+    elif any(k in s for k in SLICE_HOLES_ONLY):
+        raise RecipeError(f"{where}: level and transparent are for holes (fill \"holes\")")
 
 
 def slice_text(s: dict) -> str:
@@ -945,8 +960,15 @@ def slice_text(s: dict) -> str:
     g = lambda k: s.get(k, SLICE_DEFAULTS[k])   # noqa: E731
     what = {"columns": "columns", "rows": "rows", "both": "columns and rows"}[g("lines")]
     side = "last" if g("keep") == "first" else "first"
-    return (f"cut {g('cut')} of {g('of')} bands of {g('band')} {what} ({side}"
-            + (f", shifted {g('shift')}" if g("shift") else "") + f"), stretched back with {g('stretch')}"
+    head = f"cut {g('cut')} of {g('of')} bands of {g('band')} {what} ({side}" + (f", shifted {g('shift')}" if g("shift") else "")
+    if g("fill") == "holes":
+        from .kernels import see_through
+        t = see_through(s)
+        lv = g("level")
+        colour = "the picture's colour" if lv == "picture" else {0: "black", 255: "white"}.get(lv, f"level {lv}")
+        return (head + f"), left as holes of {colour}"
+                + ("" if not t else ", see-through" if t >= 1 else f", {round(t * 100)}% see-through"))
+    return (head + f"), stretched back with {g('stretch')}"
             + (", clean seams" if g("seams") == "clean" else ""))
 
 
@@ -978,8 +1000,13 @@ def _ident_step(s: dict) -> dict:
         return {**s, "_v": v}
     if s.get("op") == "enhance":
         return {**s, "_v": 2}
-    if s.get("op") == "slice":   # defaults written out or not: the same pixels
-        return {k: v for k, v in s.items() if SLICE_DEFAULTS.get(k, object()) != v}
+    if s.get("op") == "slice":   # defaults written out or not, or ones its fill doesn't use: the same pixels
+        holes = s.get("fill") == "holes"
+        tr = s.get("transparent")
+        if isinstance(tr, int) and not isinstance(tr, bool):
+            s = {**s, "transparent": {0: False, 100: True}.get(tr, tr)}
+        return {k: v for k, v in s.items() if SLICE_DEFAULTS.get(k, object()) != v
+                and k not in (SLICE_STRETCH_ONLY if holes else SLICE_HOLES_ONLY)}
     if s.get("op") == "chroma" and s.get("up") == "nearest":   # the default, as before there was a choice
         return {k: v for k, v in s.items() if k != "up"}
     if s.get("op") == "resize" and s.get("method") in ("drop", "gaps"):   # defaults written out or not: the same pixels
@@ -1084,10 +1111,13 @@ def _plain_step_slug(s: dict) -> str:
     if s.get("op") == "slice":
         g = lambda k: s.get(k, SLICE_DEFAULTS[k])   # noqa: E731
         st = g("stretch")
+        holes = g("fill") == "holes"
+        lv = g("level")
         return (f"cut{g('band')}{'c' if g('lines') == 'columns' else 'r' if g('lines') == 'rows' else 'b'}"
                 + ("" if (g("cut"), g("of")) == (1, 2) else f"{g('cut')}o{g('of')}")
                 + ("L" if g("keep") == "last" else "") + (f"s{g('shift')}" if g("shift") else "")
-                + ("" if st == "lanczos" else KERNEL_SHORT.get(st, st)) + ("C" if g("seams") == "clean" else ""))
+                + (("H" + ("" if not lv else "vP" if lv == "picture" else f"v{lv}") + _see_slug(g("transparent"))) if holes else
+                   ("" if st == "lanczos" else KERNEL_SHORT.get(st, st)) + ("C" if g("seams") == "clean" else "")))
     if s.get("op") == "chroma":
         mx = "" if s.get("matrix", "601") == "601" else s["matrix"]
         upm = {"nearest": "", "bilinear": "bl", "cosited": "cs"}.get(s.get("up", "nearest"), "")

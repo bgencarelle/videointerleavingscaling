@@ -106,6 +106,7 @@ SLICE_STRETCH = ("nearest", "bilinear", "bicubic", "lanczos", "lanczos2", "lancz
                  "hermite", "magic")   # what a cut-and-stretch step stretches with
 SLICE_LINES = ("columns", "rows", "both")
 SLICE_SEAMS = ("blend", "clean")   # drop: both ways, or only columns (the width shrinks) or only rows
+SLICE_FILL = ("stretch", "holes")  # what's cut: stretched over, or left where it was as holes
 FIT_SMOOTH = 1e-4   # a touch of smoothness, for numerical safety only: more lets a loop wear edges down (see fit_weights)
 
 
@@ -306,6 +307,42 @@ def slice_kept(n: int, band: int, cut: int, of: int, keep: str, shift: int) -> l
         if not (p >= of - cut if keep == "first" else p < cut):
             kept.append(j)
     return kept or list(range(n))
+
+
+def slice_shown(step: dict, h: int, w: int, device=None) -> torch.Tensor:
+    """(h, w) bool: what a cut leaves showing, the same grid as the stretch
+    (slice_kept); False in the bands it cuts (both: where either is cut)."""
+    kw = dict(band=int(step.get("band", 8)), cut=int(step.get("cut", 1)), of=int(step.get("of", 2)),
+              keep=step.get("keep", "first"), shift=int(step.get("shift", 0)))
+    lines = step.get("lines", "columns")
+    mx = torch.zeros(w, dtype=torch.bool)
+    my = torch.zeros(h, dtype=torch.bool)
+    if lines in ("columns", "both"):
+        mx[slice_kept(w, **kw)] = True
+    else:
+        mx[:] = True
+    if lines in ("rows", "both"):
+        my[slice_kept(h, **kw)] = True
+    else:
+        my[:] = True
+    return (my[:, None] & mx[None, :]).to(device) if device is not None else my[:, None] & mx[None, :]
+
+
+def slice_holes(x: torch.Tensor, step: dict) -> torch.Tensor:
+    """A cut that leaves holes (fill "holes"): the cut bands become `level`
+    (0-255, a stored value) where they are; level "picture" keeps the
+    picture there (see-through holes over its own colour: slice_alpha)."""
+    level = step.get("level", 0)
+    if level == "picture":
+        return x
+    shown = slice_shown(step, *x.shape[-2:], device=x.device)
+    return torch.where(shown, x, torch.full_like(x, level / 255.0))
+
+
+def slice_alpha(step: dict, h: int, w: int) -> torch.Tensor:
+    """(h, w) float: the alpha holes give, 1 where the picture shows, 1 - see_through in the holes."""
+    shown = slice_shown(step, h, w).float()
+    return shown + (1 - shown) * (1 - see_through(step))
 
 
 @lru_cache(maxsize=WEIGHTS_CACHE)
@@ -522,6 +559,8 @@ class KernelResizer:
     def cut_stretch(self, x: torch.Tensor, step: dict) -> torch.Tensor:
         """A cut-and-stretch step (op "slice"; slice_weights) on x (N, C, H, W):
         the same size back."""
+        if step.get("fill", "stretch") == "holes":
+            return slice_holes(x, step)
         h, w = x.shape[-2:]
         lines = step.get("lines", "columns")
         kw = dict(band=int(step.get("band", 8)), cut=int(step.get("cut", 1)), of=int(step.get("of", 2)),
