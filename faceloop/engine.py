@@ -449,6 +449,31 @@ def orient_net(steps: list[dict]) -> bool:
     return t.shape != probe.shape or not torch.equal(t, probe)
 
 
+def part_reverts(steps: list[dict]) -> list[str]:
+    """What a part (lead-in, cycle, finish) does by itself at its end, in
+    the order it's done: its colour conversions converted back (last first;
+    not those kept with "undo": false), then its turns and mirrors undone
+    (last first) when they leave the frames other than upright."""
+    from .recolour import describe
+    out = ["colour back from " + describe(st) for st in reversed(steps)
+           if st.get("op") == "colour" and st.get("undo", True)]
+    orients = [st for st in steps if st.get("op") in ORIENT_OPS]
+    if orient_net(orients):
+        for st in reversed(orients):
+            if st["op"] == "mirror":
+                out.append("mirror undone")
+            else:
+                a = st.get("angle")
+                out.append(f"turn {a:g}° undone" if isinstance(a, (int, float)) else "turn undone")
+    return out
+
+
+def revert_label(steps: list[dict]) -> str | None:
+    """The contact sheets' heading for the column after a part's last step."""
+    r = part_reverts(steps)
+    return ("back (automatic): " + ", ".join(r).replace("°", " deg")) if r else None
+
+
 def _target(step: dict, src: Size, cur: Size, loop: Size | None = None) -> Size | None:
     w = step.get("width")
     if w is None:
@@ -960,6 +985,7 @@ def run_steps(x: torch.Tensor, steps: list[dict], ctx: StepContext, land: Size |
             x = apply_step(x, step, ctx)
             if capture:
                 capture(i, x)
+        reverts = bool(ctx.recolour) or orient_net(ctx.undo)
         if ctx.recolour:
             rgb, a = _split(x)
             x = _uncolour(rgb.contiguous(), ctx) if a is None else torch.cat([_uncolour(rgb.contiguous(), ctx), a], 1)
@@ -970,6 +996,8 @@ def run_steps(x: torch.Tensor, steps: list[dict], ctx: StepContext, land: Size |
                 rgb, a = _split(x)
                 rgb = quantize(rgb.contiguous(), ctx.rounding, ctx.transfer)
                 x = rgb if a is None else torch.cat([rgb, a.clamp(0, 1).mul(255).round().div(255)], 1)
+        if capture and reverts:   # the sheets show the frames as the part hands them on
+            capture(len(steps), x)
     finally:
         ctx.turn, ctx.undo, ctx.recolour, ctx.recolour_in = 0, [], [], None
     if land is not None and (x.shape[-1], x.shape[-2]) != (land.width, land.height):
@@ -981,7 +1009,7 @@ def run_steps(x: torch.Tensor, steps: list[dict], ctx: StepContext, land: Size |
                                            {"op": "resize", "method": land_method}, ctx)], 1)
         x = y
         if capture:
-            capture(len(steps), x)
+            capture(len(steps) + reverts, x)
     return x
 
 
@@ -1686,6 +1714,8 @@ def describe_plan(recipe: Recipe, src: Size, models=None, cycles: dict | None = 
             elif st.get("op") == "model" and scale_of(st):
                 name = f"{name} x{scale_of(st)}"
             parts.append(f"{name} -> {after.width}x{after.height}")
+        if any(st.get("op") == "colour" and st.get("undo", True) for st in steps):
+            parts.append("colours converted back (automatic)")
         if orient_net(steps):
             parts.append(f"turned / mirrored back -> {end.width}x{end.height}")
         return parts, end
@@ -1836,9 +1866,11 @@ def plan_sizes(recipe: Recipe, src: Size, models=None, engine_of=None) -> dict:
                     rows[-1]["note"] = why + ": the pass would stop here"
             if engine_of is not None:
                 rows[-1]["engine"] = engine_of(st, before.width, before.height, after.width, after.height)
-        if rows and orient_net(steps):
-            back = f"then turned / mirrored back to {cur.width}×{cur.height} (automatic)"
-            rows[-1]["note"] = (rows[-1]["note"] + "; " if rows[-1]["note"] else "") + back
+        back = part_reverts(steps)
+        if rows and back:   # a row of its own after the last step (index.html: putSizes)
+            rows[-1]["back"] = {"note": "at the part's end, by itself: " + ", then ".join(back),
+                                "width": cur.width, "height": cur.height,
+                                "from": [rows[-1]["width"], rows[-1]["height"]]}
         if land is not None and cur != land:
             rows.append({"width": land.width, "height": land.height, "from": [cur.width, cur.height],
                          "raw": None, "scale": None, "error": round(aspect_error(land, src), 3),

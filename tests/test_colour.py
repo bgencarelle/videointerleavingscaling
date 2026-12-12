@@ -63,3 +63,32 @@ def test_recipe_checks():
                 {"op": "colour", "mode": "swap", "order": "rgx"}, {"op": "colour", "mode": "negative", "channel": "r"}):
         with pytest.raises(RecipeError):
             Recipe.from_dict(base | {"cycles": {"A": [bad]}}).validate(set())
+
+
+def test_the_sheets_show_what_the_part_hands_on():
+    """The captures end with the frames converted back and turned back (the
+    revert at the part's end gets a column of its own), not the turned ones."""
+    x = _pic()
+    steps = [{"op": "colour", "mode": "negative"}, {"op": "rotate", "angle": 90}]
+    seen = {}
+    y = E.run_steps(x, steps, _ctx(), None, lambda i, t: seen.__setitem__(i, t))
+    assert sorted(seen) == [0, 1, 2]
+    assert seen[1].shape[-2:] == (32, 32) and torch.equal(seen[2], y) and torch.equal(y, x)
+    assert E.part_reverts(steps) == ["colour back from negative", "turn 90° undone"]
+    assert E.revert_label(steps).startswith("back (automatic): colour back")
+    assert E.part_reverts([{"op": "colour", "mode": "negative", "undo": False}]) == []
+    assert E.part_reverts([{"op": "mirror"}, {"op": "mirror"}]) == []    # back upright by themselves
+    seen.clear()
+    E.run_steps(x, [{"op": "resize", "method": "area", "width": 16}], _ctx(), None, lambda i, t: seen.__setitem__(i, t))
+    assert sorted(seen) == [0]
+
+
+def test_the_plan_has_a_row_for_the_revert():
+    r = Recipe.from_dict({"lead_in": [], "pattern": ["A"], "iterations": 1, "save_every": 1, "finish": [],
+                          "cycles": {"A": [{"op": "colour", "mode": "lab"}, {"op": "rotate", "angle": 90},
+                                           {"op": "resize", "method": "area", "width": 16}]}})
+    p = E.plan_sizes(r, Size(32, 24))
+    back = p["cycles"]["A"][-1]["back"]
+    assert "colour back from Lab as RGB, then turn 90° undone" in back["note"]
+    assert back["width"] > back["height"] and back["from"][0] < back["from"][1]   # turned back upright
+    assert back["from"] == [p["cycles"]["A"][-1]["width"], p["cycles"]["A"][-1]["height"]]

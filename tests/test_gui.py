@@ -167,15 +167,15 @@ def test_estimate_queue_results_and_files(server):
     assert j["status"] == "done", j["message"]
     res = call("/api/results?out=" + quote(str(out)))
     (p,) = res["passes"]
-    assert p["complete"] and p["saves"] == [3, 6] and sorted(p["sheets"]) == ["3", "6"] and len(p["sheets"]["6"]) == 2
-    img = call("/api/file?path=" + quote(p["sheets"]["6"][0]))
-    assert img[:8] == b"\x89PNG\r\n\x1a\n"
+    assert p["complete"] and p["saves"] == [3, 6] and p["sheets"] == {}   # step sheets: only when asked for
+    img = call("/api/file?path=" + quote(p["progress_sheet"]))
+    assert img[:4] == b"RIFF"
     # thumbnails: small WebP, made once, and a 304 while the file is unchanged
     from io import BytesIO
-    th = call("/api/thumb?w=100&path=" + quote(p["sheets"]["6"][0]))
+    th = call("/api/thumb?w=100&path=" + quote(p["progress_sheet"]))
     assert th[:4] == b"RIFF" and Image.open(BytesIO(th)).width <= 100
     assert len(list((app.state_dir / "thumbs").glob("*.webp"))) == 1
-    req = urllib.request.Request(call.base + "/api/thumb?w=100&path=" + quote(p["sheets"]["6"][0]))
+    req = urllib.request.Request(call.base + "/api/thumb?w=100&path=" + quote(p["progress_sheet"]))
     with urllib.request.urlopen(req, timeout=10) as r:
         tag = r.headers["ETag"]
     req.add_header("If-None-Match", tag)

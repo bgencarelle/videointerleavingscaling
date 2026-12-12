@@ -1890,6 +1890,9 @@ function putSizes(el, rows, list, landLabel) {
   });
   putTurnNotes(el, list, rows);
   el.querySelectorAll(".land:not(.auto)").forEach(x => x.remove());
+  const back = rows && rows.slice(0, list.length).filter(r => r && r.back).map(r => r.back).pop();
+  if (back)   // what the part does by itself at its end: colours converted back, turns undone
+    el.insertAdjacentHTML("beforeend", `<div class="step land back"><span class="n">↺</span><div class="ctl">${esc(back.note)}</div><span class="size">→ ${back.width}×${back.height}</span><span></span></div>`);
   if (rows && rows.length > list.length) {
     const r = rows[rows.length - 1];
     el.insertAdjacentHTML("beforeend", `<div class="step land"><span class="n"></span><div class="ctl">${esc(r.note)}</div><span class="size">${sizeText({...r, note: ""})}</span><span></span></div>`);

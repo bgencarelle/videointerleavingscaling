@@ -64,7 +64,8 @@ def test_sizes_and_the_hold_follow(tmp_path):
     plan = E.plan_sizes(r, Size(W, H))
     rows = plan["cycles"]["A"]
     assert [rows[0]["width"], rows[0]["height"]] == list(E.free_box(W, H, -22.5)) and rows[0]["error"] == 0
-    assert "30" not in rows[1]["note"] and f"{W}×{H}" in rows[1]["note"] and plan["saved"] == [W, H]
+    b = rows[1]["back"]
+    assert [b["width"], b["height"]] == [W, H] and "turn -22.5° undone" in b["note"] and plan["saved"] == [W, H]
     res = E.run_pass(r, d, tmp_path / "o", device=torch.device("cpu"))   # the hold's reference turns with the frames
     (save,) = [p for p in res.folder.iterdir() if p.name.endswith("c0002")]
     assert Image.open(save / "f0.png").size == (W, H)

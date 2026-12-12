@@ -164,3 +164,11 @@ def test_sheets_can_be_redone(made):
     assert sorted((folder / "contact").glob("*.webp")) == sheets
     with Image.open(sheets[0]) as im:     # the lead-in ran in cycle A: its columns are labelled
         assert im.width > 3 * 64
+
+
+def test_the_sheet_setting(made):
+    app, _, _ = made
+    assert app.sheet_setting() == {"sheet_frames": 3, "step_sheets": False}
+    assert app.api_sheets_setting({"sheet_frames": 9, "step_sheets": True}) == {"sheet_frames": 5, "step_sheets": True}
+    assert app.api_sheets_setting({"sheet_frames": 1}) == {"sheet_frames": 2, "step_sheets": True}
+    assert app.api_settings({})["sheet_frames"] == 2

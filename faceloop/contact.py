@@ -291,7 +291,9 @@ class ContactRecorder:
         labels = [sheet_label(s) for s in steps]
         if cycle in self.auto:
             labels = ["(lead-in) " + lab for lab in labels[:self.n_lead]] + labels[self.n_lead:]
-        return ["cycle start"] + labels
+        from .engine import revert_label
+        back = revert_label(steps)
+        return ["cycle start"] + labels + ([back] if back else [])
 
     def build(self, save: int, progress: bool = True) -> list[Path]:
         """The progression sheet, and the step sheets of saved loop `save`
