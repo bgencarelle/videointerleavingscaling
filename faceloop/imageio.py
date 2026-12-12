@@ -27,10 +27,44 @@ def _natural_key(p: Path):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", p.name)]
 
 
+PROTECTED = ("Desktop", "Documents", "Downloads", "Library/Mobile Documents")
+
+
+def protected_place(folder: Path) -> str | None:
+    """The macOS-protected folder of the home folder that `folder` is in
+    (Desktop, Documents, ...: apps read them only once allowed in Privacy &
+    Security), or None."""
+    try:
+        rel = Path(folder).expanduser().resolve().relative_to(Path.home().resolve())
+    except (ValueError, OSError):
+        return None
+    for name in PROTECTED:
+        if rel.parts[:len(Path(name).parts)] == Path(name).parts:
+            return "iCloud Drive" if name.startswith("Library") else name
+    return None
+
+
+class FolderBlocked(ValueError):
+    """macOS wouldn't let faceloop read a folder (its privacy protection)."""
+
+
+def blocked_text(folder: Path, e: OSError) -> str:
+    where = protected_place(folder)
+    if where is None:
+        return f"can't read {folder}: {e.strerror or e}"
+    return (f"macOS won't let faceloop read {folder}: {where} is one of the folders it keeps private to the apps "
+            "you've allowed, and faceloop (started from Terminal or over SSH) isn't one. Move the frames to a "
+            f"folder outside Desktop, Documents, Downloads and iCloud Drive (a folder of their own in your home "
+            "folder, such as ~/frames) and pick them there.")
+
+
 def list_frames(folder: Path) -> list[Path]:
     folder = Path(folder)
-    files = [p for p in folder.iterdir()
-             if p.is_file() and p.suffix.lower() in IMAGE_EXTS and not p.name.startswith(".")]
+    try:
+        files = [p for p in folder.iterdir()
+                 if p.is_file() and p.suffix.lower() in IMAGE_EXTS and not p.name.startswith(".")]
+    except PermissionError as e:
+        raise FolderBlocked(blocked_text(folder, e)) from e
     return sorted(files, key=_natural_key)
 
 

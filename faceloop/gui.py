@@ -1449,16 +1449,26 @@ class App:
         try:
             names = [e.name for e in os.scandir(d) if not e.name.startswith(".") and e.is_dir()]
         except OSError as e:
-            raise ValueError(f"can't read {d}: {e.strerror or e}")
+            from .imageio import blocked_text
+            raise ValueError(blocked_text(d, e) if isinstance(e, PermissionError) else f"can't read {d}: {e.strerror or e}")
         names.sort(key=lambda n: _natural_key(Path(n)))
         places = [str(Path.home())]
         vols = Path("/Volumes")
         if vols.is_dir():
             places += [str(v) for v in sorted(vols.iterdir()) if v.is_dir() and not v.name.startswith(".")]
         places.append("/")
+        from .imageio import FolderBlocked, protected_place
+        try:
+            n_frames = len(list_frames(d))
+        except FolderBlocked:
+            n_frames = 0
+        where = protected_place(d) if platform.system() == "Darwin" else None
         return {"path": str(d), "parent": str(d.parent) if d != d.parent else None, "dirs": names[:2000],
-                "more": max(0, len(names) - 2000), "frames": len(list_frames(d)), "places": places,
-                "finder": platform.system() == "Darwin"}
+                "more": max(0, len(names) - 2000), "frames": n_frames, "places": places,
+                "finder": platform.system() == "Darwin",
+                "protected": (f"in {where}: macOS may not let a pass read it (when faceloop runs from Terminal "
+                              "or over SSH); a folder outside Desktop, Documents, Downloads and iCloud Drive "
+                              "always works") if where else None}
 
     # ---------------------------------------------------------- mattes
     @staticmethod

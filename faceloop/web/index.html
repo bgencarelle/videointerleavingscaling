@@ -2336,7 +2336,7 @@ async function pickFolder(prompt, start = "") {
       if (f && f.path) show(f.path);
     };
     $("#pfInfo").className = "muted";
-    $("#pfInfo").textContent = r.frames ? `${r.frames} frame${r.frames > 1 ? "s" : ""} in this folder` : "";
+    $("#pfInfo").textContent = (r.frames ? `${r.frames} frame${r.frames > 1 ? "s" : ""} in this folder` : "") + (r.protected ? (r.frames ? " · " : "") + "⚠ " + r.protected : "");
   };
   $("#pfPath").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); show($("#pfPath").value.trim()); } };
   show(start || "");
