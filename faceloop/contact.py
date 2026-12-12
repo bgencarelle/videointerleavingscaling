@@ -22,6 +22,7 @@ most edges (eyes, hair, texture), not its middle, which is often flat.
 from __future__ import annotations
 
 import re
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -185,12 +186,34 @@ class ContactRecorder:
         self.cycles = recipe.cycles  # the cycles as run (may start with the lead-in)
         self.auto: set = set()
         self.n_lead = 0
+        self._io = None        # captures are written in the background, so the GPU doesn't wait for them
+        self._pending: list = []
+        self._lock = threading.Lock()
 
     def __call__(self, cycle: str, step_i: int, names: list[str], imgs: np.ndarray, run: int = 0):
         d = self.dir / f"r{run:04d}_{cycle}"
-        d.mkdir(parents=True, exist_ok=True)
-        for name, img in zip(names, imgs):
-            Image.fromarray(img).save(d / f"{name}__{step_i + 1:02d}.png", compress_level=1)
+        if self._io is None:
+            from concurrent.futures import ThreadPoolExecutor
+            self._io = ThreadPoolExecutor(max_workers=2)
+
+        def write(names=list(names), imgs=imgs, d=d, k=step_i + 1):
+            d.mkdir(parents=True, exist_ok=True)
+            for name, img in zip(names, imgs):
+                Image.fromarray(img).save(d / f"{name}__{k:02d}.png", compress_level=1)
+        with self._lock:   # (finished ones dropped, unless they failed: flush raises that)
+            self._pending = [f for f in self._pending if not f.done() or f.exception()] + [self._io.submit(write)]
+
+    def flush(self) -> None:
+        """Wait for the captures written so far (raising what went wrong)."""
+        with self._lock:
+            pending, self._pending = self._pending, []
+        for f in pending:
+            f.result()
+
+    def close(self) -> None:
+        if self._io is not None:
+            self._io.shutdown(wait=True)
+            self._io = None
 
     def labels(self, cycle: str) -> list[str]:
         steps = self.cycles[cycle]
@@ -201,6 +224,7 @@ class ContactRecorder:
 
     def build(self, save: int) -> list[Path]:
         """The sheets of saved loop `save`, one per cycle of the pattern."""
+        self.flush()
         out = []
         for cyc, run in sorted(sheet_runs(self.recipe).get(save, {}).items()):
             cdir = self.dir / f"r{run:04d}_{cyc}"

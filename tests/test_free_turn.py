@@ -83,3 +83,19 @@ def test_the_recipe():
     Recipe.from_dict({**base, "cycles": {"A": [{"op": "rotate", "angle": 90}, {"op": "resize", "method": "area", "width": 12}]}})
     assert _step_slug({"op": "rotate", "angle": -12.5, "resample": "nearest"}) == "tm12p5nn"
     assert _step_slug({"op": "rotate", "angle": 90}) == "t90"
+
+
+def test_the_gpu_bicubic_is_pytorchs():
+    """On the Mac's GPU (no bicubic grid_sample) free turns gather the 16
+    pixels themselves: the same as grid_sample's bicubic."""
+    import math
+    import torch.nn.functional as F
+    x = torch.rand(2, 3, 30, 44)
+    for deg in (30.0, -12.5, 137.0):
+        w, h = E.free_box(44, 30, deg)
+        r = math.radians(deg)
+        c, s = math.cos(r), math.sin(r)
+        yo, xo = (torch.arange(h) + 0.5 - h / 2)[:, None], (torch.arange(w) + 0.5 - w / 2)[None, :]
+        g = torch.stack(((xo * c - yo * s) * (2 / 44), (xo * s + yo * c) * (2 / 30)), -1)
+        want = F.grid_sample(x, g.expand(2, h, w, 2), mode="bicubic", padding_mode="border", align_corners=False)
+        assert torch.allclose(E._bicubic_at(x, g), want, atol=1e-5)
