@@ -98,6 +98,14 @@
   .bar i { display: block; height: 100%; background: var(--accent); }
   .st-running { color: var(--accent); } .st-done { color: var(--ok); } .st-failed { color: var(--bad); } .st-paused, .st-stopped { color: var(--dim); }
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--cardw, 520px), 1fr)); gap: 14px; }
+  .cards.tree { display: flex; flex-direction: column; }
+  .cards.tree .card { width: min(100%, calc(var(--cardw, 520px) * 1.6)); box-sizing: border-box; }
+  .card .made { font-size: 12px; margin-top: 4px; }
+  .card .made a { cursor: pointer; text-decoration: underline dotted; }
+  .card .parts { font-size: 12px; margin-top: 4px; display: grid; grid-template-columns: max-content 1fr; gap: 1px 8px; }
+  .card .parts b { color: var(--dim); font-weight: 500; }
+  .card details.where { font-size: 11px; margin-top: 4px; color: var(--dim); }
+  .card details.where summary { cursor: pointer; }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   #logText:focus-visible { outline: 2px solid var(--accent); }
@@ -502,7 +510,7 @@
      <label class="f" style="min-width:auto">Card size</label>
      <select id="resSize"><option value="380px">small</option><option value="520px" selected>medium</option><option value="900px">large</option></select>
      <label class="f" style="min-width:auto">Sort</label>
-     <select id="resSort"><option value="new">newest first</option><option value="old">oldest first</option><option value="name">by name</option><option value="star">starred first</option></select>
+     <select id="resSort"><option value="new">newest first</option><option value="old">oldest first</option><option value="name">by name</option><option value="star">starred first</option><option value="tree">chains together</option></select>
      <label class="muted"><input type="checkbox" id="resStarred"> starred only</label>
      <span class="muted" id="resCount"></span></div>
    <div class="row"><span class="f" id="delWayL">Delete</span>
@@ -1866,6 +1874,11 @@ function renderCycles() {
       state.cycles[nn] = JSON.parse(JSON.stringify(state.cycles[name])); state.pattern.push(nn); render();
     };
     $("[data-delc]", d).onclick = () => {
+      const gone = isPresetCycle(state.cycles[name]) ? state.cycles[name][0].name : null;
+      if (gone && state.name) {   // its name leaves the joined name too
+        const parts = state.name.replace(/^with-/, "with+").split("+"), k = parts.lastIndexOf(gone);
+        if (k > 0) { parts.splice(k, 1); state.name = parts.length === 1 && parts[0] === "with" ? "" : parts.join("+").replace(/^with\+/, "with-"); $("#name").value = state.name; }
+      }
       delete state.cycles[name];
       state.pattern = state.pattern.filter(p => p !== name);
       if (!state.pattern.length) state.pattern = [Object.keys(state.cycles)[0]];
@@ -1909,7 +1922,11 @@ async function addPresetCycle(n) {
   const rec = {...r}; delete rec.code; delete rec.slug; delete rec.version;
   if (Object.values(rec.cycles || {}).some(isPresetCycle)) { say(`“${n}” has a preset as one of its cycles: it can't run as a cycle itself`); return; }
   state.cycles[name] = [{op: "preset", name: n, recipe: rec, cycles: Math.max(rec.iterations || 1, (rec.pattern || []).length || 1)}];
-  state.pattern.push(name); render();
+  state.pattern.push(name);
+  // the name joins the names: this recipe's (or the preset loaded) + the preset's, e.g. soft+grain
+  const base = state.name || PRESET_LOADED || "with";
+  state.name = base === "with" ? `with-${n}` : `${base}+${n}`; $("#name").value = state.name;
+  render();
 }
 
 // ---- the chain: passes after this one, each on a saved loop of the one before ({preset, at, off})
@@ -2140,7 +2157,8 @@ function putSizes(el, rows, list, landLabel) {
 
 async function doPreview() {
   const src = $("#src").value.trim();
-  try { preview = await api("/api/preview", {recipe: recipe(), source: src || null, out: $("#out").value.trim() || null}); }
+  try { preview = await api("/api/preview", {recipe: recipe(), source: src || null, out: $("#out").value.trim() || null,
+                                             ...(PRESET_LOADED ? {preset: PRESET_LOADED} : {})}); }
   catch (e) { preview = {ok: false, errors: [e.message]}; }
   const p = preview;
   $("#errors").innerHTML = (p.errors || []).map(esc).join("<br>");
@@ -2150,7 +2168,7 @@ async function doPreview() {
   let part = p.save_part, asked = "";
   if (p.folder && PRESET_LOADED && (!state.name || state.name === PRESET_LOADED || state.name === PRESET_NAME)) {   // as settleName will
     if (presetsFor(p.ident).includes(PRESET_LOADED)) part = state.name ? part : clean(PRESET_LOADED);
-    else { part = clean(PRESET_LOADED + "-altered"); asked = " (changed since loading the preset: you'll be asked for a name)"; }
+    else { part = clean(alteredName()); asked = " (changed since loading the preset: you'll be asked for a name)"; }
   }
   $("#saveName").textContent = p.folder ? `saved loops: ${p.source ? p.source.label : (src ? src.split("/").pop() : "<source>")}_${part}_c${first} …${asked}` : "";
   $("#ganBadge").innerHTML = p.gan ? `<span class="badge gan">GAN</span>` : (p.folder ? `<span class="badge ok">no GAN</span>` : "");
@@ -2378,7 +2396,7 @@ async function loadSource() {
   try {
     const i = await api("/api/source", {path: p});
     $("#srcInfo").textContent = `${i.frames} frames · ${i.width}×${i.height} · ${i.profile ? "colour profile embedded" : "no colour profile (treated as sRGB)"} · ${i.first} … ${i.last}`
-      + (i.chained ? ` · output of an earlier pass: results filed under ${i.label}` : "")
+      + (i.chained ? ` · output of an earlier pass: ${chainText(i.chain) || i.label}` : "")
       + (i.alpha ? " · with an alpha channel" : "");
     $("#alphaNote").textContent = i.alpha ? "this source has an alpha channel" : "this source has no alpha channel (nothing to keep)";
     $("#srcInfo").className = "muted";
@@ -2488,15 +2506,26 @@ let PRESETS = {};      // name -> {ident, iterations, save_every}
 let PRESET_LOADED = "";   // the preset last loaded into Build, to say when it's been changed
 let PRESET_NAME = "";     // the recipe name it came with
 // Before queueing: a preset loaded and unchanged gives the recipe its name; one
-// changed since asks for a new name (its name + "-altered" if none is given),
+// changed since asks for a new name (its name and what changed if none is given, e.g. soft-near40-h60),
 // so saved loops (<source>_<name>_c0025) never carry the name of a recipe they weren't made with.
+// a preset changed since loading: its name, then what changed (from the server: recipe.change_tag);
+// numbered (-2, -3 ...) when a preset of another recipe already has that name
+function alteredName() {
+  let n = (preview && preview.altered_name) || `${PRESET_LOADED}-changed`;
+  const taken = m => PRESETS[m] && (!preview || PRESETS[m].ident !== preview.ident);
+  if (taken(n)) { let k = 2; while (taken(`${n}-${k}`)) k++; n = `${n}-${k}`; }
+  return n;
+}
+// a chained source's names: root → pass (c200) → pass (c100)
+const chainText = c => Array.isArray(c) && c.length > 1
+  ? [c[0], ...c.slice(1).map(x => `${x.name || x.code} (c${x.cycle})`)].map(String).join(" → ") : "";
 async function settleName() {
   if (!PRESET_LOADED || !preview || !preview.ok) return;
   const same = presetsFor(preview.ident).includes(PRESET_LOADED);
   const set = v => { state.name = v; $("#name").value = v; changed(); };
   if (same) { if (!state.name) set(PRESET_LOADED); return; }
   if (state.name && state.name !== PRESET_LOADED && state.name !== PRESET_NAME) return;   // already renamed
-  const def = `${PRESET_LOADED}-altered`;
+  const def = alteredName();
   const v = await askText(`You've changed the preset “${PRESET_LOADED}” since loading it. Name this version: it goes in the saved loops' folder names (<source>_<name>_c0025).`, def, "Use this name");
   set((v && v.trim()) || def);
   await doPreview();
@@ -2883,7 +2912,7 @@ async function loadQueue() {
       b += btn("up", "↑") + btn("down", "↓") + btn("remove", "Remove");
     }
     return `<tr><td><div class="slug" style="font-family:var(--mono);font-size:12px">${esc(j.name ? j.name + " · " : "")}${esc(j.slug)}</div><div class="muted">${j.iterations} cycles · added ${esc(when(j.created))}</div></td>
-      <td class="muted" style="font-family:var(--mono);font-size:11px">${j.after ? `<span style="font-family:var(--sans,inherit)">↳ on the output of ${esc(j.after.name ?? "a pass no longer queued")}${j.after.at_cycle ? ` at cycle ${j.after.at_cycle}` : " (its last save)"}</span><br>` : ""}${esc(j.source)}<br>→ ${esc(j.out)}</td>
+      <td class="muted" style="font-family:var(--mono);font-size:11px">${j.chain ? `<span style="font-family:var(--sans,inherit)">${esc(chainText(j.chain))}</span><br>` : ""}${j.after ? `<span style="font-family:var(--sans,inherit)">↳ on the output of ${esc(j.after.name ?? "a pass no longer queued")}${j.after.at_cycle ? ` at cycle ${j.after.at_cycle}` : " (its last save)"}</span><br>` : ""}${esc(j.source)}<br>→ ${esc(j.out)}</td>
       <td class="st-${j.status}"><b>${j.status}</b><div class="muted">${esc(j.message)}</div></td>
       <td>${bar}</td><td style="white-space:nowrap">${b}</td></tr>`;
   }).join("") || `<tr><td colspan="5" class="muted">Nothing queued. Build a pass and press “Estimate & queue…”.</td></tr>`;
@@ -2949,6 +2978,77 @@ function driftHTML(d) {
     ${cs.map(c => `<tr><td>c${c}</td>${DRIFT_COLS.map(([k, , f, warn]) => d[c][k] === undefined ? "<td></td>" : `<td${warn(d[c][k]) ? ' style="color:var(--gan)"' : ""}>${f(d[c][k])}</td>`).join("")}</tr>`).join("")}</table>
     <div class="muted" style="font-size:11px">${last.frames} frames spread through the sequence, each against its source frame; hover a heading for what it means</div></details>`;
 }
+// where a pass's frames came from: the source, then each pass they went through (lineage), this one last
+function madeFromHTML(p) {
+  const L = p.chain || [p.source];
+  const parts = [esc(L[0])].concat(L.slice(1).map(x => {
+    const nm = esc(x.name || x.code || "?") + (x.cycle != null ? ` <span class="muted">(c${x.cycle})</span>` : "");
+    return x.folder ? `<a data-goto="${esc(x.folder)}" title="${esc(x.folder)}">${nm}</a>` : nm;
+  }));
+  return `<div class="made muted">made from: ${parts.concat(["<b>this</b>"]).join(" → ")}</div>`;
+}
+// the recipe, a line per part: "lead-in: … | A: … | finish: …"
+function partsHTML(d) {
+  const rows = String(d || "").split(" | ").map(s => { const k = s.indexOf(": "); return k > 0 ? [s.slice(0, k), s.slice(k + 2)] : ["", s]; });
+  return `<div class="parts">${rows.map(([a, b]) => `<b>${esc(a)}</b><span>${esc(b)}</span>`).join("")}</div>`;
+}
+// chains together: each pass right after the one it ran on, indented by how far down the chain it is
+function chainOrder(list, depth) {
+  const byFolder = new Map(list.map(p => [p.folder, p])), kids = new Map(), roots = [];
+  for (const p of list) {
+    const up = (p.chain || []).slice(1).at(-1), parent = up && byFolder.get(up.folder);
+    if (parent) { if (!kids.has(parent)) kids.set(parent, []); kids.get(parent).push(p); } else roots.push(p);
+  }
+  const out = [], walk = (p, d) => { depth.set(p, d); out.push(p); (kids.get(p) || []).forEach(c => walk(c, d + 1)); };
+  roots.forEach(p => walk(p, 0));
+  return out;
+}
+let EXPORT_DEST = "";
+async function exportLoop(p, keep = null) {
+  const L = p.chain || [p.source];
+  const suggest = c => [L[0], ...L.slice(1).map(x => (x.name || x.code) + (x.cycle != null ? "-c" + x.cycle : "")), p.name || p.slug.slice(0, 40)]
+    .join("_").replace(/[^A-Za-z0-9 ._-]/g, "-").slice(0, 100) + "_c" + c;
+  const k0 = keep || {cycle: String(p.saves.at(-1)), dest: EXPORT_DEST || $("#out").value.trim(), name: null, frames: "keep", typed: false};
+  const opts = p.saves.map((c, k) => `<option value="${c}" ${String(c) === k0.cycle ? "selected" : ""}>cycle ${c}${k === p.saves.length - 1 ? " (latest)" : ""}</option>`).reverse().join("");
+  let picked = false;
+  const ok = dialog("Export a saved loop", `<div style="max-width:64ch">
+      <div class="row"><label class="f">Saved loop</label><select id="exCycle">${opts}</select></div>
+      <div class="row"><label class="f">To</label><input class="path" id="exDest" placeholder="a folder"><button id="exPick">Choose…</button></div>
+      <div class="row"><label class="f">Name</label><input id="exName" style="flex:1"></div>
+      <div class="row"><label class="f">Frames</label><select id="exFrames"><option value="keep">keep their names (as the source's)</option><option value="rename">renamed after it: name_0001, name_0002 …</option></select></div>
+      <div class="muted" style="margin-top:6px">A copy, in a folder of that name: the pass keeps its own. Beside the frames goes faceloop.json: the recipe, its code and where the frames came from, so the name can be anything.</div></div>`, "Export");
+  $("#exDest").value = k0.dest; $("#exFrames").value = k0.frames;
+  $("#exName").value = k0.name ?? suggest(k0.cycle);
+  let typed = k0.typed;
+  $("#exName").oninput = () => { typed = true; };
+  $("#exCycle").onchange = () => { if (!typed) $("#exName").value = suggest($("#exCycle").value); };
+  const now = () => ({cycle: $("#exCycle").value, dest: $("#exDest").value.trim(), name: $("#exName").value.trim(), frames: $("#exFrames").value, typed});
+  let vals = null;
+  $("#exPick").onclick = () => { vals = now(); picked = true; $("#dlg").close(); };   // the folder picker uses this dialog too
+  $("#dlgOk").onclick = () => { vals = now(); $("#dlg").close(); };
+  $("#dlg").onclose = null;
+  // a late close event from the folder picker finds it open again: not this one's
+  const go = await Promise.race([ok, new Promise(r => { const d = $("#dlg"); const f = () => { if (d.open) return; d.removeEventListener("close", f); r(null); }; d.addEventListener("close", f); })]);
+  void go;
+  if (picked) {
+    const f = await pickFolder("Export to", vals.dest);
+    return exportLoop(p, {...vals, dest: f || vals.dest});
+  }
+  if (!vals) return;
+  EXPORT_DEST = vals.dest;
+  let j;
+  try { j = await api("/api/results/export", {folder: p.folder, cycle: +vals.cycle, dest: vals.dest, name: vals.name, frames: vals.frames}); }
+  catch (e) { await say(e.message); return exportLoop(p, vals); }
+  toast(`Exporting ${j.total} frames to ${j.to} …`);
+  for (;;) {
+    await new Promise(r => setTimeout(r, 700));
+    try { j = await api("/api/results/export_status?id=" + j.id); } catch (e) { say(e.message); return; }
+    if (j.status !== "running") break;
+  }
+  if (j.status === "done") toast(`Exported ${j.total} frames to ${j.to}`, "Finder", () => api("/api/reveal", {path: j.to}).catch(e => say(e.message)));
+  else say(`The export stopped: ${j.error}`);
+}
+
 function renderResults() {
   const f = $("#resFilter").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   let list = RESULTS.filter(p => f.every(t => (p.slug + " " + p.name + " " + p.source + " " + p.description + " " + (p.note || "") + (p.gan === "yes" ? " gan" : "")).toLowerCase().includes(t)));
@@ -2956,9 +3056,13 @@ function renderResults() {
   const how = $("#resSort").value;
   list = list.slice().sort((a, b) => how === "old" ? a.mtime - b.mtime : how === "name" ? (a.name || a.slug).localeCompare(b.name || b.slug)
     : how === "star" ? (b.star - a.star) || (b.mtime - a.mtime) : b.mtime - a.mtime);
+  const depth = new Map();
+  if (how === "tree") list = chainOrder(list, depth);
+  $("#cards").classList.toggle("tree", how === "tree");
   $("#resCount").textContent = `${list.length} of ${RESULTS.length} passes`;
-  $("#cards").innerHTML = list.map((p, i) => `<div class="card">
-      <div class="row" style="margin:0"><b>${esc(p.name || p.source)}</b>
+  $("#cards").innerHTML = list.map((p, i) => `<div class="card" data-folder="${esc(p.folder)}" ${depth.get(p) ? `style="margin-left:${depth.get(p) * 32}px;border-left:3px solid var(--accent)"` : ""}>
+      <div class="row" style="margin:0">${depth.get(p) ? `<span class="muted" title="runs on the pass above">↳</span>` : ""}<b>${esc(p.name || "(no name)")}</b>
+        <span class="muted" style="font-family:var(--mono);font-size:11px" title="the recipe's code: the same steps and settings always have the same one">${esc(p.code)}</span>
         ${p.complete ? `<span class="badge ok">complete</span>` : `<span class="badge">in progress / stopped</span>`}
         ${p.trimmed ? `<span class="badge" title="its saved frames were removed${p.trimmed.date ? " on " + esc(p.trimmed.date.slice(0, 10)) : ""} (${fmtBytes(p.trimmed.freed_bytes)}); the recipe, sheets and a few frames are kept">frames removed</span>` : ""}
         ${p.gan === "yes" ? `<span class="badge gan">GAN</span>` : ""}
@@ -2971,10 +3075,11 @@ function renderResults() {
       <div class="row" style="margin:4px 0 0"><span class="desc" style="margin:0;flex:1;cursor:text" data-note="${RESULTS.indexOf(p)}" title="click to edit">${p.note ? "✎ " + esc(p.note) : `<span style="opacity:.6">+ note</span>`}</span>
         <button class="small" data-rsize="${RESULTS.indexOf(p)}" title="how much disk space this pass takes">Disk size</button>
         <button class="small" data-reveal="${RESULTS.indexOf(p)}" title="show the folder in the Finder">Finder</button>
+        ${p.save_dirs.length ? `<button class="small" data-export="${RESULTS.indexOf(p)}" title="copy one of its saved loops out, under a name you choose">Export…</button>` : ""}
         <button class="small danger" data-rdel="${RESULTS.indexOf(p)}" style="margin-left:12px" title="delete this pass: keep its recipe, sheets and a few frames, or all of it">Delete…</button></div>
-      <div class="slug">${esc(p.source)}/${esc(p.slug)}_${esc(p.code)}</div>
-      <div class="desc">${esc(p.description)}</div>
-      ${p.chained_from ? `<div class="desc">ran on the output of: ${esc(p.chained_from)}</div>` : ""}
+      ${madeFromHTML(p)}
+      ${partsHTML(p.description)}
+      <details class="where"><summary>folder</summary><span style="font-family:var(--mono);word-break:break-all">${esc(p.folder)}</span></details>
       ${p.save_dirs.length || p.source_folder ? `<div class="row" style="margin:6px 0 0"><span class="desc" style="margin:0">Load as input:</span>
         <select data-insel="${RESULTS.indexOf(p)}" title="which frames become the source in Build (the recipe there stays)">
           ${p.save_dirs.map((d, k) => [d, k]).reverse().map(([d, k], j) => `<option value="${esc(d)}">its output at cycle ${p.saves[k]}${j === 0 ? " (latest)" : ""}</option>`).join("")}
@@ -3003,6 +3108,12 @@ function renderResults() {
     try { const r = await api("/api/results/size?folder=" + encodeURIComponent(p.folder)); p.bytes = r.bytes; b.textContent = fmtBytes(r.bytes) + ` · ${r.files.toLocaleString()} files`; }
     catch (e) { b.textContent = "Disk size"; say(e.message); } });
   document.querySelectorAll("[data-reveal]").forEach(b => b.onclick = () => api("/api/reveal", {path: P(b).folder}).catch(e => say(e.message)));
+  document.querySelectorAll("[data-export]").forEach(b => b.onclick = () => exportLoop(P(b)));
+  document.querySelectorAll("[data-goto]").forEach(a => a.onclick = () => {   // a pass it was made from: its card, if it's shown
+    const c = [...document.querySelectorAll("#cards .card")].find(x => x.dataset.folder === a.dataset.goto);
+    if (c) { c.scrollIntoView({behavior: "smooth", block: "center"}); c.animate([{outline: "2px solid var(--accent)"}, {outline: "2px solid transparent"}], 1600); }
+    else say("That pass isn't in this list (another output folder, filtered out, or deleted).");
+  });
   document.querySelectorAll("[data-rdel]").forEach(b => b.onclick = () => deletePass(P(b)));
   document.querySelectorAll("[data-resheets]").forEach(b => b.onclick = async () => {
     const p = P(b); b.disabled = true; b.textContent = "Making sheets…";

@@ -548,7 +548,9 @@ def test_chained_pass_on_saved_output(tmp_path):
     first = run_pass(r, src, out, device=torch.device("cpu"), batch_size=8, step_sheets=True)
     second = run_pass(r, save_dir(first.folder, 2), out, device=torch.device("cpu"), batch_size=8, step_sheets=True)
     label = second.folder.parent.name
-    assert label == f"faces_src+{r.code()}c0002"
+    from faceloop.engine import _name_part
+    assert label == f"faces_src+{_name_part(r.name) or r.code()}{'-' if (_name_part(r.name) or r.code())[-1:].isdigit() else ''}2"
+    assert json.loads((second.folder / "recipe.json").read_text())["source"]["chain"][-1]["cycle"] == 2
     info = json.loads((second.folder / "recipe.json").read_text())
     assert info["source"]["root"] == "faces_src"
     assert info["source"]["chained_from"].endswith("c0002")
@@ -559,7 +561,7 @@ def test_chained_pass_on_saved_output(tmp_path):
     assert [x.rsplit(".", 1)[0] for x in a] == b
     # and a third link in the chain
     third = run_pass(r, save_dir(second.folder, 2), out, device=torch.device("cpu"), batch_size=8)
-    assert third.folder.parent.name == f"faces_src+{r.code()}c0002+{r.code()}c0002"
+    assert third.folder.parent.name == f"{label}+{label.split('+')[1]}"   # the same pass again: its name and cycle again
 
 
 def test_batch_sizes_big_at_small_loop_sizes():
@@ -868,7 +870,7 @@ def test_save_folder_names(tmp_path):
     (new / ".work").mkdir()
     (new / "shots_my-rec_ab12_c0002").mkdir()
     assert list(save_dirs(new)) == [2, 10]
-    assert source_identity(new / "shots_my-rec_ab12_c0010")["label"] == "shots+ab12c0010"
+    assert source_identity(new / "shots_my-rec_ab12_c0010")["label"] == "shots+my-rec10"   # its name and the cycle
     old = tmp_path / "src" / "older_cd34"          # a pass begun before keeps its own naming
     (old / "c0002").mkdir(parents=True)
     assert save_dir(old, 4) == old / "c0004" and save_dir(old, 2) == old / "c0002"

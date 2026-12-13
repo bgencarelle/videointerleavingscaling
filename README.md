@@ -412,9 +412,20 @@ in front of the command turns that off, `=1` fuses everything fusable.
   - Remove takes a job off the queue straight away; **Undo** at the bottom of
     the page puts it back where it was (its files are never touched).
 - **Results:** every pass in an output folder, filterable and sortable
-  (newest, oldest, name, starred). Each card shows its progression sheet
+  (newest, oldest, name, starred, or **chains together**: each pass under
+  the one it ran on, indented). Each card shows its progression sheet
   (below), any step-by-step sheets and the last saved frame as thumbnails
   (click for full size).
+  - The card is titled by the pass's name and code. "made from" shows the
+    chain it came through (source → pass (cycle) → this); click a pass to
+    jump to its card. Its steps are listed one part per line (lead-in, each
+    cycle, finish), and the folder is folded away under "folder".
+  - **Export…** copies one saved loop out under a name of your choosing
+    (suggested from the chain: `BG_faceSource_soft-c200_grain_c100`) into a
+    folder you pick (remembered): the frames as they are, or renamed to
+    `<name>_0001.webp` ..., plus `faceloop.json` saying what made it (the
+    recipe, its code, the chain, and the original frame names). It never
+    writes over a folder that already has files.
   - **View** opens the viewer: frames with ← →, saved loops with ↑ ↓,
     playback at any fps (space), and a comparison with another loop or
     another pass, side by side or with a wipe that follows the mouse (W);
@@ -454,9 +465,19 @@ in front of the command turns that off, `=1` fuses everything fusable.
   terminal, kept in `state/log.txt`. "Copy latest" copies this Mac's setup
   plus everything since the last pass or estimate started, ready to paste
   when asking for help; "only errors and warnings" filters it.
-  - A chained pass is filed under where it came from, e.g.
-    `BG_faceSource+8ba5c0200/...`, and its contact sheets use the same
-    frames as the original source.
+  - A chained pass is filed under where it came from, named by the passes
+    it came through: the source, then each pass's name and the cycle taken,
+    e.g. `BG_faceSource+soft200+grain100/...` (`+grain2-100` when a name ends
+    in a digit; a pass with no name gives its code). Its saved loops carry
+    the same chain (`BG_faceSource+soft200_grain_c0100`), and Queue, Results
+    and Build show it as `BG_faceSource → soft (c200) → grain (c100)`. If
+    another pass already went there under the same name (two recipes both
+    called soft, or a preset replaced since), the code is added for the new
+    one (`+soft-8ba5c200`), so two sources never share a folder. A very long
+    chain keeps its source and its last passes (`BG_faceSource+…+grain100`).
+    Its contact sheets use the same frames as the original source. (Chained
+    passes from before this were named by codes, `BG_faceSource+8ba5c0200`;
+    running them again starts under the new name.)
   - Each link in a chain adds one more WebP q95 save. Measured on 810x1080
     frames, that's about 53-57 dB per save for soft loop-like frames,
     invisible next to what one loop cycle does.
@@ -1070,8 +1091,15 @@ runs/
                             name and the cycle, so a copied loop still says what made it.
                             The recipe's name is the Name box on Build; empty, the preset it
                             was loaded from (unchanged), else its steps in short (area162-near54-bicL).
-                            A preset changed since loading asks for a new name when queued
-                            (suggested: <preset>-altered). The pass folder above keeps the code.
+                            A preset changed since loading asks for a new name when queued,
+                            suggested from what changed, at most two changes: <preset>-<changes>,
+                            e.g. soft-jpg30-h60 (a step now JPEG 30, hold strength 60); a step
+                            taken out is no<step>, a cycle dropped noB, a new pattern pat…, settings
+                            use the folder-name flags; past two, -more (soft-jpg30-h60-more).
+                            Numbered (-2) if another preset already has that name.
+                            Adding a preset cycle joins its name onto the recipe's (soft+grain;
+                            with-grain when it has none; removing the cycle takes it off).
+                            The pass folder above keeps the code.
                             (passes begun before keep the names they started with)
       recipe.json           every setting + versions + model checksums
       drift.json            drift readings: each save against its source (below)

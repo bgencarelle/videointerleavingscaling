@@ -1268,11 +1268,11 @@ def _see_slug(t) -> str:
 
 
 def _step_slug(s: dict) -> str:
-    if s.get("op") == "preset":   # its name (or its own cycles), how many, and once
+    if s.get("op") == "preset":   # its name (or its own cycles), how many, and once: soft x40, softx40once
         sub = preset_recipe(s)
         nm = _clean(s.get("name") or sub.name or "")[:24] or "-".join(
             "-".join(_step_slug(x) for x in sub.cycles[k]) for k in _unique(sub.pattern))[:24]
-        return f"P{nm}x{s['cycles']}" + ("o" if s.get("once") else "")
+        return f"{nm}x{s['cycles']}" + ("once" if s.get("once") else "")
     if s.get("op") == "gaps":   # as the engine runs it: old passes keep their folder names
         return _slug_old(gaps_form(s))
     return _slug_old(s)
@@ -1505,3 +1505,64 @@ def recipe_differences(a: dict, b: dict) -> list[dict]:
         if va != vb:
             add([f"{label}: {va if va != '' else '–'} → {vb if vb != '' else '–'}"], f not in _NO_PIXELS)
     return out
+
+
+CHANGE_TAG_MAX = 2   # changes named in a "what changed" tag; the rest: -more
+
+
+def change_tag(a: dict, b: dict) -> str:
+    """What changes the pixels from recipe a to recipe b, in a few words for
+    a name: a changed or added step by its short name (near40, jpg30420), a
+    step taken out as no + its name (nonear80), a cycle added by its first
+    step, taken out as noB, the pattern as pat2A-B, a setting for the whole
+    pass by its folder-name flag (h60, curves4, rlin, png ...). The first
+    CHANGE_TAG_MAX, joined with '-', then -more. '' when nothing that makes
+    the pixels changed."""
+    ra, rb = Recipe.from_dict(a), Recipe.from_dict(b)
+    da, db = ra.to_dict(), rb.to_dict()
+    tok: list[str] = []
+    same = lambda x, y: json.dumps(_ident_step(x), sort_keys=True) == json.dumps(_ident_step(y), sort_keys=True)  # noqa: E731
+    word = lambda s: _clean(_step_slug(s)).replace("_", "-")  # noqa: E731
+
+    def steps(x, y):
+        for i in range(max(len(x), len(y))):
+            if i >= len(y):
+                tok.append("no" + word(x[i]))
+            elif i >= len(x) or not same(x[i], y[i]):
+                tok.append(word(y[i]))
+    steps(da["lead_in"], db["lead_in"])
+    for k in sorted(set(da["cycles"]) | set(db["cycles"])):
+        if k not in db["cycles"]:
+            tok.append(f"no{k}")
+        elif k not in da["cycles"]:
+            tok.append(word(db["cycles"][k][0]) if db["cycles"][k] else f"empty{k}")
+        else:
+            steps(da["cycles"][k], db["cycles"][k])
+    steps(da["finish"], db["finish"])
+    if da["pattern"] != db["pattern"]:
+        tok.append("pat" + re.sub(r"\s*-\s*", "-", pattern_text(db["pattern"])).replace(" ", ""))
+    flag = {"rounding": lambda v: "rlin" if v == "linear" else "rsrgb", "light": lambda v: "enc" if v == "encoded" else "lin",
+            "hold_method": lambda v: {"off": "drift"}.get(v, v), "colour_hold": lambda v: f"curves{v}",
+            "hold_space": lambda v: {"colour": "holdC", "lightness": "holdL"}.get(v, "holdAll"),
+            "hold_strength": lambda v: f"h{v}", "hold_block": lambda v: f"b{v}", "hold_detail": lambda v: f"d{v}",
+            "hold_detail_mode": lambda v: f"d{v}", "hold_alpha": lambda v: f"a{v}", "hold_black": lambda v: f"k{v}",
+            "hold_ramp": lambda v: f"h{v['to']}by{v['cycles']}" if v else "noramp", "soft_clip": lambda v: f"sc{v}",
+            "alpha": lambda v: "alpha" + v, "land_on_source": lambda v: "tosrc" if v else "free",
+            "land_method": lambda v: "to" + KERNEL_SHORT.get(v, v)}
+    classic = {ra.hold_method, rb.hold_method} & {"source", "classic"}
+    for k, f in flag.items():
+        if k in HOLD_DEFAULTS and not classic or k == "colour_hold" and "curves" not in (ra.hold_method, rb.hold_method):
+            continue
+        va, vb = da.get(k, "area" if k == "land_method" else None), db.get(k, "area" if k == "land_method" else None)
+        if va != vb:
+            tok.append(f(vb))
+    oa, ob = da["output"], db["output"]
+    if oa.get("format") != ob.get("format"):
+        tok.append(ob.get("format", "webp"))
+    elif ob.get("format", "webp") == "webp":
+        if oa.get("quality", 95) != ob.get("quality", 95):
+            tok.append(f"q{ob.get('quality', 95):g}")
+        if oa.get("sharp_yuv", True) != ob.get("sharp_yuv", True):
+            tok.append("sharp" if ob.get("sharp_yuv", True) else "nosharp")
+    tok = list(dict.fromkeys(tok))
+    return "-".join(tok[:CHANGE_TAG_MAX] + (["more"] if len(tok) > CHANGE_TAG_MAX else []))

@@ -30,7 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from .engine import save_stem, work_bytes, WORK_MARGIN, _bytes_in, Controls, describe_recipe, Progress, StopRequested, pick_device, plan_sizes, run_pass, save_dirs, source_identity
+from .engine import lineage, save_stem, work_bytes, WORK_MARGIN, _bytes_in, Controls, describe_recipe, Progress, StopRequested, pick_device, plan_sizes, run_pass, save_dirs, source_identity
 from .drift import read as drift_read
 from .imageio import _natural_key, list_frames, load_alpha, probe
 from .matte import CLEAN as MATTE_CLEAN, NUMBER_FROM as MATTE_NUMBER_FROM, MatteJob, plan as matte_plan, recheck as matte_recheck
@@ -536,7 +536,14 @@ class Queue:
         it waits for that pass to be done, then takes its saved loop at
         at_cycle (None: its last) as its source."""
         r = Recipe.from_dict(recipe)
+        chain = None
+        if source:   # a saved loop of an earlier pass: the names it came through, for showing
+            try:
+                chain = source_identity(Path(source)).get("chain")
+            except Exception:  # noqa: BLE001
+                chain = None
         job = {"id": uuid.uuid4().hex[:8], "recipe": r.to_dict(), "source": source, "out": out,
+               **({"chain": chain} if chain else {}),
                "status": "queued", "created": _now(), "message": "", "estimate": estimate,
                "folder": None, "started": None, "finished": None,
                **({"after": after, "at_cycle": at_cycle} if after else {})}
@@ -607,6 +614,8 @@ class Queue:
             for j in self.jobs:
                 d = {k: j[k] for k in ("id", "status", "source", "out", "created", "message",
                                        "estimate", "folder", "started", "finished")}
+                if j.get("chain"):
+                    d["chain"] = j["chain"]
                 if j.get("after"):   # a chain: the pass it runs on, by name (it may be gone)
                     prev = next((p for p in self.jobs if p["id"] == j["after"]), None)
                     d["after"] = {"id": j["after"], "at_cycle": j.get("at_cycle"),
@@ -670,6 +679,7 @@ class Queue:
                        else "the pass it runs on saved nothing")
             else:
                 j["source"], j["message"] = pick[0]["dir"], ""
+                j["chain"] = source_identity(Path(j["source"])).get("chain")
                 self._save()
                 return True
         if j["message"] != why:
@@ -760,6 +770,7 @@ class App:
         self.estimates: dict = {}
         self._est_lock = threading.Lock()
         self.tries: dict = {}
+        self.exports: dict = {}   # copies of saved loops going out (api_results_export)
         self._try_lock = threading.Lock()
         self.downloads: dict = {}
         self._dl_queue: list = []          # group downloads, one after another
@@ -793,6 +804,7 @@ class App:
         s = self.settings.read()
         roots = {Path(o) for o in s.get("outs", []) if o}
         roots |= {Path(j["out"]) for j in self.queue.jobs}
+        roots |= {Path(x) for x in s.get("exports", []) if x}   # where saved loops were exported to
         roots.add(self.state_dir / "try")           # quick tries
         return [r.expanduser().resolve() for r in roots]
 
@@ -810,6 +822,7 @@ class App:
             self._probe_cache[key] = {"path": str(p), "frames": len(frames), "width": w, "height": h,
                                       "profile": bool(icc), "first": frames[0].name, "last": frames[-1].name,
                                       "label": ident["label"], "chained": "chained_from" in ident,
+                                      "chain": ident.get("chain"),
                                       "alpha": load_alpha(frames[0]) is not None}
         return self._probe_cache[key]
 
@@ -1653,6 +1666,14 @@ class App:
         out.update({"slug": r.slug(gan), "code": r.code(), "ident": r.ident(), "folder": r.folder_name(gan),
                     "gan": r.uses_gan(gan), "saves": r.save_points(),
                     "save_part": save_stem("", r.name, r.short_label())})   # <source>_<this>_c0025
+        if body.get("preset"):   # changed since loading this preset: its name and what changed (Build: settleName)
+            try:
+                from .recipe import change_tag
+                pre = json.loads((self.presets_dir / (_safe_name(body["preset"]) + ".json")).read_text(encoding="utf-8"))
+                tag = change_tag(pre, body["recipe"])
+                out["altered_name"] = f"{_safe_name(body['preset'])}-{tag}" if tag else None
+            except (OSError, ValueError, RecipeError, KeyError, TypeError):
+                pass
         missing = sorted(m for m in r.model_ids() if not self.models.is_downloaded(m))
         irn_missing = [m for m in missing if m.startswith("irn-")]
         other = [m for m in missing if not m.startswith("irn-")]
@@ -1686,7 +1707,7 @@ class App:
                 except RecipeError as e:
                     out["ok"] = False
                     out["errors"].append(str(e))
-                out["source"] = info
+                out["source"] = {**info, "label": self.label_in(src, body.get("out"))}
                 cp = self.continues(r, src, body.get("out"))
                 if cp:
                     out["continues"] = cp
@@ -1700,14 +1721,19 @@ class App:
                 out["errors"].append(f"source: {e}")
         return out
 
+    def label_in(self, src: str, out: str | None) -> str:
+        """The source's folder name in that output folder (engine.place_source)."""
+        from .engine import place_source
+        ident = source_identity(Path(src).expanduser())
+        return place_source(ident, Path(out).expanduser())["label"] if out else ident["label"]
+
     def continues(self, r: Recipe, src: str, out: str | None) -> dict | None:
         """This recipe's finished pass in the output folder, if there is one (engine.continue_point)."""
         if not out:
             return None
         try:
             from .engine import continue_point
-            info = self.source_info(src)
-            folder = Path(out).expanduser() / info["label"] / r.folder_name(self.models.gan_ids())
+            folder = Path(out).expanduser() / self.label_in(src, out) / r.folder_name(self.models.gan_ids())
             if not (folder / ".done.json").exists():
                 return None
             return continue_point(folder, r, [p.name for p in list_frames(Path(src).expanduser())])
@@ -2131,6 +2157,59 @@ class App:
                 "before": str(self.state_dir / "try" / t["id"] / "src"),   # the frames as they were
                 "stages": stages, "stage": t.get("stage", 0)}
 
+    def api_results_export(self, body):
+        """Copy one saved loop of a pass out, under a name you choose: into
+        <dest>/<name>/, its frames as they are or renamed <name>_0001 ...,
+        with faceloop.json beside them (what made them: the recipe, its code,
+        where its frames came from). In the background; /api/results/export_status."""
+        import shutil
+        folder = self._pass_folder(body["folder"])
+        info = json.loads((folder / "recipe.json").read_text(encoding="utf-8"))
+        cycle = int(body["cycle"])
+        sdir = save_dirs(folder).get(cycle)
+        if sdir is None:
+            raise ValueError(f"this pass has no saved loop at cycle {cycle}")
+        name = _safe_name(body.get("name", "")).replace(" ", "_")
+        if not name:
+            raise ValueError("give the export a name")
+        dest = Path(body["dest"]).expanduser()
+        if not dest.is_dir():
+            raise ValueError("choose a folder to export to")
+        to = dest / name
+        if to.exists() and any(to.iterdir()):
+            raise ValueError(f"{to} already has files in it: choose another name")
+        files = sorted(p for p in sdir.iterdir() if p.is_file() and not p.name.startswith("."))
+        rename = body.get("frames") == "rename"
+        s = self.settings.read()
+        s["exports"] = list(dict.fromkeys([str(dest)] + s.get("exports", [])))[:20]
+        self.settings.write(s)
+        job = {"id": uuid.uuid4().hex[:8], "to": str(to), "done": 0, "total": len(files), "status": "running", "error": None}
+        self.exports[job["id"]] = job
+
+        def work():
+            try:
+                to.mkdir(parents=True, exist_ok=True)
+                for i, f in enumerate(files, 1):
+                    shutil.copy2(f, to / (f"{name}_{i:04d}{f.suffix}" if rename else f.name))
+                    job["done"] = i
+                (to / "faceloop.json").write_text(json.dumps({
+                    "exported": _now(), "name": name, "cycle": cycle, "from": str(sdir),
+                    "made_by": {"name": info.get("name", ""), "code": info.get("code", ""), "slug": info.get("slug", "")},
+                    "lineage": lineage(info.get("source") or {}),
+                    "frames": ({"renamed_from": [f.name for f in files]} if rename else "names as saved"),
+                    "recipe": _saved_recipe(info)}, indent=1), encoding="utf-8")
+                job["status"] = "done"
+            except Exception as e:  # noqa: BLE001
+                job["status"], job["error"] = "failed", f"{type(e).__name__}: {e}"
+        threading.Thread(target=work, daemon=True, name=f"export-{job['id']}").start()
+        return job
+
+    def api_results_export_status(self, q):
+        j = self.exports.get(q.get("id", [""])[0])
+        if j is None:
+            raise KeyError("no such export")
+        return j
+
     def api_try_cancel(self, body):
         t = self.tries.get(body.get("id", ""))
         if t is not None:
@@ -2424,6 +2503,7 @@ class App:
                 "iterations": info.get("iterations"), "saves": saves,
                 "save_dirs": [str(d) for d in sdirs.values()],
                 "chained_from": info.get("source", {}).get("chained_from"),
+                "chain": lineage(info.get("source") or {}),   # [root, {name, code, cycle, folder}, ...]
                 "source_folder": info.get("source", {}).get("folder"),   # the frames the pass was made from
                 "contact": [str(p) for p in sorted(folder.glob("contact_*.png"))],   # passes before sheets per save
                 "sheets": _sheets_by_save(folder), "can_redo_sheets": (folder / ".contact").is_dir(),
@@ -2597,6 +2677,7 @@ GET_ROUTES = {"/api/models": "api_models", "/api/settings": "api_settings", "/ap
               "/api/estimate/status": "api_estimate_status", "/api/recent": "api_recent",
               "/api/log": "api_log", "/api/frames": "api_frames", "/api/try/status": "api_try_status",
               "/api/models/engines": "api_model_engines", "/api/results/size": "api_results_size",
+              "/api/results/export_status": "api_results_export_status",
               "/api/results/keep_plan": "api_results_keep_plan",
               "/api/update/status": "api_update_status", "/api/matte/status": "api_matte_status",
               "/api/convert/status": "api_convert_status",
@@ -2618,7 +2699,7 @@ POST_ROUTES = {"/api/pick_folder": "api_pick_folder", "/api/source": "api_source
                "/api/models/engines/try_again": "api_model_engines_try_again",
                "/api/models/download_many": "api_model_download_many", "/api/check/start": "api_check_start",
                "/api/speedtest/start": "api_speedtest_start", "/api/speedtest/cancel": "api_speedtest_cancel",
-               "/api/results/note": "api_results_note", "/api/results/sheets": "api_results_sheets", "/api/results/delete": "api_results_delete",
+               "/api/results/note": "api_results_note", "/api/results/export": "api_results_export", "/api/results/sheets": "api_results_sheets", "/api/results/delete": "api_results_delete",
                "/api/reveal": "api_reveal", "/api/update": "api_update", "/api/patch": "api_patch",
                "/api/quit": "api_quit",
                "/api/convert/check": "api_convert_check", "/api/convert/preview": "api_convert_preview",

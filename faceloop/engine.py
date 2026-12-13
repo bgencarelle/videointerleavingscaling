@@ -2199,10 +2199,24 @@ def save_dir(folder: Path, cycle: int, stem: str | None = None) -> Path:
     return folder / f"{stem or _stem_of(folder)}_c{cycle:04d}"
 
 
+CHAIN_LABEL_MAX = 120   # a chained source's label past this keeps its root and its last passes
+
+
+def _name_part(name: str) -> str:
+    """A pass's name as it goes in a chained label: letters, digits, - and .
+    ('+' and '_' separate the parts)."""
+    return "".join(ch if ch.isalnum() or ch in "-." else "-" for ch in (name or "").strip()).strip("-.")[:30]
+
+
 def source_identity(source: Path) -> dict:
     """Name a source for output folders. A saved loop of an earlier pass
-    (a <recipe>_cXXXX or cXXXX folder next to a recipe.json) is named after its
-    origin, e.g. 'BG_faceSource+8ba5c0200', and keeps the original source as its root."""
+    (a <recipe>_cXXXX or cXXXX folder next to a recipe.json) is named after
+    its origin: the source it came from, '+', that pass's name and the cycle,
+    e.g. 'BG_faceSource+soft200' ('+chA2-200' when the name ends in a digit;
+    its code when it has no name). It keeps the original source as its root,
+    and "chain": [root, {name, code, cycle}, ...] for showing.
+    "exact": the same with the pass's code too, for when another source
+    already has the readable label in the output folder (place_source)."""
     source = Path(source)
     parent_rec = source.parent / "recipe.json"
     m = SAVE_DIR.fullmatch(source.name)
@@ -2212,11 +2226,57 @@ def source_identity(source: Path) -> dict:
             psrc = info.get("source", {})
             plabel = psrc.get("label") or source.parent.parent.name
             root = psrc.get("root") or plabel
-            return {"label": f"{plabel}+{info.get('code', '')}c{m.group(1)}", "root": root,
-                    "chained_from": str(source)}
-        except (json.JSONDecodeError, OSError):
+            code, cycle = info.get("code", ""), int(m.group(1))
+            nm = _name_part(info.get("name", "")) or code
+            piece = f"{nm}{'-' if nm[-1:].isdigit() else ''}{cycle}"
+            chain = list(psrc.get("chain") or [root]) + [{"name": info.get("name") or "", "code": code, "cycle": cycle}]
+
+            def fit(label):
+                if len(label) <= CHAIN_LABEL_MAX:
+                    return label
+                parts = label.split("+")
+                while len(parts) > 2 and len("+".join([parts[0], "…"] + parts[2:])) > CHAIN_LABEL_MAX:
+                    parts.pop(1)
+                return "+".join([parts[0], "…"] + parts[2:]) if len(parts) > 2 else label[:CHAIN_LABEL_MAX]
+            return {"label": fit(f"{plabel}+{piece}"), "exact": fit(f"{plabel}+{nm}-{code}c{cycle}"), "root": root,
+                    "chained_from": str(source), "chain": chain}
+        except (json.JSONDecodeError, OSError, ValueError):
             pass
     return {"label": source.name, "root": source.name}
+
+
+def lineage(src: dict, _depth: int = 0) -> list:
+    """Where a pass's frames came from, read back through the passes: [the
+    original source's label, {name, code, cycle, folder}, ...] (the pass
+    folders' own recipe.json; for one that's gone, what the pass recorded)."""
+    root = src.get("root") or src.get("label") or ""
+    cf = src.get("chained_from")
+    if not cf or _depth > 50:
+        return [root]
+    p = Path(cf)
+    m = SAVE_DIR.fullmatch(p.name)
+    try:
+        info = json.loads((p.parent / "recipe.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return list(src.get("chain") or [root, {"name": "", "code": "", "cycle": int(m.group(1)) if m else None}])
+    return lineage(info.get("source") or {}, _depth + 1) + [
+        {"name": info.get("name") or "", "code": info.get("code", ""), "cycle": int(m.group(1)) if m else None,
+         "folder": str(p.parent)}]
+
+
+def place_source(ident: dict, out_root: Path) -> dict:
+    """A chained source's label in this output folder: the readable one,
+    unless another source already went there under it (two passes with the
+    same name, a preset replaced since): then the one with the code."""
+    if "chained_from" not in ident:
+        return ident
+    try:
+        have = json.loads((Path(out_root) / ident["label"] / ".source.json").read_text(encoding="utf-8")).get("chained_from")
+    except (OSError, ValueError):
+        return ident
+    if have and Path(have) != Path(ident["chained_from"]):
+        return {**ident, "label": ident["exact"]}
+    return ident
 
 
 def contact_indices(n_frames: int, source_name: str, k: int = 6) -> list[int]:
@@ -2273,7 +2333,7 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
     curves, warn = curves_from_icc(icc)
     transfer = Transfer(curves)
 
-    ident = source_identity(source)
+    ident = place_source(source_identity(source), out_root)
     folder = out_root / ident["label"] / recipe.folder_name(gan)
     stem = save_stem(ident["label"], recipe.name, recipe.short_label())   # names the saved loops
     if progress is not None:
@@ -2289,6 +2349,9 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
     lock = gpu_lock if gpu_lock is not None else contextlib.nullcontext()
     if write:
         folder.mkdir(parents=True, exist_ok=True)
+        mark = out_root / ident["label"] / ".source.json"
+        if "chained_from" in ident and not mark.exists():   # which source this label is (place_source)
+            mark.write_text(json.dumps({"chained_from": ident["chained_from"]}), encoding="utf-8")
 
     def _log(msg: str):
         stamp = _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")

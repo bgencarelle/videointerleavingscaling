@@ -71,6 +71,7 @@ def test_once_runs_only_the_first_time(tmp_path):
     assert list((res.folder / "contact").glob("*.webp"))   # its sheets: the preset as one step
     every = Recipe.from_dict({**d, "cycles": {**d["cycles"], "P": _outer(2)["cycles"]["P"]}})
     assert every.code() != r.code() and every.slug() != r.slug()
+    assert "subx2once" in r.slug() and "subx2+" in every.slug()   # the preset by name, how many, once
 
 
 def test_sizes_follow_the_preset_through(tmp_path):
