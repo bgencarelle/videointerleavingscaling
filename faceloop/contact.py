@@ -131,6 +131,10 @@ def step_label(s: dict) -> str:
     if op == "slice":
         from .recipe import slice_text
         return slice_text(s)
+    if op == "preset":
+        from .recipe import preset_recipe
+        sub = preset_recipe(s)
+        return f"preset {s.get('name') or sub.name or '?'} x{s['cycles']}" + (" once" if s.get("once") else "")
     if op == "gaps":
         from .recipe import gaps_text
         return gaps_text(s) + (f"->{ws}" if ws else "")

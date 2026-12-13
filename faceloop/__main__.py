@@ -168,7 +168,7 @@ def _bench(recipe, source: Path, frames: int | None = None, cycles: int | None =
     from collections import Counter
     from .colour import Transfer, curves_from_icc
     from .engine import (StepContext, batch_sizes, check_pattern, finish_chunked,
-                         lead_in_chunked, pick_device, run_cycle, run_steps, cycle_held, _held)
+                         lead_in_chunked, pick_device, run_cycle, run_steps, cycle_held, _held, is_preset)
     from .imageio import list_frames, load_frame, probe, webp_backend
     from .kernels import KernelResizer
     from .contact import step_label
@@ -221,6 +221,9 @@ def _bench(recipe, source: Path, frames: int | None = None, cycles: int | None =
     # the cycles: each as it follows the one before it in the pattern (a cycle
     # ending at another size hands the next one that size)
     seq = [recipe.cycle_at(i) for i in range(1, recipe.iterations + 1)]
+    if any(not recipe.runs(k, i) for i, k in enumerate(seq, 1)):   # a preset cycle set to run once: empty after
+        cycles_eff = {**cycles_eff, "(skipped)": []}
+        seq = [k if recipe.runs(k, i) else "(skipped)" for i, k in enumerate(seq, 1)]
     pairs = Counter(zip([None] + seq[:-1], seq))
     first_at = {}
     for i, pr in enumerate(zip([None] + seq[:-1], seq), 1):
@@ -253,7 +256,8 @@ def _bench(recipe, source: Path, frames: int | None = None, cycles: int | None =
                 sync()
                 stamps.append(time.time())
             y = run_steps(xin, cycles_eff[k], ctx, None, cap)
-            if ctx.hold_method in ("curves", "grey", "grayworld") and ctx.cycle >= 1 and cycle_held(cycles_eff[k]):
+            if ctx.hold_method in ("curves", "grey", "grayworld") and ctx.cycle >= 1 and cycle_held(cycles_eff[k]) \
+                    and not is_preset(cycles_eff[k]):
                 y = _held(y, xin, ctx)
             return y
         what = f"cycle {k}" + (f" after {prev}" if prev is not None and len({p for p, q in pairs if q == k}) > 1 else "")
@@ -286,7 +290,7 @@ def _bench(recipe, source: Path, frames: int | None = None, cycles: int | None =
             ctx.cycle = i
             sync()
             t1 = time.time()
-            xw = run_cycle(xw, cycles_eff[recipe.cycle_at(i)], ctx)
+            xw = run_cycle(xw, cycles_eff[seq[i - 1]], ctx)
             sync()
             times.append((time.time() - t1) / n_w)
             if time.time() - t_age > max(10.0, budget) and i >= max(2 * plen, 6):

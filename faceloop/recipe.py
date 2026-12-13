@@ -550,6 +550,13 @@ class Recipe:
         for name in dict.fromkeys(self.pattern):
             for i, s in enumerate(self.cycles.get(name, [])):
                 yield f"cycle {name} step {i + 1}", s
+                if s.get("op") == "preset":   # its own steps, as they run
+                    try:
+                        sub = preset_recipe(s)
+                    except RecipeError:
+                        continue   # validate says why
+                    for w, st in sub.all_steps():
+                        yield f"cycle {name} (preset {s.get('name') or sub.name}) {w}", st
         for i, s in enumerate(self.finish):
             yield f"finish step {i + 1}", s
 
@@ -579,6 +586,11 @@ class Recipe:
                 raise RecipeError(f"pattern uses cycle {c!r}, which is not defined")
         if self.iterations < 1:
             raise RecipeError("iterations must be >= 1")
+        for where, part in [("the lead-in", self.lead_in), ("the finish", self.finish),
+                            *((f"cycle {k}", v) for k, v in self.cycles.items())]:
+            if any(st.get("op") == "preset" for st in part) and (len(part) > 1 or not where.startswith("cycle")):
+                raise RecipeError(f"{where}: a preset runs as a cycle of its own, alone in it"
+                                  + ("" if where.startswith("cycle") else ", not in " + where))
         for where, st in self.all_steps():
             if st.get("op") in OWN_SIZE_OPS and st.get("width") is not None:
                 raise RecipeError(f"{where}: a {st['op']} step makes its own size; "
@@ -869,6 +881,8 @@ class Recipe:
                     raise RecipeError(f"{where}: a colour step keeps the size, so it takes no width")
             elif op == "slice":
                 slice_check(s, where)
+            elif op == "preset":
+                preset_check(s, where)
             elif op == "chroma":
                 from .chroma import MATRICES, MODES, UPS
                 if s.get("mode", "420") not in MODES:
@@ -1015,6 +1029,14 @@ class Recipe:
     def folder_name(self, gan_models: set[str] | None = None) -> str:
         return f"{self.slug(gan_models)}_{self.code()}"
 
+    def runs(self, name: str, index: int) -> bool:
+        """Whether cycle `name` runs at 1-based cycle index (a preset cycle
+        set to run once runs only the first time the pattern gets to it)."""
+        steps = self.cycles.get(name) or []
+        if steps and steps[0].get("op") == "preset" and steps[0].get("once"):
+            return index == self.pattern.index(name) + 1
+        return True
+
     def cycle_at(self, index: int) -> str:
         """Cycle name for 1-based cycle index."""
         return self.pattern[(index - 1) % len(self.pattern)]
@@ -1110,6 +1132,73 @@ def slice_text(s: dict) -> str:
             + (", clean seams" if g("seams") == "clean" else ""))
 
 
+# ------------------------------------------------- a preset as a cycle
+# {"op": "preset", "name": "…", "recipe": {…}, "cycles": n, "once": false}: a
+# cycle that runs a whole recipe (its lead-in, n of its cycles in its pattern,
+# its finish) on the frames as they come, and hands on wherever its finish
+# ends. Alone in its cycle. The settings for the whole pass (colour hold,
+# rounding, light, past black and white, alpha, output) are the pass's own.
+PRESET_KEYS = {"op", "name", "recipe", "cycles", "once"}
+PASS_SETTINGS = ("rounding", "light", "hold_method", "colour_hold", *HOLD_DEFAULTS, "soft_clip", "alpha")
+_SUB: dict = {}
+
+
+def preset_recipe(s: dict) -> "Recipe":
+    """The recipe a preset cycle runs (parsed once)."""
+    blob = json.dumps(s.get("recipe"), sort_keys=True, separators=(",", ":"))
+    r = _SUB.get(blob)
+    if r is None:
+        if not isinstance(s.get("recipe"), dict):
+            raise RecipeError("a preset cycle needs the preset's recipe")
+        r = Recipe.from_dict(s["recipe"])
+        if len(_SUB) > 64:
+            _SUB.clear()
+        _SUB[blob] = r
+    return r
+
+
+def preset_check(s: dict, where: str) -> None:
+    extra = set(s) - PRESET_KEYS
+    if extra:
+        raise RecipeError(f"{where}: a preset cycle takes no {', '.join(sorted(extra))}")
+    try:
+        sub = preset_recipe(s)
+    except RecipeError as e:
+        raise RecipeError(f"{where}: its preset: {e}") from None
+    if any(st.get("op") == "preset" for _, st in sub.all_steps()):
+        raise RecipeError(f"{where}: a preset run as a cycle can't have a preset cycle of its own")
+    n = s.get("cycles")
+    if not isinstance(n, int) or isinstance(n, bool) or not len(sub.pattern) <= n <= PATTERN_MAX:
+        raise RecipeError(f"{where}: a preset cycle runs at least one round of its pattern "
+                          f"({len(sub.pattern)} cycle{'s' if len(sub.pattern) > 1 else ''}), at most {PATTERN_MAX:,}")
+    if not isinstance(s.get("once", False), bool):
+        raise RecipeError(f"{where}: once is true (only the first time the pattern gets to it) or false (every time)")
+
+
+def preset_differs(s: dict, outer: "Recipe") -> list[str]:
+    """The preset's own settings for a whole pass that differ from the pass
+    it runs in (those are the pass's: the preset's are not used)."""
+    sub = preset_recipe(s)
+    return [_FIELD_LABEL.get(k, k.replace("_", " ")) for k in PASS_SETTINGS if getattr(sub, k) != getattr(outer, k)]
+
+
+def preset_ident(s: dict) -> dict:
+    """What a preset cycle makes: its steps, pattern, cycles and landing (not
+    its name, its own cycles total and saves, or its settings for a whole pass,
+    which aren't used)."""
+    sub = preset_recipe(s)
+    pid = sub.pixel_identity()
+    return {"op": "preset", "n": s["cycles"], **({"once": True} if s.get("once") else {}),
+            **{k: pid[k] for k in ("lead_in", "cycles", "pattern", "finish") if k in pid},
+            "land": [sub.land_on_source, sub.land_method if sub.land_on_source else None]}
+
+
+def preset_text(s: dict) -> str:
+    sub = preset_recipe(s)
+    return (f"the preset {s.get('name') or sub.name or 'with no name'}, whole: its lead-in, {s['cycles']} of its cycles"
+            f" ({pattern_text(sub.pattern)}), its finish" + (", once only" if s.get("once") else ""))
+
+
 def unheld(s: dict) -> bool:
     if s.get("op") == "gaps":
         return _unheld(gaps_form(s))
@@ -1130,6 +1219,8 @@ def _unheld(s: dict) -> bool:
 
 
 def _ident_step(s: dict) -> dict:
+    if s.get("op") == "preset":
+        return preset_ident(s)
     if s.get("op") == "gaps":   # as the engine runs it: old passes keep their codes
         return _ident_old(gaps_form(s))
     return _ident_old(s)
@@ -1177,6 +1268,11 @@ def _see_slug(t) -> str:
 
 
 def _step_slug(s: dict) -> str:
+    if s.get("op") == "preset":   # its name (or its own cycles), how many, and once
+        sub = preset_recipe(s)
+        nm = _clean(s.get("name") or sub.name or "")[:24] or "-".join(
+            "-".join(_step_slug(x) for x in sub.cycles[k]) for k in _unique(sub.pattern))[:24]
+        return f"P{nm}x{s['cycles']}" + ("o" if s.get("once") else "")
     if s.get("op") == "gaps":   # as the engine runs it: old passes keep their folder names
         return _slug_old(gaps_form(s))
     return _slug_old(s)
@@ -1343,6 +1439,11 @@ _NO_PIXELS = {"name", "iterations", "save_every"}   # change how long and how of
 
 
 def _step_text(st: dict) -> str:
+    if st.get("op") == "preset":
+        try:
+            return preset_text(st) + f" (code {Recipe.from_dict(st['recipe']).code()})"
+        except RecipeError:
+            return "a preset cycle"
     rest = ", ".join(f"{k} {json.dumps(v) if isinstance(v, (dict, list)) else v}" for k, v in st.items() if k != "op")
     return f"{st.get('op')} ({rest})" if rest else str(st.get("op"))
 

@@ -346,6 +346,7 @@ class StepContext:
     recolour: list = field(default_factory=list)   # colour conversions to convert back at the part's end (recolour.py)
     recolour_in: tuple | None = None   # (frames before the first, turns then): the hold after converting back
     ne: object | None = None  # nesteps.StepEngines: steps moved to the Neural Engine where as fast or faster
+    hold_at: int | None = None   # while a preset cycle runs: the pass's cycle, for the hold's ramp (run_preset)
 
 
 def _swap(s: Size | None) -> Size | None:
@@ -508,7 +509,8 @@ def hold_strength_now(ctx: StepContext) -> float:
     if not ctx.hold_ramp:
         return ctx.hold_strength
     from .ramp import at
-    return at(ctx.hold_strength, ctx.hold_ramp["to"], ctx.hold_ramp["cycles"], ramp_cycle(ctx))
+    return at(ctx.hold_strength, ctx.hold_ramp["to"], ctx.hold_ramp["cycles"],
+              ctx.hold_at if ctx.hold_at is not None else ramp_cycle(ctx))
 
 
 def soft_clip(y: torch.Tensor, levels: int, transfer: Transfer | None = None) -> torch.Tensor:
@@ -659,7 +661,9 @@ def makes_alpha(step: dict) -> bool:
     """A step that gives frames see-through parts: gaps with see-through
     gaps, a cut that leaves see-through holes."""
     from .kernels import see_through
-    from .recipe import gaps_form
+    from .recipe import gaps_form, preset_recipe
+    if step.get("op") == "preset":
+        return preset_recipe(step).makes_alpha()
     step = gaps_form(step)
     return ((step.get("op") == "resize" and step.get("method") == "gaps")
             or (step.get("op") == "slice" and step.get("fill") == "holes")) and see_through(step) > 0
@@ -990,7 +994,10 @@ def run_steps(x: torch.Tensor, steps: list[dict], ctx: StepContext, land: Size |
             if "ramp" in step:
                 from .ramp import resolve
                 step = resolve(step, ramp_cycle(ctx))
-            x = apply_step(x, step, ctx)
+            if step.get("op") == "preset":   # a whole preset, alone in its cycle
+                x = run_preset(x, step, ctx)
+            else:
+                x = apply_step(x, step, ctx)
             if capture:
                 capture(i, x)
         reverts = bool(ctx.recolour) or orient_net(ctx.undo)
@@ -1021,6 +1028,35 @@ def run_steps(x: torch.Tensor, steps: list[dict], ctx: StepContext, land: Size |
     return x
 
 
+def run_preset(x: torch.Tensor, step: dict, ctx: StepContext) -> torch.Tensor:
+    """A preset as a cycle: its lead-in (from the frames as they come; its
+    "source" is the pass's source), step["cycles"] of its cycles in its
+    pattern (its loop size is where its lead-in ends; its cycles numbered from
+    1, for their ramps), then its finish and landing. Hands on wherever that
+    ends. The colour hold and the other settings for the whole pass are the
+    pass's; the hold's ramp stays at the pass's cycle."""
+    from .recipe import preset_recipe
+    sub = preset_recipe(step)
+    keep = (ctx.cycle, ctx.loop, ctx.finishing, ctx.hold_at)
+    try:
+        if ctx.hold_at is None:
+            ctx.hold_at = ramp_cycle(ctx)
+        ctx.cycle, ctx.finishing, ctx.loop = 0, None, None
+        x = run_steps(x, sub.lead_in, ctx, None)
+        ctx.loop = Size(x.shape[-1], x.shape[-2])
+        for k in range(1, int(step["cycles"]) + 1):
+            ctx.cycle = k
+            x = run_cycle(x, sub.cycles[sub.cycle_at(k)], ctx)
+        ctx.cycle, ctx.finishing = 0, int(step["cycles"])
+        return run_steps(x, sub.finish, ctx, ctx.src if sub.land_on_source else None, land_method=sub.land_method)
+    finally:
+        ctx.cycle, ctx.loop, ctx.finishing, ctx.hold_at = keep
+
+
+def is_preset(steps: list[dict]) -> bool:
+    return bool(steps) and steps[0].get("op") == "preset"
+
+
 def _uncolour(x: torch.Tensor, ctx: StepContext) -> torch.Tensor:
     """The part's colour conversions undone, last first, before it hands its
     frames on. The steps on the converted picture weren't held (the hold
@@ -1046,7 +1082,8 @@ def run_cycle(x: torch.Tensor, steps: list[dict], ctx: StepContext,
     steps inside a cycle work on each other's output untouched; hold.py).
     The old-style hold runs in apply_step, after every step."""
     y = run_steps(x, steps, ctx, None, capture)
-    if ctx.hold_method in ("curves", "grey", "grayworld") and ctx.cycle >= 1 and cycle_held(steps):
+    if ctx.hold_method in ("curves", "grey", "grayworld") and ctx.cycle >= 1 and cycle_held(steps) \
+            and not is_preset(steps):   # its own cycles were held
         (cy, a), (cx, _) = _split(y), _split(x)
         y = _held(cy, cx, ctx) if a is None else torch.cat([_held(cy.contiguous(), cx.contiguous(), ctx), a], 1)
     return y
@@ -1057,7 +1094,9 @@ def cycle_held(steps: list[dict]) -> bool:
     mirrors, nor when its last colour-changing step is one whose point is the
     colour (GIF, 16-bit colour, fixed palettes, fax: held, they'd get colours
     back they don't have)."""
-    from .recipe import unheld
+    from .recipe import preset_recipe, unheld
+    if is_preset(steps):
+        return any(cycle_held(v) for v in preset_recipe(steps[0]).cycles.values())
     changing = [st for st in steps if st.get("op") not in ("rotate", "mirror")
                 and not (st.get("op") == "colour" and st.get("undo", True))]   # converted back at the end
     return bool(changing) and not unheld(changing[-1])
@@ -1519,6 +1558,9 @@ def step_size(st: dict, cur: Size, src: Size, loop: Size | None, scale_of,
               turned: bool = False) -> tuple[Size, list | None, bool]:
     """(size after the step, raw model/xBR output size or None, scale known?)
     turned: the frames are a quarter turn away from how the source stands."""
+    if st.get("op") == "preset":
+        end, big, known = preset_end(st, cur, _swap(src) if turned else src, scale_of)
+        return end, [big.width, big.height], known
     if turned:
         src, loop = _swap(src), _swap(loop)
     w = st.get("width")
@@ -1543,6 +1585,53 @@ def step_size(st: dict, cur: Size, src: Size, loop: Size | None, scale_of,
             return Size(*free_box(cur.width, cur.height, float(st["angle"]))), None, True
         return (cur if int(st["angle"]) % 180 == 0 else _swap(cur)), None, True
     return (tgt or cur), None, True
+
+
+_PRESET_ENDS: dict = {}
+
+
+def preset_end(st: dict, cur: Size, src: Size, scale_of) -> tuple[Size, Size, bool]:
+    """Where a preset cycle hands on from `cur` (run_preset), the biggest
+    frame inside it, and whether every scale was known. Its cycles are
+    followed until their sizes come round again, so a long one is quick."""
+    from .recipe import preset_recipe
+    key = (json.dumps(st, sort_keys=True, default=str), cur, src)
+    if key in _PRESET_ENDS:
+        return _PRESET_ENDS[key]
+    sub = preset_recipe(st)
+    known, big = True, cur
+
+    def follow(steps, c, loop):
+        nonlocal known, big
+        rows, end = walk_steps(steps, c, src, loop, scale_of)
+        for _, _, after, raw, ok, _ in rows:
+            known &= ok
+            for z in [after] + ([Size(*raw)] if raw else []):
+                if z.width * z.height > big.width * big.height:
+                    big = z
+        return end
+
+    c = follow(sub.lead_in, cur, None)
+    loop, n, plen = c, int(st["cycles"]), len(sub.pattern)
+    seen, i = {}, 0
+    while i < n:
+        state = (i % plen, c)
+        if state in seen:   # sizes come round again: skip whole repeats
+            span = i - seen[state]
+            i += (n - i) // span * span
+            seen = {}
+            if i >= n:
+                break
+        seen[state] = i
+        c = follow(sub.cycles[sub.cycle_at(i + 1)], c, loop)
+        i += 1
+    c = follow(sub.finish, c, loop)
+    if sub.land_on_source:
+        c = src
+    if len(_PRESET_ENDS) > 512:
+        _PRESET_ENDS.clear()
+    _PRESET_ENDS[key] = (c, big, known)
+    return c, big, known
 
 
 def walk_steps(steps: list[dict], cur: Size, src: Size, loop: Size | None, scale_of) -> tuple[list, Size]:
@@ -1594,10 +1683,11 @@ def simulate_pattern(recipe: Recipe, src: Size, models=None, rounds: int = 3, cy
     ends, starts = [], {}
     cyc_big = loop.width * loop.height  # biggest size inside the cycles only
     for r in range(rounds):
-        for k in recipe.pattern:
+        for j, k in enumerate(recipe.pattern):
             if r == rounds - 1 and k not in starts:
                 starts[k] = cur
-            rows, cur = walk_steps(cycles[k], cur, src, loop, scale_of)
+            rows, cur = walk_steps(cycles[k] if recipe.runs(k, r * len(recipe.pattern) + j + 1) else [],
+                                   cur, src, loop, scale_of)
             for _, _, after, raw, ok, _ in rows:
                 known &= ok
                 cyc_big = max(cyc_big, after.width * after.height, raw[0] * raw[1] if raw else 0)
@@ -1800,6 +1890,10 @@ def _sim(steps: list[dict], cur: Size, src: Size, loop: Size | None, biggest: in
     for s in steps:
         if s.get("op") == "mirror":
             continue
+        if s.get("op") == "preset":
+            cur, big, _ = preset_end(s, cur, src, lambda st: int(st.get("scale", 4)) if st.get("op") in ("xbr", "edi") else 4)
+            biggest = max(biggest, big.width * big.height, cur.width * cur.height)
+            continue
         if s.get("op") == "rotate" and free_angle(s):
             before, cur = cur, Size(*free_box(cur.width, cur.height, float(s["angle"])))
             orients.append((s, before, cur))
@@ -1857,7 +1951,8 @@ def plan_sizes(recipe: Recipe, src: Size, models=None, engine_of=None) -> dict:
             squash = st.get("op") == "resize" and st.get("drop_lines", "both") != "both" and after != before
             free = free_angle(st) or any(free_angle(o) for o in steps[:i] if o.get("op") == "rotate")
             rows.append({"width": after.width, "height": after.height, "from": [before.width, before.height],
-                         "raw": raw, "scale": (int(st["scale"]) if st.get("op") == "irn"
+                         "raw": None if st.get("op") == "preset" else raw,
+                         "scale": (int(st["scale"]) if st.get("op") == "irn"
                                                else scale_of(st) if st.get("op") in ("model", "xbr", "edi", "vsr")
                                                else None),
                          "dir": st.get("direction"), "turned": turned,
@@ -1873,7 +1968,9 @@ def plan_sizes(recipe: Recipe, src: Size, models=None, engine_of=None) -> dict:
                 why = too_small(st, before.width, before.height)
                 if why:
                     rows[-1]["note"] = why + ": the pass would stop here"
-            if engine_of is not None:
+            if st.get("op") == "preset":
+                rows[-1]["preset"] = {"biggest": raw, "once": bool(st.get("once"))}
+            elif engine_of is not None:
                 rows[-1]["engine"] = engine_of(st, before.width, before.height, after.width, after.height)
         back = part_reverts(steps)
         if rows and back:   # a row of its own after the last step (index.html: putSizes)
@@ -1912,7 +2009,7 @@ def plan_sizes(recipe: Recipe, src: Size, models=None, engine_of=None) -> dict:
                      "area lands on the source size")
     for rows in [lead, fin, *cycles.values()]:
         for r in rows:
-            if r["note"] != "area lands on the source size":
+            if r["note"] != "area lands on the source size" and "preset" not in r:
                 r["choices"] = width_choices(r, _swap(src) if r.get("turned") else src)
     return {"loop": loop, "lead_in": lead, "cycles": cycles, "cycle_auto": cycle_auto, "finish": fin,
             "saved": [saved.width, saved.height],
@@ -2562,7 +2659,7 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
                 def capture(step_i, t, _c=cname, _w=want, _b=names, _r=ci):
                     on_contact(_c, step_i, [_b[k].name for k in _w], to_uint8(t[_w]),
                                **({"run": _r} if per_run else {}))
-            x = _cycle_throttled(x, cycles[cname], ctx, lock, capture, want, cname, names,
+            x = _cycle_throttled(x, cycles[cname] if recipe.runs(cname, ci) else [], ctx, lock, capture, want, cname, names,
                                  (lambda *z, _r=ci: on_contact(*z, run=_r)) if per_run else on_contact, i)
             progress.frame_cycles += x.shape[0]
             progress.in_batch += x.shape[0]
@@ -2816,6 +2913,9 @@ def _describe_step(s: dict) -> str:
 
 def _plain_describe_step(s: dict) -> str:
     w = s.get("width", "")
+    if s["op"] == "preset":
+        from .recipe import preset_text
+        return preset_text(s)
     if s["op"] == "resize":
         extra = []
         if s.get("antialias") is False:

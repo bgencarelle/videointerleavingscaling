@@ -530,11 +530,16 @@ class Queue:
     def _save(self):
         self.store.write(self.jobs)
 
-    def add(self, recipe: dict, source: str, out: str, estimate: dict | None) -> dict:
+    def add(self, recipe: dict, source: str, out: str, estimate: dict | None,
+            after: str | None = None, at_cycle: int | None = None) -> dict:
+        """after: the id of the pass whose output this one runs on (a chain):
+        it waits for that pass to be done, then takes its saved loop at
+        at_cycle (None: its last) as its source."""
         r = Recipe.from_dict(recipe)
         job = {"id": uuid.uuid4().hex[:8], "recipe": r.to_dict(), "source": source, "out": out,
                "status": "queued", "created": _now(), "message": "", "estimate": estimate,
-               "folder": None, "started": None, "finished": None}
+               "folder": None, "started": None, "finished": None,
+               **({"after": after, "at_cycle": at_cycle} if after else {})}
         with self.lock:
             self.jobs.append(job)
             self._save()
@@ -602,6 +607,10 @@ class Queue:
             for j in self.jobs:
                 d = {k: j[k] for k in ("id", "status", "source", "out", "created", "message",
                                        "estimate", "folder", "started", "finished")}
+                if j.get("after"):   # a chain: the pass it runs on, by name (it may be gone)
+                    prev = next((p for p in self.jobs if p["id"] == j["after"]), None)
+                    d["after"] = {"id": j["after"], "at_cycle": j.get("at_cycle"),
+                                  "name": ((prev["recipe"].get("name") or prev["recipe"].get("slug", "")) if prev else None)}
                 d["name"] = j["recipe"].get("name") or ""
                 d["slug"] = j["recipe"].get("slug", "")
                 d["iterations"] = j["recipe"]["iterations"]
@@ -634,9 +643,39 @@ class Queue:
             if self.hold:
                 return None
             for j in self.jobs:
-                if j["status"] == "queued":
+                if j["status"] == "queued" and self._ready(j):
                     return j
         return None
+
+    def _ready(self, j: dict) -> bool:
+        """A pass in a chain runs once the pass before it is done: its source
+        is then that pass's saved loop (the last, or the one at_cycle). Until
+        then it waits, and says why."""
+        if not j.get("after") or j.get("source"):
+            return True
+        prev = next((p for p in self.jobs if p["id"] == j["after"]), None)
+        why = None
+        if prev is None:
+            why = "waits for the pass it runs on, which isn't in the queue any more (Undo brings it back)"
+        elif prev["status"] != "done":
+            nm = prev["recipe"].get("name") or prev["recipe"].get("slug", "")
+            why = (f"waits for {nm} to finish" if prev["status"] in ("queued", "running", "paused")
+                   else f"waits for {nm}, which is {prev['status']}: Continue it, and this runs after")
+        else:
+            loops = saved_loops(Path(prev["folder"])) if prev.get("folder") else []
+            want = j.get("at_cycle")
+            pick = ([s for s in loops if s["cycle"] == want] if want else loops[-1:])
+            if not pick or not pick[0]["count"]:
+                why = (f"the pass it runs on saved nothing at cycle {want}" if want
+                       else "the pass it runs on saved nothing")
+            else:
+                j["source"], j["message"] = pick[0]["dir"], ""
+                self._save()
+                return True
+        if j["message"] != why:
+            j["message"] = why
+            self._save()
+        return False
 
     def _worker(self):
         while True:
@@ -1408,7 +1447,7 @@ class App:
     def api_settings(self, _q):
         return {**self.settings.read(), **self.sheet_setting(), "session": self.session.read(), "notify_here": self.NOTIFY_HERE}
 
-    SESSION_KEYS = ("build", "tab", "try_frames", "try_cycles", "try_id")
+    SESSION_KEYS = ("build", "tab", "try_frames", "try_cycles", "try_id", "chain", "try_chain_to")
 
     def api_session(self, body):
         """The page as it was left, so closing it (or a restart, or another
@@ -1976,16 +2015,33 @@ class App:
             raise ValueError("the speed tests are running; try again when they finish (Models tab)")
         """Run the recipe on a few frames for a few cycles, in the background,
         saving a handful of cycles to look at (state/try/<id>/)."""
-        rec = dict(body["recipe"])
-        Recipe.from_dict(rec).validate(self.models.known_ids())
+        # a chain: the passes after this one, each on the output of the one
+        # before; chain_to: how many of them the try goes through. Each pass
+        # runs to the cycle the next one takes over at (at_cycle, or its last);
+        # the last one tried runs the cycles asked for, at most its own.
+        chain = list(body.get("chain") or [])[:max(0, int(body.get("chain_to", 0)))]
+        recs = [dict(body["recipe"])] + [dict(c["recipe"]) for c in chain]
+        for i, rec in enumerate(recs):
+            try:
+                Recipe.from_dict(rec).validate(self.models.known_ids())
+            except RecipeError as e:
+                raise RecipeError(f"pass {i + 1} of the chain: {e}" if i else str(e)) from None
         src = Path(body["source"]).expanduser()
         info = self.source_info(str(src))
         k = max(1, min(32, int(body.get("frames", 6))))
-        cycles = max(1, min(1000, int(rec.get("iterations", 1)),   # never more than the pass itself runs
-                            int(body.get("cycles", rec.get("iterations", 1)))))
-        rec["iterations"] = cycles
-        rec["save_every"] = max(1, cycles // 4)          # about four snapshots across the cycles
-        r = Recipe.from_dict(rec)
+        runs = []
+        for i, rec in enumerate(recs):
+            own = int(rec.get("iterations", 1))
+            if i < len(recs) - 1:
+                n = chain[i].get("at_cycle") or own   # where the next pass takes over
+            else:
+                n = int(body.get("cycles", own) or own)
+            n = max(1, min(1000, own, int(n)))        # never more than the pass itself runs
+            rec["iterations"] = n
+            rec["save_every"] = max(1, n // 4)          # about four snapshots across the cycles
+            runs.append(Recipe.from_dict(rec))
+        r = runs[0]
+        cycles = r.iterations
         frames = list_frames(src)
         start = max(0, min(len(frames) - k, int(body.get("start", (len(frames) - k) // 2))))
         tid = uuid.uuid4().hex[:8]
@@ -2000,22 +2056,38 @@ class App:
         ctl, prog = Controls(), Progress()
         t = {"id": tid, "status": "waiting", "progress": prog, "controls": ctl, "error": None,
              "folder": None, "frames": [f.name for f in frames[start:start + k]], "cycles": cycles,
-             "started": time.time(), "source": info["path"]}
+             "started": time.time(), "source": info["path"],
+             "stages": [{"name": x.name or x.slug()[:40], "cycles": x.iterations, "format": x.output.get("format", "webp"),
+                         "folder": None} for x in runs]}
         with self._try_lock:
             for old in self.tries.values():               # one at a time
                 old["controls"].stop()
             self.tries[tid] = t
         self._prune_tries()
         book = self.logbook
-        book.add(f"quick try {tid}: {k} frames from {src.name} (from {frames[start].name}), {cycles} cycles", "try")
+        book.add(f"quick try {tid}: {k} frames from {src.name} (from {frames[start].name}), {cycles} cycles"
+                 + (f", then {len(runs) - 1} more pass{'es' if len(runs) > 2 else ''} of the chain" if len(runs) > 1 else ""), "try")
 
         def work():
             try:
                 t["status"] = "running"
-                res = run_pass(r, tdir / "src", tdir / "out", models=self.models, device=self.device,
-                               progress=prog, controls=ctl, gpu_lock=self.gpu_lock, contact=False,
-                               log=lambda line: book.add(line, "try"))
-                t["folder"] = str(res.folder)
+                here = tdir / "src"
+                for i, rr in enumerate(runs):
+                    if i:
+                        t["progress"] = Progress()
+                        t["cycles"], t["stage"] = rr.iterations, i
+                    res = run_pass(rr, here, tdir / f"out{i}" if i else tdir / "out", models=self.models,
+                                   device=self.device, progress=t["progress"], controls=ctl, gpu_lock=self.gpu_lock,
+                                   contact=False, log=lambda line: book.add(line, "try"))
+                    t["stages"][i]["folder"] = str(res.folder)
+                    if not i:
+                        t["folder"] = str(res.folder)
+                    if res.stopped:
+                        break
+                    loops = saved_loops(res.folder)
+                    if not loops:
+                        break
+                    here = Path(loops[-1]["dir"])
                 t["status"] = "stopped" if res.stopped else "done"
             except StopRequested:
                 t["status"] = "stopped"
@@ -2042,7 +2114,13 @@ class App:
         if t is None:
             raise KeyError("no such try")
         p = t["progress"]
-        folder = t["folder"] or p.folder or None
+        folder = t["folder"] or (p.folder if not t.get("stage") else None) or None
+        stages = []
+        for i, s in enumerate(t.get("stages") or []):
+            f = s["folder"] or (p.folder if i == t.get("stage", 0) else None)
+            stages.append({k2: s[k2] for k2 in ("name", "cycles", "format")} | {"saves": saved_loops(Path(f)) if f else []})
+            if f and i:
+                folder = f   # the drift of the last pass that has saved something
         return {"id": t["id"], "status": t["status"], "error": t["error"], "fraction": p.fraction(),
                 "cycle": p.cycle, "cycle_to": p.cycle_to, "cycles": t["cycles"], "frames": t["frames"],
                 "stopping": t["status"] in ("waiting", "running") and t["controls"].stop_requested,
@@ -2050,7 +2128,8 @@ class App:
                 "seconds": t.get("seconds", round(time.time() - t["started"], 1)),
                 "saves": saved_loops(Path(folder)) if folder else [],
                 "drift": drift_read(Path(folder)) if folder else {},
-                "before": str(self.state_dir / "try" / t["id"] / "src")}   # the frames as they were
+                "before": str(self.state_dir / "try" / t["id"] / "src"),   # the frames as they were
+                "stages": stages, "stage": t.get("stage", 0)}
 
     def api_try_cancel(self, body):
         t = self.tries.get(body.get("id", ""))
@@ -2143,6 +2222,20 @@ class App:
         src = str(Path(body["source"]).expanduser())
         out = str(Path(body["out"]).expanduser())
         self.source_info(src)
+        chain = body.get("chain") or []   # [{recipe, at_cycle}]: each runs on the output of the one before
+        for k, c in enumerate(chain, 2):
+            try:
+                Recipe.from_dict(c["recipe"])
+            except Exception as e:  # noqa: BLE001
+                raise ValueError(f"pass {k} of the chain: {e}") from None
+        prev_r = Recipe.from_dict(body["recipe"])
+        for k, c in enumerate(chain, 2):
+            at = c.get("at_cycle")
+            if at is not None and (not isinstance(at, int) or at not in prev_r.save_points()):
+                raise ValueError(f"pass {k} of the chain runs on cycle {at} of the pass before it, which "
+                                 f"doesn't save there (it saves at {', '.join(map(str, prev_r.save_points()[:12]))}"
+                                 f"{'…' if len(prev_r.save_points()) > 12 else ''})")
+            prev_r = Recipe.from_dict(c["recipe"])
         Path(out).mkdir(parents=True, exist_ok=True)
         s = self.settings.read()
         s["source"], s["out"] = src, out
@@ -2156,6 +2249,9 @@ class App:
             self.queue._save()
         except Exception:  # noqa: BLE001  (only for the space note)
             pass
+        prev = job
+        for c in chain:
+            prev = self.queue.add(c["recipe"], "", out, None, after=prev["id"], at_cycle=c.get("at_cycle"))
         return job
 
     def api_queue_action(self, body):

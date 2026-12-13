@@ -344,7 +344,31 @@ in front of the command turns that off, `=1` fuses everything fusable.
     cycles.
   - **Quick try** runs the recipe on a few consecutive frames for a number
     of cycles right there (nothing queued; it shares the GPU with a running
-    pass) and shows the frames; click one for the viewer.
+    pass) and shows the frames; click one for the viewer. With a chain (below)
+    a menu beside it sets how far down the chain it goes: each pass runs on
+    the try's frames from the pass before, to the cycle the next one takes
+    over at; the last one tried runs the cycles set there (at most its own).
+    It shows a row of frames per pass, and the viewer has every pass's saves.
+  - **Then, on its output** (a chain): more passes, each run on a saved
+    loop of the pass before it, added like steps (↑ ↓, on / off, ⧉, ✕):
+    a preset, or "the recipe above, again". Each takes the last save of the
+    pass before it, or a cycle you choose. Estimate & queue adds this pass
+    and then each of them, linked: in the queue each one says whose output it
+    runs on, waits until that pass is done, then takes its saved loop as its
+    source (named after it, as "Load as input" does). If that pass stops or
+    fails, the rest wait: Continue it and they go on. Each is a pass of its
+    own (its own lead-in, loop size, finish, settings and results); the
+    presets are read when you queue. The chain is kept with the page.
+  - **+ cycle from a preset** adds a cycle that runs a whole preset: its
+    lead-in (from the frames as they come), as many of its cycles as you set
+    (at least one round of its pattern; its own cycles total to start
+    with), then its finish and landing. It hands the frames on wherever that
+    ends, and counts as one cycle toward the cycles total and the saves.
+    "Every time" runs it whenever the pattern gets to it; "once only" just
+    the first time (after that it hands the frames on as they are). The
+    preset is copied into the recipe (changing the preset later doesn't
+    change it); the colour hold and the other settings for a whole pass are
+    this pass's, and the cycle says when the preset was saved with others.
   - **on / off** on each step turns it off to try the recipe without it: the
     step stays (greyed, and kept in presets) but doesn't run, and the code,
     folder name, sizes and estimates are those of the recipe without it.
@@ -653,6 +677,18 @@ A recipe is a JSON file with three parts:
     running after it as it did then; untick "held (as made before)" to
     leave the holes alone, which makes a new folder), and cut & stretch
     with `"fill": "holes"`.
+- `{"op": "preset", "name": "soft", "recipe": {...}, "cycles": 40}` (Build's
+  "+ cycle from a preset"): a whole recipe as one cycle, alone in it: its
+  lead-in (its `"source"` is the pass's source; it starts from the frames
+  as they come), `cycles` of its cycles in its pattern (at least one round;
+  its `"loop"` is where its lead-in ends; ramps count its own cycles), then
+  its finish and its landing; the frames go on from wherever that ends.
+  `"once": true` runs it only the first time the pattern gets to it. The
+  pass's own settings for a whole pass (colour hold, rounding, light, past
+  black and white, alpha, output) are used, not the recipe's; its name and
+  its own `iterations` and `save_every` don't count for the code. A preset
+  can't be a cycle inside a preset cycle. On its own source, a preset cycle
+  makes the same pixels as that preset run for that many cycles.
 - `{"op": "resize", "method": "dpid", "width": 54, "lambda": 1.0}`: DPID,
   detail-preserving downscaling (keeps small highlights that stand out).
   `lambda` 0 = plain box filter; higher = more emphasis on standout pixels.
