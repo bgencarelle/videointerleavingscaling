@@ -347,7 +347,8 @@ in front of the command turns that off, `=1` fuses everything fusable.
     pass) and shows the frames; click one for the viewer. With a chain (below)
     a menu beside it sets how far down the chain it goes: each pass runs on
     the try's frames from the pass before, to the cycle the next one takes
-    over at; the last one tried runs the cycles set there (at most its own).
+    over at; the last one tried runs the cycles set there (at most its own),
+    and the box then says so ("cycles of the last one (grain)").
     It shows a row of frames per pass, and the viewer has every pass's saves.
   - **Then, on its output** (a chain): more passes, each run on a saved
     loop of the pass before it, added like steps (↑ ↓, on / off, ⧉, ✕):
@@ -359,6 +360,14 @@ in front of the command turns that off, `=1` fuses everything fusable.
     fails, the rest wait: Continue it and they go on. Each is a pass of its
     own (its own lead-in, loop size, finish, settings and results); the
     presets are read when you queue. The chain is kept with the page.
+    - With a chain set, the button says what it adds (**Estimate & queue +
+      2 passes…**), and loading another recipe (a preset, Recent, Results'
+      "Load its recipe", JSON) asks whether to keep the chain or clear it
+      (Undo brings a cleared one back).
+    - **stop it there**, beside a chosen cycle: the pass before stops once
+      it has saved that cycle, and this one starts at once, instead of
+      waiting for all its cycles. The queue says so on its row; Continue
+      runs the rest of it later.
   - **+ cycle from a preset** adds a cycle that runs a whole preset: its
     lead-in (from the frames as they come), as many of its cycles as you set
     (at least one round of its pattern; its own cycles total to start

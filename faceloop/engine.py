@@ -1491,6 +1491,7 @@ class Controls:
         self.stop_requested = False
         self.stop_after_save = False     # stop once the next save point is written (the queue's "Stop after next save")
         self.stopped_at_save = None      # the saved loop's folder name, when it stopped that way
+        self.stop_at_cycle = None        # stop once the save at this cycle is written (a chain's handoff)
 
     def pause(self):
         self._run.clear()
@@ -2886,7 +2887,8 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
                  + " · " + _fmt_split(tm, dt))
             progress.split = _fmt_split(tm, dt)
             a = b
-            if controls.stop_after_save and write and a < recipe.iterations:   # asked for: this save is enough for now
+            at_handoff = controls.stop_at_cycle is not None and a >= controls.stop_at_cycle
+            if (controls.stop_after_save or at_handoff) and write and a < recipe.iterations:   # asked for: this save is enough for now
                 controls.stopped_at_save = save_dir(folder, b, stem).name
                 _log(f"stopped after saving {controls.stopped_at_save}, as asked; continuing runs cycles "
                      f"{a + 1}–{recipe.iterations} from there")

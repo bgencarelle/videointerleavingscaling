@@ -322,7 +322,7 @@
     <h2>Quick try <small class="muted">a few frames, right here; nothing queued</small></h2>
     <div class="hint" style="margin-bottom:4px">Runs the recipe on a few frames spread through the source and shows them; leave cycles empty for all of them.</div>
     <div class="row"><input id="tryFrames" class="num" type="number" min="1" max="32" value="6" style="width:56px"> <span class="muted">frames ×</span>
-      <input id="tryCycles" class="num" type="number" min="1" max="1000" placeholder="all" style="width:72px" title="how many of the pass's cycles to try (at most its cycles total)"> <span class="muted">cycles</span>
+      <input id="tryCycles" class="num" type="number" min="1" max="1000" placeholder="all" style="width:72px" title="how many of the pass's cycles to try (at most its cycles total)"> <span class="muted" id="tryCyclesL">cycles</span>
       <select id="tryChain" class="small" style="display:none" title="how far down the chain the try goes: each pass runs to the cycle the next one takes over at; the last one tried runs the cycles set here"></select>
       <button id="tryGo">Try</button><button id="tryStop" class="small" style="display:none">Stop</button></div>
     <div id="tryNote" class="muted"></div>
@@ -1948,7 +1948,7 @@ function renderChain() {
   const names = Object.keys(PRESETS).sort((a, b) => a.localeCompare(b));
   el.innerHTML = CHAIN.map((c, i) => {
     const prev = chainPrev(i), pts = prev && prev.iterations ? savePoints(prev.iterations, prev.save_every) : [];
-    if (c.at != null && !pts.includes(c.at)) delete c.at;
+    if (c.at != null && !pts.includes(c.at)) { delete c.at; delete c.stop; }
     const pts2 = pts.length > 400 ? pts.slice(-400) : pts;
     const missing = c.preset && !PRESETS[c.preset];
     const k = 2 + CHAIN.slice(0, i).filter(x => !x.off).length;
@@ -1959,7 +1959,9 @@ function renderChain() {
       <span class="muted">on the output of ${esc(prev ? prev.label : "the pass before")} at</span>
       <select data-cat title="which of its saved loops this pass runs on">
         <option value="">its last save${pts.length ? ` (cycle ${pts.at(-1)})` : ""}</option>
-        ${pts2.slice(0, -1).map(c2 => `<option value="${c2}" ${c.at === c2 ? "selected" : ""}>cycle ${c2}</option>`).join("")}</select></div>
+        ${pts2.slice(0, -1).map(c2 => `<option value="${c2}" ${c.at === c2 ? "selected" : ""}>cycle ${c2}</option>`).join("")}</select>
+      ${c.at != null ? `<label class="muted" title="once ${esc(prev ? prev.label : "the pass before")} has saved cycle ${c.at}, it stops there and this pass starts; the rest of its cycles are left for Continue in the Queue">
+        <input type="checkbox" data-stop ${c.stop ? "checked" : ""}> stop it there</label>` : ""}</div>
       <span class="size"></span>
       <span class="btns"><button class="small" data-mv="-1" ${i === 0 ? "disabled" : ""}>↑</button>
       <button class="small" data-mv="1" ${i === CHAIN.length - 1 ? "disabled" : ""}>↓</button>
@@ -1970,7 +1972,8 @@ function renderChain() {
   el.querySelectorAll(".step").forEach(row => {
     const i = +row.dataset.i, c = CHAIN[i];
     $("[data-cp]", row).onchange = e => { c.preset = e.target.value; delete c.at; chainChanged(); };
-    $("[data-cat]", row).onchange = e => { if (e.target.value) c.at = +e.target.value; else delete c.at; chainChanged(); };
+    $("[data-cat]", row).onchange = e => { if (e.target.value) c.at = +e.target.value; else { delete c.at; delete c.stop; } chainChanged(); };
+    const st = $("[data-stop]", row); if (st) st.onchange = e => { if (e.target.checked) c.stop = true; else delete c.stop; chainChanged(); };
     row.querySelectorAll("[data-mv]").forEach(b => b.onclick = () => { const j = i + +b.dataset.mv; [CHAIN[i], CHAIN[j]] = [CHAIN[j], CHAIN[i]]; chainChanged(); });
     $("[data-off]", row).onclick = () => { if (c.off) delete c.off; else c.off = true; chainChanged(); };
     $("[data-dup]", row).onclick = () => { CHAIN.splice(i + 1, 0, {...c}); chainChanged(); };
@@ -1978,6 +1981,9 @@ function renderChain() {
   });
   $("#chainAdd").innerHTML = `<option value="">+ pass…</option><option value="(same)">the recipe above, again</option>`
     + names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+  const on = chainOn(), b = $("#estimate");
+  b.textContent = on.length ? `Estimate & queue + ${on.length} pass${on.length > 1 ? "es" : ""}…` : "Estimate & queue…";
+  b.title = on.length ? "queues this pass, then the chain below it: " + on.map(c => c.preset || "the recipe above, again").join(", ") : "";
   drawTryChain();
 }
 function chainChanged() { renderChain(); saveSession(); }
@@ -1989,6 +1995,15 @@ function drawTryChain() {
   const before = sel.dataset.n == null ? null : +sel.dataset.n;   // all of it, kept at all of it as passes are added
   sel.value = was !== "" && +was <= on.length && !(before != null && +was === before) ? was : String(on.length);
   sel.dataset.n = on.length;
+  tryCyclesText();
+}
+// down the chain, the cycles box is only for the last pass tried: the ones before it run to their handoff
+function tryCyclesText() {
+  const to = $("#tryChain").style.display === "none" ? 0 : +$("#tryChain").value || 0, on = chainOn();
+  const last = to ? (on[to - 1].preset || "the recipe above") : null;
+  $("#tryCyclesL").textContent = to ? `cycles of the last one (${last})` : "cycles";
+  $("#tryCycles").title = to ? `how many cycles pass ${to + 1} (${last}) runs; each pass before it runs to the cycle the next one takes over at`
+                             : "how many of the pass's cycles to try (at most its cycles total)";
 }
 async function chainRecipes() {   // the passes after this one, as the queue and the try take them
   const out = [];
@@ -1998,7 +2013,7 @@ async function chainRecipes() {   // the passes after this one, as the queue and
       try { rec = await api("/api/presets/load", {name: c.preset}); }
       catch (e) { throw new Error(`the chain's preset “${c.preset}”: ${e.message}`); }
     } else rec = recipe();
-    out.push({recipe: rec, ...(c.at != null ? {at_cycle: c.at} : {})});
+    out.push({recipe: rec, ...(c.at != null ? {at_cycle: c.at, ...(c.stop ? {stop_prev: true} : {})} : {})});
   }
   return out;
 }
@@ -2266,7 +2281,7 @@ function bind() {
   $("#addCyclePreset").onchange = async e => { const n = e.target.value; e.target.value = ""; if (n) await addPresetCycle(n); };
   $("#chainAdd").onchange = e => { const v = e.target.value; e.target.value = ""; if (!v) return;
     CHAIN.push(v === "(same)" ? {preset: ""} : {preset: v}); chainChanged(); };
-  $("#tryChain").onchange = saveSession;
+  $("#tryChain").onchange = () => { tryCyclesText(); saveSession(); };
   $("#addCycle").onclick = () => {
     const used = Object.keys(state.cycles); const name = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").find(c => !used.includes(c));
     if (!name) return;
@@ -2290,7 +2305,8 @@ function bind() {
   $("#recentLoad").onclick = async () => {
     const r = RECENT[+$("#recentList").value]; if (!r) return;
     try {
-      PRESET_LOADED = ""; loadRecipe(await api("/api/recent/load", {folder: r.folder}));
+      const rec = await api("/api/recent/load", {folder: r.folder}); await keepChain("that recipe");
+      PRESET_LOADED = ""; loadRecipe(rec);
       $("#recentMsg").textContent = `loaded the recipe of ${r.source}/${r.slug}_${r.code} (your source folder is unchanged)`;
     } catch (e) { $("#recentMsg").textContent = e.message; }
   };
@@ -2419,9 +2435,22 @@ function drawRecent() {
   if (sel) $("#recentList").value = sel;
 }
 
+// loading another recipe with a chain set: keep the chain, or clear it (Undo brings it back)
+async function keepChain(what) {
+  const on = chainOn();
+  if (!on.length) return;
+  const names = on.map(c => c.preset ? `“${c.preset}”` : "the recipe above, again (that will be the one loaded)");
+  const clear = await dialog("Keep the chain?", `<div style="max-width:60ch">Build has ${on.length} more pass${on.length > 1 ? "es" : ""} after this one:
+      ${esc(names.join(", "))}. Estimate &amp; queue adds ${on.length > 1 ? "them" : "it"} after ${esc(what)}.</div>`, "Clear the chain", "Keep it");
+  if (!clear) return;
+  const was = CHAIN.map(c => ({...c}));
+  CHAIN = []; chainChanged();
+  toast("Chain cleared", "Undo", () => { CHAIN = was; chainChanged(); });
+}
 async function loadPreset(n) {
   try {
-    const r = await api("/api/presets/load", {name: n}); PRESET_LOADED = n; loadRecipe(r); PRESET_NAME = state.name;
+    const r = await api("/api/presets/load", {name: n}); await keepChain(`“${n}”`);
+    PRESET_LOADED = n; loadRecipe(r); PRESET_NAME = state.name;
     $("#presetList").value = n; $("#presetMsg").textContent = `loaded "${n}"`;
   } catch (e) { $("#presetMsg").textContent = e.message; }
 }
@@ -2912,7 +2941,7 @@ async function loadQueue() {
       b += btn("up", "↑") + btn("down", "↓") + btn("remove", "Remove");
     }
     return `<tr><td><div class="slug" style="font-family:var(--mono);font-size:12px">${esc(j.name ? j.name + " · " : "")}${esc(j.slug)}</div><div class="muted">${j.iterations} cycles · added ${esc(when(j.created))}</div></td>
-      <td class="muted" style="font-family:var(--mono);font-size:11px">${j.chain ? `<span style="font-family:var(--sans,inherit)">${esc(chainText(j.chain))}</span><br>` : ""}${j.after ? `<span style="font-family:var(--sans,inherit)">↳ on the output of ${esc(j.after.name ?? "a pass no longer queued")}${j.after.at_cycle ? ` at cycle ${j.after.at_cycle}` : " (its last save)"}</span><br>` : ""}${esc(j.source)}<br>→ ${esc(j.out)}</td>
+      <td class="muted" style="font-family:var(--mono);font-size:11px">${j.chain ? `<span style="font-family:var(--sans,inherit)">${esc(chainText(j.chain))}</span><br>` : ""}${j.after ? `<span style="font-family:var(--sans,inherit)">↳ on the output of ${esc(j.after.name ?? "a pass no longer queued")}${j.after.at_cycle ? ` at cycle ${j.after.at_cycle}` : " (its last save)"}</span><br>` : ""}${j.stop_at ? `<span style="font-family:var(--sans,inherit)">stops at cycle ${j.stop_at}, where the next pass takes over (Continue runs the rest)</span><br>` : ""}${esc(j.source)}<br>→ ${esc(j.out)}</td>
       <td class="st-${j.status}"><b>${j.status}</b><div class="muted">${esc(j.message)}</div></td>
       <td>${bar}</td><td style="white-space:nowrap">${b}</td></tr>`;
   }).join("") || `<tr><td colspan="5" class="muted">Nothing queued. Build a pass and press “Estimate & queue…”.</td></tr>`;
@@ -3091,7 +3120,7 @@ function renderResults() {
       ${p.trimmed && p.trimmed.examples.length ? `<div class="desc" style="margin-top:6px">kept frames from its last saved loop:</div><div class="strip">${p.trimmed.examples.map(e =>
         `<a href="${fileUrl(e)}" target="_blank"><img loading="lazy" style="width:auto;height:120px;margin:0" src="${thumbUrl(e, 360)}" alt="example frame ${esc(e.split("/").pop())}"></a>`).join("")}</div>` : p.sample ? `<div class="desc" style="margin-top:6px">last saved frame:</div><a href="${fileUrl(p.sample)}" target="_blank"><img class="sample" loading="lazy" src="${thumbUrl(p.sample, 640)}"></a>` : ""}
     </div>`).join("") || `<div class="muted">No passes here yet.</div>`;
-  document.querySelectorAll("[data-use]").forEach(b => b.onclick = () => { PRESET_LOADED = ""; loadRecipe(RESULTS[+b.dataset.use].recipe); showTab("build"); });
+  document.querySelectorAll("[data-use]").forEach(b => b.onclick = async () => { await keepChain("its recipe"); PRESET_LOADED = ""; loadRecipe(RESULTS[+b.dataset.use].recipe); showTab("build"); });
   document.querySelectorAll("[data-preset]").forEach(b => b.onclick = async () => {
     const p = RESULTS[+b.dataset.preset];
     await saveNewPreset(p.recipe, p.name || p.slug.slice(0, 60), p.ident);
@@ -3255,7 +3284,7 @@ function bindRecipeTools() {
     try { r = JSON.parse($("#jsonText").value); } catch (e) { $("#jsonErr").textContent = "not valid JSON: " + e.message; return; }
     if (!r || !r.lead_in || !r.cycles || !r.pattern) { $("#jsonErr").textContent = "needs at least lead_in, cycles and pattern"; return; }
     r.iterations = r.iterations || 1; r.save_every = r.save_every || r.iterations;
-    loadRecipe(r); $("#jsonDlg").close();
+    $("#jsonDlg").close(); keepChain("that recipe").then(() => loadRecipe(r));
   };
 }
 function bindTry() {

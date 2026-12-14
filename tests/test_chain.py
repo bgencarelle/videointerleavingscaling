@@ -34,6 +34,25 @@ def test_a_chain_runs_each_pass_on_the_one_before(server):  # noqa: F811
     assert "chained_from" in ident
 
 
+def test_a_chain_can_stop_the_pass_before_at_the_handoff(server):  # noqa: F811
+    call, src, out, app = server
+    first = call("/api/queue/add", {"recipe": RECIPE, "source": str(src), "out": str(out),
+                                    "chain": [{"recipe": SECOND, "at_cycle": 3, "stop_prev": True}]})
+    jobs = call("/api/queue")["jobs"]
+    two = jobs[-1]
+    assert jobs[-2]["stop_at"] == 3
+    assert _wait(call, two["id"], {"done", "failed"}, timeout=120)["status"] == "done"
+    one = app.queue.find(first["id"])
+    assert one["status"] == "stopped" and one["handed_off"] and "handoff" in one["message"]
+    saves = save_dirs(Path(one["folder"]))
+    assert sorted(saves) == [3]                                         # no further than it was needed
+    assert app.queue.find(two["id"])["source"] == str(saves[3])
+    call("/api/queue/action", {"id": first["id"], "action": "requeue"})   # Continue: the rest of it
+    done = _wait(call, first["id"], {"done", "failed"}, timeout=120)
+    assert done["status"] == "done" and "stop_at" not in app.queue.find(first["id"])
+    assert sorted(save_dirs(Path(one["folder"]))) == [3, 6]
+
+
 def test_a_chained_pass_waits_while_the_one_before_isnt_done(server):  # noqa: F811
     call, src, out, app = server
     with app.queue.lock:

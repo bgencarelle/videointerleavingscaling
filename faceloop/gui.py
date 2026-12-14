@@ -531,10 +531,12 @@ class Queue:
         self.store.write(self.jobs)
 
     def add(self, recipe: dict, source: str, out: str, estimate: dict | None,
-            after: str | None = None, at_cycle: int | None = None) -> dict:
+            after: str | None = None, at_cycle: int | None = None, stop_at: int | None = None) -> dict:
         """after: the id of the pass whose output this one runs on (a chain):
         it waits for that pass to be done, then takes its saved loop at
-        at_cycle (None: its last) as its source."""
+        at_cycle (None: its last) as its source. stop_at: this pass stops once
+        it has saved that cycle, where the next one takes over (the rest of it
+        is left for Continue)."""
         r = Recipe.from_dict(recipe)
         chain = None
         if source:   # a saved loop of an earlier pass: the names it came through, for showing
@@ -547,6 +549,8 @@ class Queue:
                "status": "queued", "created": _now(), "message": "", "estimate": estimate,
                "folder": None, "started": None, "finished": None,
                **({"after": after, "at_cycle": at_cycle} if after else {})}
+        if stop_at:
+            job["stop_at"] = stop_at
         with self.lock:
             self.jobs.append(job)
             self._save()
@@ -594,6 +598,8 @@ class Queue:
             elif what == "requeue" and j["status"] in ("stopped", "failed", "done"):
                 j["status"] = "queued"
                 j["message"] = ""
+                j.pop("stop_at", None)   # Continue after the handoff: the rest of it, this time
+                j.pop("handed_off", None)
                 self.wake.set()
             elif what == "remove" and not running:
                 self.removed.append((self.jobs.index(j), j))   # Undo puts it back where it was
@@ -616,6 +622,8 @@ class Queue:
                                        "estimate", "folder", "started", "finished")}
                 if j.get("chain"):
                     d["chain"] = j["chain"]
+                if j.get("stop_at"):
+                    d["stop_at"] = j["stop_at"]
                 if j.get("after"):   # a chain: the pass it runs on, by name (it may be gone)
                     prev = next((p for p in self.jobs if p["id"] == j["after"]), None)
                     d["after"] = {"id": j["after"], "at_cycle": j.get("at_cycle"),
@@ -666,7 +674,7 @@ class Queue:
         why = None
         if prev is None:
             why = "waits for the pass it runs on, which isn't in the queue any more (Undo brings it back)"
-        elif prev["status"] != "done":
+        elif prev["status"] != "done" and not (prev["status"] == "stopped" and prev.get("handed_off")):
             nm = prev["recipe"].get("name") or prev["recipe"].get("slug", "")
             why = (f"waits for {nm} to finish" if prev["status"] in ("queued", "running", "paused")
                    else f"waits for {nm}, which is {prev['status']}: Continue it, and this runs after")
@@ -695,6 +703,7 @@ class Queue:
                 self.wake.clear()
                 continue
             ctl, prog = Controls(), Progress()
+            ctl.stop_at_cycle = job.get("stop_at")   # a chain's handoff: the next pass needs no more of it
             with self.lock:
                 self.current, self.controls, self.progress = job, ctl, prog
                 job["status"], job["started"], job["message"] = "running", _now(), ""
@@ -717,7 +726,12 @@ class Queue:
                 with self.lock:
                     job["folder"] = str(res.folder)
                     job["status"] = "stopped" if res.stopped else "done"
-                    job["message"] = (f"stopped after saving {ctl.stopped_at_save}, as asked; Continue runs the rest"
+                    handoff = bool(res.stopped and ctl.stopped_at_save and job.get("stop_at") and not ctl.stop_after_save)
+                    if handoff:
+                        job["handed_off"] = True
+                    job["message"] = (f"stopped at the handoff, after saving {ctl.stopped_at_save}: the next pass "
+                                      "runs on it; Continue runs the rest of this one" if handoff else
+                                      f"stopped after saving {ctl.stopped_at_save}, as asked; Continue runs the rest"
                                       if res.stopped and ctl.stopped_at_save else
                                       "stopped; requeue to continue" if res.stopped
                                       else f"done in {_fmt_secs(res.seconds)}")
@@ -2301,7 +2315,7 @@ class App:
         src = str(Path(body["source"]).expanduser())
         out = str(Path(body["out"]).expanduser())
         self.source_info(src)
-        chain = body.get("chain") or []   # [{recipe, at_cycle}]: each runs on the output of the one before
+        chain = body.get("chain") or []   # [{recipe, at_cycle, stop_prev}]: each runs on the output of the one before
         for k, c in enumerate(chain, 2):
             try:
                 Recipe.from_dict(c["recipe"])
@@ -2320,7 +2334,8 @@ class App:
         s["source"], s["out"] = src, out
         self.settings.write(s)
         self.remember_out(out)
-        job = self.queue.add(body["recipe"], src, out, body.get("estimate"))
+        stops = [c.get("at_cycle") if c.get("stop_prev") else None for c in chain] + [None]   # each pass's handoff
+        job = self.queue.add(body["recipe"], src, out, body.get("estimate"), stop_at=stops[0])
         try:
             info = self.source_info(src)
             job["work_bytes"] = work_bytes(Recipe.from_dict(body["recipe"]), Size(info["width"], info["height"]),
@@ -2329,8 +2344,9 @@ class App:
         except Exception:  # noqa: BLE001  (only for the space note)
             pass
         prev = job
-        for c in chain:
-            prev = self.queue.add(c["recipe"], "", out, None, after=prev["id"], at_cycle=c.get("at_cycle"))
+        for k, c in enumerate(chain, 1):
+            prev = self.queue.add(c["recipe"], "", out, None, after=prev["id"], at_cycle=c.get("at_cycle"),
+                                  stop_at=stops[k])
         return job
 
     def api_queue_action(self, body):
