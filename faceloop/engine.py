@@ -2301,9 +2301,11 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
              progress: Progress | None = None, controls: Controls | None = None,
              on_contact: Callable | None = None, log: Callable[[str], None] | None = None,
              write: bool = True, contact: bool = True, gpu_lock=None,
-             step_sheets: bool = False, sheet_frames: int = 3) -> PassResult:
+             step_sheets: bool = False, sheet_frames: int = 3, lossless_at=()) -> PassResult:
     """gpu_lock: held around each GPU stretch (lead-in, one cycle, one finish),
-    so another thread (the GUI's estimate) can use the GPU in between."""
+    so another thread (the GUI's estimate) can use the GPU in between.
+    lossless_at: cycles whose saves are written losslessly whatever the
+    recipe's format (a chain's handoff: the next pass starts from them)."""
     source = Path(source)
     out_root = Path(out_root)
     device = device or pick_device()
@@ -2788,6 +2790,7 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
             cdir, drift_futs = None, []
             if write:
                 cdir = save_dir(folder, b, stem)
+                out_opts = {**recipe.output, "lossless": True} if b in lossless_at else recipe.output
                 cdir.mkdir(exist_ok=True)
             try:
                 nxt = read(a, first)
@@ -2819,7 +2822,7 @@ def _run_pass(recipe: Recipe, source: Path, out_root: Path, *,
                                 if p.stem in sampled:
                                     recorder.keep_saved(b, p.stem, img.copy())
                                 cf.append(pool.submit(save_frame, cdir / (p.stem + "." + recipe.output.get("format", "webp")),
-                                                      img, icc, recipe.output))
+                                                      img, icc, out_opts))
                                 progress.images_saved += 1
                             futs.extend(cf)
                             inflight.append((u8.nbytes, cf))

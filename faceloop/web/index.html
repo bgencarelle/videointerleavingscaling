@@ -98,6 +98,9 @@
   .bar i { display: block; height: 100%; background: var(--accent); }
   .st-running { color: var(--accent); } .st-done { color: var(--ok); } .st-failed { color: var(--bad); } .st-paused, .st-stopped { color: var(--dim); }
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--cardw, 520px), 1fr)); gap: 14px; }
+  tr.qchain td { border-top: 2px solid var(--accent, #c90); padding-top: 10px; background: rgba(255,255,255,.03); }
+  tr.inchain td:first-child { border-left: 3px solid var(--accent, #c90); padding-left: 10px; }
+  tr.inchain td { background: rgba(255,255,255,.03); }
   .cards.tree { display: flex; flex-direction: column; }
   .cards.tree .card { width: min(100%, calc(var(--cardw, 520px) * 1.6)); box-sizing: border-box; }
   .card .made { font-size: 12px; margin-top: 4px; }
@@ -202,7 +205,8 @@
     <h2>Cycles <small class="muted">each one starts where the previous one ended (the first one at the loop size)</small></h2>
     <div id="cycles"></div>
     <div class="row"><button class="small" id="addCycle">+ cycle</button>
-      <select class="small" id="addCyclePreset" title="a cycle that runs a whole preset: its lead-in, its cycles, its finish"><option value="">+ cycle from a preset…</option></select></div>
+      <select class="small" id="addCyclePreset" title="a cycle inside this pass that runs a whole preset: its lead-in, its cycles, its finish; for a pass of its own after this one, use the Chain below"><option value="">+ cycle from a preset…</option></select>
+      <span class="muted">(inside this pass; a separate pass after it is the Chain, below)</span></div>
     <div class="row"><label class="f">Pattern</label>
       <input id="pattern" style="width:300px" title="runs of cycles: a count, then the cycle's name">
       <span class="muted" id="patternView"></span></div>
@@ -239,10 +243,14 @@
     <div class="hint">With the alpha kept, every step still works on the colour, as always; the see-through parts follow each step's size (hard-pixel resizes copy them exactly, everything else scales them smoothly), the colour hold leaves out what's less than half visible (or what you set under the hold), and the saved frames have the alpha (WebP keeps it exact beside the lossy colour). Transparent gaps add to it anywhere; steps after them soften their edges. The folder name says <b>rgba</b> when a pass keeps an alpha. Dropped: the alpha is ignored, as passes always did.</div>
    </section>
    <section>
-    <h2>Then, on its output <small class="muted">more passes, each run on a saved loop of the pass before it</small></h2>
+    <h2>Chain: more passes after this one <small class="muted">each a pass of its own (own folder and results), run on a saved loop of the one before</small></h2>
     <div class="steps" id="chain"></div>
-    <div class="row"><select id="chainAdd" class="small" title="add a pass that runs on the output of the one before it"><option value="">+ pass…</option></select></div>
-    <div class="hint">A chain: Estimate &amp; queue adds this pass, then each one here, in order. Each waits in the queue for the pass before it to be done, then runs on its saved loop: the last one, or the cycle you choose. If the pass before it stops or fails, it waits (Continue that one and the rest go on). Each is a pass of its own, with its own lead-in, loop size, finish and settings, and its own results; the presets are read when you queue. Quick try can run down the chain too.</div>
+    <div class="row"><select id="chainAdd" class="small" title="add a pass that runs on the output of the one before it"><option value="">+ pass…</option></select>
+      <span style="flex:1"></span>
+      <select id="chainSaved" class="small" aria-label="saved chain" title="chains you saved: Load puts one here in place of this one"></select>
+      <button class="small" id="chainLoad">Load</button><button class="small" id="chainDel" title="delete the saved chain chosen">Delete…</button>
+      <button class="small" id="chainSave" title="keep this chain under a name, to load later after any recipe">Save chain…</button></div>
+    <div class="hint">Not the same as “+ cycle from a preset” above, which runs a preset <i>inside</i> this pass, as one of its cycles. A chain: Estimate &amp; queue adds this pass, then each one here, in order. A pass can be a preset, “the recipe above, again”, or a copy of the recipe on Build as it is now (it stays as it was when added). The pass each one hands over at is saved losslessly, so a link adds no compression of its own. Each waits in the queue for the pass before it to be done, then runs on its saved loop: the last one, or the cycle you choose. If the pass before it stops or fails, it waits (Continue that one and the rest go on). Each is a pass of its own, with its own lead-in, loop size, finish and settings, and its own results; the presets are read when you queue. Quick try can run down the chain too.</div>
    </section>
 
    <section>
@@ -330,7 +338,8 @@
    </section>
    <section>
     <h2>Recent <small class="muted">finished passes, from catalog.csv</small></h2>
-    <div class="row"><select id="recentList" aria-label="finished pass" style="flex:1;min-width:0"></select><button id="recentLoad">Load</button></div>
+    <div class="row"><select id="recentList" aria-label="finished pass" style="flex:1;min-width:0"></select><button id="recentLoad">Load</button>
+      <button id="folderLoad" title="load the recipe of a finished pass from its folder, anywhere: the pass folder, one of its saved loops, or an exported loop">From a folder…</button></div>
     <div class="muted" id="recentMsg"></div>
    </section>
    <section>
@@ -1936,6 +1945,7 @@ function chainPrev(i) {   // the pass before entry i (the last one on), as {iter
   for (let j = i - 1; j >= 0; j--) {
     const c = CHAIN[j];
     if (c.off) continue;
+    if (c.recipe) return {iterations: c.recipe.iterations, save_every: c.recipe.save_every, label: linkName(c)};
     if (!c.preset) return {iterations: state.iterations, save_every: state.save_every, label: "this recipe again"};
     const p = PRESETS[c.preset];
     return p ? {iterations: p.iterations, save_every: p.save_every, label: c.preset} : null;
@@ -1943,6 +1953,7 @@ function chainPrev(i) {   // the pass before entry i (the last one on), as {iter
   return {iterations: state.iterations, save_every: state.save_every, label: "the pass above"};
 }
 const chainOn = () => CHAIN.filter(c => !c.off);
+const linkName = (c, again = "the recipe above, again") => c.recipe ? `copy of ${c.recipe.name || "Build"}` : (c.preset || again);
 function renderChain() {
   const el = $("#chain"); if (!el) return;
   const names = Object.keys(PRESETS).sort((a, b) => a.localeCompare(b));
@@ -1953,8 +1964,9 @@ function renderChain() {
     const missing = c.preset && !PRESETS[c.preset];
     const k = 2 + CHAIN.slice(0, i).filter(x => !x.off).length;
     return `<div class="step${c.off ? " off" : ""}" data-i="${i}"><span class="n">${c.off ? "–" : k}</span><div class="ctl">
-      <select data-cp>${missing ? `<option selected value="${esc(c.preset)}">“${esc(c.preset)}” (no such preset now)</option>` : ""}
-        <option value="" ${!c.preset ? "selected" : ""}>the recipe above, again</option>
+      <select data-cp>${c.recipe ? `<option selected value="(copy)">${esc(linkName(c))} (as it was when added)</option>` : ""}${missing ? `<option selected value="${esc(c.preset)}">“${esc(c.preset)}” (no such preset now)</option>` : ""}
+        <option value="" ${!c.preset && !c.recipe ? "selected" : ""}>the recipe above, again</option>
+        <option value="(build)">a copy of the recipe on Build now</option>
         ${names.map(n => `<option value="${esc(n)}" ${c.preset === n ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>
       <span class="muted">on the output of ${esc(prev ? prev.label : "the pass before")} at</span>
       <select data-cat title="which of its saved loops this pass runs on">
@@ -1971,7 +1983,12 @@ function renderChain() {
   }).join("") || `<div class="muted">nothing after this pass</div>`;
   el.querySelectorAll(".step").forEach(row => {
     const i = +row.dataset.i, c = CHAIN[i];
-    $("[data-cp]", row).onchange = e => { c.preset = e.target.value; delete c.at; chainChanged(); };
+    $("[data-cp]", row).onchange = e => {
+      const v = e.target.value; if (v === "(copy)") return;
+      delete c.recipe; delete c.at; delete c.stop;
+      if (v === "(build)") { c.preset = ""; c.recipe = recipe(); } else c.preset = v;
+      chainChanged();
+    };
     $("[data-cat]", row).onchange = e => { if (e.target.value) c.at = +e.target.value; else { delete c.at; delete c.stop; } chainChanged(); };
     const st = $("[data-stop]", row); if (st) st.onchange = e => { if (e.target.checked) c.stop = true; else delete c.stop; chainChanged(); };
     row.querySelectorAll("[data-mv]").forEach(b => b.onclick = () => { const j = i + +b.dataset.mv; [CHAIN[i], CHAIN[j]] = [CHAIN[j], CHAIN[i]]; chainChanged(); });
@@ -1979,19 +1996,38 @@ function renderChain() {
     $("[data-dup]", row).onclick = () => { CHAIN.splice(i + 1, 0, {...c}); chainChanged(); };
     $("[data-del]", row).onclick = () => { CHAIN.splice(i, 1); chainChanged(); };
   });
-  $("#chainAdd").innerHTML = `<option value="">+ pass…</option><option value="(same)">the recipe above, again</option>`
+  $("#chainAdd").innerHTML = `<option value="">+ pass…</option><option value="(same)">the recipe above, again</option><option value="(build)">a copy of the recipe on Build now</option>`
     + names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
   const on = chainOn(), b = $("#estimate");
   b.textContent = on.length ? `Estimate & queue + ${on.length} pass${on.length > 1 ? "es" : ""}…` : "Estimate & queue…";
-  b.title = on.length ? "queues this pass, then the chain below it: " + on.map(c => c.preset || "the recipe above, again").join(", ") : "";
+  b.title = on.length ? "queues this pass, then the chain below it: " + on.map(c => linkName(c)).join(", ") : "";
   drawTryChain();
 }
 function chainChanged() { renderChain(); saveSession(); }
+let SAVED_CHAINS = {}, LAST_RECIPE_DIR = "";
+async function loadChains(sel) {
+  try { SAVED_CHAINS = (await api("/api/chains")).chains || {}; } catch (e) { SAVED_CHAINS = {}; }
+  const names = Object.keys(SAVED_CHAINS);
+  $("#chainSaved").innerHTML = names.length ? names.map(n => `<option value="${esc(n)}">${esc(n)} (${SAVED_CHAINS[n].length} pass${SAVED_CHAINS[n].length > 1 ? "es" : ""})</option>`).join("")
+    : `<option value="">no saved chains</option>`;
+  if (sel) $("#chainSaved").value = sel;
+  $("#chainLoad").disabled = $("#chainDel").disabled = !names.length;
+}
+async function saveChain() {
+  if (!CHAIN.length) { say("There's no chain to save: add a pass first."); return; }
+  let name = CHAIN.map(c => linkName(c, "again")).join("+").slice(0, 60), replace = false;
+  for (;;) {
+    name = await askText("Save the chain as", name); if (!name) return;
+    if (SAVED_CHAINS[name] && !(replace = await ask(`There's already a chain called “${name}”. Replace it?`, "Replace", true))) continue;
+    try { const r = await api("/api/chains/save", {name, links: CHAIN, replace}); toast(`Saved the chain “${r.name}”`); loadChains(r.name); return; }
+    catch (e) { await say(e.message); }
+  }
+}
 function drawTryChain() {
   const sel = $("#tryChain"), on = chainOn(), was = sel.value;
   sel.style.display = on.length ? "" : "none";
   sel.innerHTML = `<option value="0">this pass only</option>` + on.map((c, i) =>
-    `<option value="${i + 1}">down the chain to pass ${i + 2} (${esc(c.preset || "the recipe above")})</option>`).join("");
+    `<option value="${i + 1}">down the chain to pass ${i + 2} (${esc(linkName(c, "the recipe above"))})</option>`).join("");
   const before = sel.dataset.n == null ? null : +sel.dataset.n;   // all of it, kept at all of it as passes are added
   sel.value = was !== "" && +was <= on.length && !(before != null && +was === before) ? was : String(on.length);
   sel.dataset.n = on.length;
@@ -2000,7 +2036,7 @@ function drawTryChain() {
 // down the chain, the cycles box is only for the last pass tried: the ones before it run to their handoff
 function tryCyclesText() {
   const to = $("#tryChain").style.display === "none" ? 0 : +$("#tryChain").value || 0, on = chainOn();
-  const last = to ? (on[to - 1].preset || "the recipe above") : null;
+  const last = to ? linkName(on[to - 1], "the recipe above") : null;
   $("#tryCyclesL").textContent = to ? `cycles of the last one (${last})` : "cycles";
   $("#tryCycles").title = to ? `how many cycles pass ${to + 1} (${last}) runs; each pass before it runs to the cycle the next one takes over at`
                              : "how many of the pass's cycles to try (at most its cycles total)";
@@ -2009,7 +2045,8 @@ async function chainRecipes() {   // the passes after this one, as the queue and
   const out = [];
   for (const c of chainOn()) {
     let rec;
-    if (c.preset) {
+    if (c.recipe) rec = c.recipe;
+    else if (c.preset) {
       try { rec = await api("/api/presets/load", {name: c.preset}); }
       catch (e) { throw new Error(`the chain's preset “${c.preset}”: ${e.message}`); }
     } else rec = recipe();
@@ -2280,7 +2317,23 @@ function bind() {
   $("#leadNone").onclick = () => { state.lead_in.length = 0; render(); };
   $("#addCyclePreset").onchange = async e => { const n = e.target.value; e.target.value = ""; if (n) await addPresetCycle(n); };
   $("#chainAdd").onchange = e => { const v = e.target.value; e.target.value = ""; if (!v) return;
-    CHAIN.push(v === "(same)" ? {preset: ""} : {preset: v}); chainChanged(); };
+    CHAIN.push(v === "(same)" ? {preset: ""} : v === "(build)" ? {preset: "", recipe: recipe()} : {preset: v}); chainChanged(); };
+  $("#chainSave").onclick = saveChain;
+  $("#chainLoad").onclick = async () => {
+    const n = $("#chainSaved").value, links = SAVED_CHAINS[n]; if (!links) return;
+    if (chainOn().length && !await ask(`Put the saved chain “${n}” in place of the chain here?`, "Load it")) return;
+    const was = CHAIN.map(c => ({...c}));
+    CHAIN = links.map(c => ({...c})); chainChanged();
+    const gone = CHAIN.filter(c => c.preset && !PRESETS[c.preset]).map(c => c.preset);
+    if (gone.length) say(`The chain “${n}” uses presets that aren't here now: ${gone.join(", ")}. Choose others for those passes before queueing.`);
+    else toast(`Loaded the chain “${n}”`, "Undo", () => { CHAIN = was; chainChanged(); });
+  };
+  $("#chainDel").onclick = async () => {
+    const n = $("#chainSaved").value; if (!n || !SAVED_CHAINS[n]) return;
+    if (!await ask(`Delete the saved chain “${n}”? (The chain on Build stays.)`, "Delete", true)) return;
+    try { await api("/api/chains/delete", {name: n}); } catch (e) { say(e.message); }
+    loadChains();
+  };
   $("#tryChain").onchange = () => { tryCyclesText(); saveSession(); };
   $("#addCycle").onclick = () => {
     const used = Object.keys(state.cycles); const name = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").find(c => !used.includes(c));
@@ -2311,6 +2364,15 @@ function bind() {
     } catch (e) { $("#recentMsg").textContent = e.message; }
   };
   $("#recentList").onfocus = loadRecent;
+  $("#folderLoad").onclick = async () => {
+    const f = await pickFolder("A finished pass's folder", LAST_RECIPE_DIR || $("#out").value.trim()); if (!f) return;
+    LAST_RECIPE_DIR = f;
+    try {
+      const r = await api("/api/recipe/from_folder", {folder: f}); await keepChain("that recipe");
+      PRESET_LOADED = ""; loadRecipe(r.recipe);
+      $("#recentMsg").textContent = `loaded the recipe of ${r.folder}${r.kind === "pass" ? "" : ` (from ${r.kind === "export" ? "an exported loop" : "one of its saved loops"})`} (your source folder is unchanged)`;
+    } catch (e) { $("#recentMsg").textContent = e.message; }
+  };
   document.querySelectorAll("header nav button").forEach(b => b.onclick = () => showTab(b.dataset.tab));
   $("#resLoad").onclick = loadResults;
   $("#resPick").onclick = async () => { const p = await pickFolder("Output folder", $("#resOut").value.trim()); if (p) { $("#resOut").value = p; loadResults(); } };
@@ -2439,7 +2501,7 @@ function drawRecent() {
 async function keepChain(what) {
   const on = chainOn();
   if (!on.length) return;
-  const names = on.map(c => c.preset ? `“${c.preset}”` : "the recipe above, again (that will be the one loaded)");
+  const names = on.map(c => c.preset ? `“${c.preset}”` : c.recipe ? linkName(c) : "the recipe above, again (that will be the one loaded)");
   const clear = await dialog("Keep the chain?", `<div style="max-width:60ch">Build has ${on.length} more pass${on.length > 1 ? "es" : ""} after this one:
       ${esc(names.join(", "))}. Estimate &amp; queue adds ${on.length > 1 ? "them" : "it"} after ${esc(what)}.</div>`, "Clear the chain", "Keep it");
   if (!clear) return;
@@ -2679,10 +2741,10 @@ async function roundOk() {
   return pick !== null;
 }
 
-async function queueIt(estimate) {
+async function queueIt(estimate, chain = null) {
   const src = $("#src").value.trim(), out = $("#out").value.trim();
   try {
-    const chain = await chainRecipes();
+    chain = chain || await chainRecipes();
     await api("/api/queue/add", {recipe: recipe(), source: src, out, estimate, ...(chain.length ? {chain} : {})});
     if (window.Notification && Notification.permission === "default") Notification.requestPermission().catch(() => {});
     showTab("queue");
@@ -2704,9 +2766,13 @@ async function estimateAndQueue() {
   const cancel = async () => { done = true; if (eid) await api("/api/estimate/cancel", {id: eid}).catch(() => {}); d.close(); };
   $("#dlgCancel").onclick = cancel;
   d.oncancel = cancel;  // Escape key
-  $("#dlgNoEst").onclick = async () => { await cancel(); queueIt(null); };
+  $("#dlgNoEst").onclick = async () => { await cancel(); queueIt(null, chain.length ? chain : null); };
   d.showModal();
-  try { eid = (await api("/api/estimate/start", {recipe: recipe(), source: src, out: $("#out").value.trim()})).id; }
+  let chain = [];
+  try {
+    chain = await chainRecipes();
+    eid = (await api("/api/estimate/start", {recipe: recipe(), source: src, out: $("#out").value.trim(), ...(chain.length ? {chain} : {})})).id;
+  }
   catch (e) { $("#dlgTitle").textContent = "Couldn't estimate"; $("#dlgBody").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
   let st;
   while (!done) {
@@ -2722,7 +2788,7 @@ async function estimateAndQueue() {
     $("#dlgTitle").textContent = "Couldn't estimate";
     $("#dlgBody").innerHTML = `<div class="err">${esc(st.error)}</div><div class="row" style="margin-top:10px">${noEst}
       <button id="dlgLog">Show the log</button></div>`;
-    $("#dlgNoEst").onclick = () => { d.close(); queueIt(null); };
+    $("#dlgNoEst").onclick = () => { d.close(); queueIt(null, chain.length ? chain : null); };
     $("#dlgLog").onclick = () => { d.close(); showTab("log"); };
     $("#dlgCancel").onclick = () => d.close();
     return;
@@ -2744,12 +2810,19 @@ async function estimateAndQueue() {
       <span>Saved at</span><span>${esc(est.saved_size || est.size)}</span>
     </div>
     ${(est.notes || []).map(n => `<div class="muted" style="margin-top:8px">${esc(n)}</div>`).join("")}
-    ${chainOn().length ? `<div class="muted" style="margin-top:8px">Then ${chainOn().length} more pass${chainOn().length > 1 ? "es" : ""} of the chain (${esc(chainOn().map(c => c.preset || "the recipe above").join(" → "))}), each queued to run on the output of the one before; their time and disk aren't in this estimate.</div>` : ""}
+    ${est.chain ? `<div style="margin-top:12px"><b>The whole chain: ${esc(est.total_text)}</b>, ${esc(est.total_disk_text)} on disk</div>
+      <table style="margin-top:4px">${est.chain.map((x, i) => `<tr><td class="muted">${i + 1}</td><td>${esc(x.name)}</td>
+        <td class="muted">on ${esc(x.size)}${x.stops_at ? `, stops at cycle ${x.stops_at}` : ""}</td>
+        <td style="text-align:right">${esc(x.est_text)}</td><td style="text-align:right" class="muted">${esc(x.disk_text)}</td></tr>`).join("")}</table>
+      <div class="muted" style="margin-top:4px">Each later pass is timed on the source's frames scaled to the size the pass before it saves at (its own frames aren't made yet), so its time is close but its disk use only a guess. The figures above are for this pass.</div>` : ""}
     ${est.steps && est.steps.length ? `<div class="muted" style="margin-top:12px">where one cycle's time goes</div>
       <table style="margin-top:4px">${est.steps.map(s => `<tr><td class="muted">${esc(s.where)}</td><td>${esc(s.step)}</td>
         <td style="text-align:right;font-family:var(--mono)">${s.ms.toFixed(2)} ms</td>
         <td style="width:120px"><div class="bar" style="width:110px"><i style="width:${(s.share * 100).toFixed(0)}%"></i></div></td></tr>`).join("")}</table>` : ""}`, "Add to queue");
-  if (ok) queueIt({text: est.est_text, disk: est.disk_text, bytes: est.est_bytes, work: est.work_bytes || 0});
+  if (!ok) return;
+  const each = x => ({text: x.est_text, disk: x.disk_text, bytes: x.est_bytes, work: x.work_bytes || 0});
+  if (est.chain && est.chain.length === chain.length + 1) chain = chain.map((c, i) => ({...c, estimate: each(est.chain[i + 1])}));
+  queueIt(each(est.chain ? est.chain[0] : est), chain.length ? chain : null);
 }
 
 // ------------------------------------------------------------------ queue tab
@@ -2915,7 +2988,24 @@ async function loadQueue() {
     (saved loops ${fmtBytes(g.saved) || "0"}, ${fmtBytes(g.work)} while running), ${fmtBytes(g.free)} free${g.short ? ": not enough" : ""}${g.unknown ? ` · ${g.unknown} without an estimate: ${g.unknown === 1 ? "its" : "their"} saved loops aren't counted` : ""}</div>`).join("");
   const active = r.jobs.filter(j => ["queued", "running", "paused"].includes(j.status)).length;
   $("#qcount").textContent = active || "";
+  // a chain's passes, one after another in the queue, as one block
+  const group = {}, members = {};
+  r.jobs.forEach((j, i) => {
+    const head = j.after && i && r.jobs[i - 1].id === j.after.id ? group[r.jobs[i - 1].id] : j.id;
+    group[j.id] = head; (members[head] = members[head] || []).push(j);
+  });
   $("#qbody").innerHTML = r.jobs.map((j, i) => {
+    const g = members[group[j.id]], inChain = g.length > 1, first = inChain && g[0].id === j.id;
+    let head = "";
+    if (first) {
+      const live = g.find(x => ["running", "paused"].includes(x.status));
+      const counts = {}; g.forEach(x => counts[x.status] = (counts[x.status] || 0) + 1);
+      const ests = g.every(x => x.estimate && x.estimate.text) ? g.map(x => x.estimate.text).join(" + ") : "";
+      head = `<tr class="qchain"><td colspan="5"><b>Chain of ${g.length} passes</b>: ${esc(g.map(x => x.name || x.slug).join(" → "))}
+        <span class="muted"> · ${esc(Object.entries(counts).map(([s, n]) => `${n} ${s}`).join(", "))}${ests ? ` · estimates ${esc(ests)}` : ""}</span>
+        <span style="float:right">${live ? `<button class="small" data-qstop="${live.id}" title="stop the pass running now; the ones after it wait (Continue it and they go on)">Stop the chain</button>` : ""}
+        <button class="small" data-qrm="${esc(g.filter(x => !["running", "paused"].includes(x.status)).map(x => x.id).join(","))}" title="take every pass of this chain off the queue that isn't running (their files stay; Undo puts them back)">Remove the chain</button></span></td></tr>`;
+    }
     const p = j.progress;
     const bar = p ? `<div class="bar"><i style="width:${(p.fraction * 100).toFixed(1)}%"></i></div>
         <div class="muted">${(p.fraction * 100).toFixed(1)}% · ${esc(p.elapsed)} elapsed${p.eta ? " · " + esc(p.eta) + " left" : ""}${p.eta_seconds ? " · done around " + clockIn(p.eta_seconds) : ""}</div>
@@ -2940,12 +3030,25 @@ async function loadQueue() {
       if (j.status === "failed") b += `<button class="small" data-showlog="1">Log</button>`;
       b += btn("up", "↑") + btn("down", "↓") + btn("remove", "Remove");
     }
-    return `<tr><td><div class="slug" style="font-family:var(--mono);font-size:12px">${esc(j.name ? j.name + " · " : "")}${esc(j.slug)}</div><div class="muted">${j.iterations} cycles · added ${esc(when(j.created))}</div></td>
+    return head + `<tr${inChain ? ` class="inchain${g.at(-1).id === j.id ? " last" : ""}"` : ""}><td><div class="slug" style="font-family:var(--mono);font-size:12px">${esc(j.name ? j.name + " · " : "")}${esc(j.slug)}</div><div class="muted">${j.iterations} cycles · added ${esc(when(j.created))}</div></td>
       <td class="muted" style="font-family:var(--mono);font-size:11px">${j.chain ? `<span style="font-family:var(--sans,inherit)">${esc(chainText(j.chain))}</span><br>` : ""}${j.after ? `<span style="font-family:var(--sans,inherit)">↳ on the output of ${esc(j.after.name ?? "a pass no longer queued")}${j.after.at_cycle ? ` at cycle ${j.after.at_cycle}` : " (its last save)"}</span><br>` : ""}${j.stop_at ? `<span style="font-family:var(--sans,inherit)">stops at cycle ${j.stop_at}, where the next pass takes over (Continue runs the rest)</span><br>` : ""}${esc(j.source)}<br>→ ${esc(j.out)}</td>
       <td class="st-${j.status}"><b>${j.status}</b><div class="muted">${esc(j.message)}</div></td>
       <td>${bar}</td><td style="white-space:nowrap">${b}</td></tr>`;
   }).join("") || `<tr><td colspan="5" class="muted">Nothing queued. Build a pass and press “Estimate & queue…”.</td></tr>`;
   document.querySelectorAll("[data-showlog]").forEach(x => x.onclick = () => showTab("log"));
+  document.querySelectorAll("[data-qstop]").forEach(x => x.onclick = async () => {
+    try { await api("/api/queue/action", {id: x.dataset.qstop, action: "stop"}); } catch (e) { say(e.message); } loadQueue(); });
+  document.querySelectorAll("[data-qrm]").forEach(x => x.onclick = async () => {
+    const ids = x.dataset.qrm.split(",").filter(Boolean), done = [];
+    if (!ids.length) return;
+    for (const id of ids.slice().reverse()) {   // the last first, so Undo puts each back where it was
+      try { await api("/api/queue/action", {id, action: "remove"}); done.push(id); } catch (e) { say(e.message); break; }
+    }
+    toast(`Removed ${done.length} pass${done.length > 1 ? "es" : ""} of the chain from the queue (their files stay).`, "Undo", async () => {
+      for (const id of done.slice().reverse()) { try { await api("/api/queue/action", {id, action: "undo_remove"}); } catch (e) { say(e.message); } }
+      loadQueue(); });
+    loadQueue();
+  });
   document.querySelectorAll("[data-live]").forEach(x => x.onclick = () => {
     const j = QJOBS.find(q => q.id === x.dataset.live);
     if (j) openViewer(j.name || j.slug, savesToSets(j.saves || []));
@@ -3954,7 +4057,7 @@ function showTab(t) {
   const s = await api("/api/settings");
   $("#src").value = s.source || ""; $("#out").value = s.out || ""; $("#resOut").value = s.out || ""; MT_SAVED = s.matte || null;
   showPrefs(s);
-  render(); loadPresets(); loadRecent();
+  render(); loadPresets(); loadRecent(); loadChains();
   const ses = s.session || {};
   try {   // kept across an update + restart, or else the page as it was left
     const kept = sessionStorage.getItem("faceloop.build");

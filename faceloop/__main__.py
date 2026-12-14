@@ -127,10 +127,13 @@ def cycle_curve(times: list[float], base: float, iterations: int, ceiling: float
 
 
 def bench(recipe, source: Path, frames: int | None = None, cycles: int | None = None, device=None,
-          models=None, profile: bool = True, should_stop=None, budget: float = 30.0, on_progress=None):
-    """See _bench. Every model the recipe uses stays loaded while it times."""
+          models=None, profile: bool = True, should_stop=None, budget: float = 30.0, on_progress=None,
+          as_size: tuple[int, int] | None = None):
+    """See _bench. Every model the recipe uses stays loaded while it times.
+    as_size: time it on the source's frames scaled to this size (a later pass
+    of a chain, whose frames are the earlier pass's saves)."""
     kw = dict(frames=frames, cycles=cycles, device=device, models=models, profile=profile,
-              should_stop=should_stop, budget=budget, on_progress=on_progress)
+              should_stop=should_stop, budget=budget, on_progress=on_progress, as_size=as_size)
     if models is None or not hasattr(models, "holding"):
         return _bench(recipe, source, **kw)
     with models.holding(recipe.models_loaded()):
@@ -138,7 +141,8 @@ def bench(recipe, source: Path, frames: int | None = None, cycles: int | None = 
 
 
 def _bench(recipe, source: Path, frames: int | None = None, cycles: int | None = None, device=None,
-           models=None, profile: bool = True, should_stop=None, budget: float = 30.0, on_progress=None):
+           models=None, profile: bool = True, should_stop=None, budget: float = 30.0, on_progress=None,
+           as_size: tuple[int, int] | None = None):
     """Time each part of a pass per frame, then work the pass out from those.
 
     Every part (the lead-in, each cycle as it follows the one before it in the
@@ -178,6 +182,8 @@ def _bench(recipe, source: Path, frames: int | None = None, cycles: int | None =
     if not allf:
         raise SystemExit(f"no frames in {source}")
     w, h, icc = probe(allf[0])
+    if as_size:
+        w, h = as_size
     src = Size(w, h)
     cycles_eff, _ = check_pattern(recipe, src, models)
     bs, chunk = batch_sizes(src, recipe, models=models)
@@ -186,6 +192,11 @@ def _bench(recipe, source: Path, frames: int | None = None, cycles: int | None =
     pick = [allf[int(i * (len(allf) - 1) / max(1, n - 1))] for i in range(n)] if n > 1 else allf[:1]
     say(f"reading {n} frames")
     arrs = [load_frame(p)[0] for p in pick]
+    if as_size:   # as the earlier pass hands them over: its saves are this size
+        from PIL import Image
+        import numpy as np
+        arrs = [a if a.shape[:2] == (h, w) else np.asarray(Image.fromarray(a).resize((w, h), Image.LANCZOS))
+                for a in arrs]
     ctx = StepContext(src=src, transfer=Transfer(curves_from_icc(icc)[0]), light=recipe.light,
                       rounding=recipe.rounding, resizer=KernelResizer(), models=models,
                       precision=recipe.precision, colour_hold=recipe.colour_hold,

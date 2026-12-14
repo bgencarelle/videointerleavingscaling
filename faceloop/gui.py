@@ -205,6 +205,30 @@ def _doing(p) -> dict:
     return {"doing": p.activity, "doing_for": round(time.time() - p.activity_since)} if p.activity else {}
 
 
+def _fmt_gb(n: float) -> str:
+    gb = n / 1024 ** 3
+    return f"{gb:.1f} GB" if gb >= 1 else f"{n / 1024 ** 2:.0f} MB"
+
+
+def _wh(text: str) -> tuple[int, int]:
+    """'810x1080' -> (810, 1080)"""
+    w, h = str(text).lower().split("x")
+    return int(w), int(h)
+
+
+def _upto(r: "Recipe", res: dict, at: int) -> None:
+    """An estimate cut to a pass that stops once it has saved cycle `at`
+    (a chain's handoff): its cycles and saves up to there."""
+    saves = len([p for p in r.save_points() if p <= at])
+    pf = res["sec_per_frame_finish"] + (res.get("sec_per_frame_write") or 0)
+    whole = res["sec_per_frame_cycle"] * r.iterations + pf * res["saves"] + (res.get("sec_per_frame_lead") or 0)
+    part = res["sec_per_frame_cycle"] * at + pf * saves + (res.get("sec_per_frame_lead") or 0)
+    if whole > 0:
+        res["est_seconds"] *= part / whole
+    res["est_bytes"] *= saves / max(1, res["saves"])
+    res["saves"], res["stops_at"] = saves, at
+
+
 def _fmt_secs(s):
     if s is None:
         return ""
@@ -531,12 +555,14 @@ class Queue:
         self.store.write(self.jobs)
 
     def add(self, recipe: dict, source: str, out: str, estimate: dict | None,
-            after: str | None = None, at_cycle: int | None = None, stop_at: int | None = None) -> dict:
+            after: str | None = None, at_cycle: int | None = None, stop_at: int | None = None,
+            handoff: int | None = None) -> dict:
         """after: the id of the pass whose output this one runs on (a chain):
         it waits for that pass to be done, then takes its saved loop at
         at_cycle (None: its last) as its source. stop_at: this pass stops once
         it has saved that cycle, where the next one takes over (the rest of it
-        is left for Continue)."""
+        is left for Continue). handoff: the cycle the next pass takes, saved
+        losslessly."""
         r = Recipe.from_dict(recipe)
         chain = None
         if source:   # a saved loop of an earlier pass: the names it came through, for showing
@@ -551,6 +577,8 @@ class Queue:
                **({"after": after, "at_cycle": at_cycle} if after else {})}
         if stop_at:
             job["stop_at"] = stop_at
+        if handoff:
+            job["handoff"] = handoff
         with self.lock:
             self.jobs.append(job)
             self._save()
@@ -722,7 +750,8 @@ class Queue:
                 res = run_pass(recipe, Path(job["source"]), Path(job["out"]), models=self.app.models,
                                device=self.app.device, progress=prog, controls=ctl,
                                gpu_lock=self.app.gpu_lock, log=on_line,
-                               step_sheets=sheets["step_sheets"], sheet_frames=sheets["sheet_frames"])
+                               step_sheets=sheets["step_sheets"], sheet_frames=sheets["sheet_frames"],
+                               lossless_at={job["handoff"]} if job.get("handoff") else ())
                 with self.lock:
                     job["folder"] = str(res.folder)
                     job["status"] = "stopped" if res.stopped else "done"
@@ -1765,6 +1794,14 @@ class App:
         r.validate(self.models.known_ids())
         src = Path(body["source"]).expanduser()
         self.source_info(str(src))
+        chain = []   # the passes after it ({recipe, at_cycle, stop_prev}): each timed at the size it gets
+        for k, c in enumerate(body.get("chain") or [], 2):
+            try:
+                rc = Recipe.from_dict(c["recipe"])
+                rc.validate(self.models.known_ids())
+            except Exception as e:  # noqa: BLE001
+                raise ValueError(f"pass {k} of the chain: {e}") from None
+            chain.append((rc, c))
         eid = uuid.uuid4().hex[:8]
         est = {"id": eid, "status": "waiting", "progress": "waiting for the GPU (a running pass finishes its cycle)",
                "result": None, "error": None, "cancel": False, "started": time.time()}
@@ -1824,15 +1861,46 @@ class App:
                 if f:
                     res["est_seconds"] /= (1.0 - f)
                     res["reserve_note"] = f"includes the {int(f * 100)}% left for the Mac"
-                res["est_text"] = _fmt_secs(res["est_seconds"])
-                gb = res["est_bytes"] / 1024 ** 3
-                res["disk_text"] = f"{gb:.1f} GB" if gb >= 1 else f"{res['est_bytes'] / 1024 ** 2:.0f} MB"
                 try:
                     info = self.source_info(str(src))
                     res["work_bytes"] = work_bytes(r, Size(info["width"], info["height"]), info["frames"], self.models)
-                    if body.get("out"):
-                        sp = [g for g in self.queue_space({"out": body["out"], "bytes": res["est_bytes"],
-                                                            "work": res["work_bytes"]})
+                except Exception:  # noqa: BLE001  (only notes)
+                    info = None
+                passes = [(r, res)]
+                for k, (rc, c) in enumerate(chain, 2):   # each later pass, on frames the size the one before saves
+                    size = _wh(passes[-1][1].get("saved_size") or passes[-1][1]["size"])
+                    if c.get("stop_prev") and c.get("at_cycle"):   # the one before stops where this takes over
+                        _upto(*passes[-1], c["at_cycle"])
+                    with self.gpu_lock:
+                        clock["from"], clock["setup0"] = time.time(), setup_s()
+                        if stop():
+                            raise EstimateCancelled()
+                        rk = bench(rc, src, device=self.device, models=self.models, should_stop=stop, budget=30.0,
+                                   as_size=size, on_progress=lambda m, k=k: est.__setitem__(
+                                       "progress", f"pass {k} of {len(chain) + 1}: {m}"))
+                    if f:
+                        rk["est_seconds"] /= (1.0 - f)
+                    try:
+                        rk["work_bytes"] = work_bytes(rc, Size(*size), rk["frames"], self.models)
+                    except Exception:  # noqa: BLE001
+                        rk["work_bytes"] = 0
+                    passes.append((rc, rk))
+                for _r, x in passes:
+                    x["est_text"] = _fmt_secs(x["est_seconds"])
+                    x["disk_text"] = _fmt_gb(x["est_bytes"])
+                if chain:
+                    res["chain"] = [{"name": rx.name or rx.slug(), "est_text": x["est_text"], "est_seconds": x["est_seconds"],
+                                     "disk_text": x["disk_text"], "est_bytes": x["est_bytes"], "size": x["size"],
+                                     "saved_size": x.get("saved_size"), "loop": x["loop"], "saves": x["saves"],
+                                     "work_bytes": x.get("work_bytes", 0), **({"stops_at": x["stops_at"]} if x.get("stops_at") else {})}
+                                    for rx, x in passes]
+                    res["total_seconds"] = sum(x["est_seconds"] for _r, x in passes)
+                    res["total_bytes"] = sum(x["est_bytes"] for _r, x in passes)
+                    res["total_text"], res["total_disk_text"] = _fmt_secs(res["total_seconds"]), _fmt_gb(res["total_bytes"])
+                try:
+                    if body.get("out") and info is not None:
+                        sp = [g for g in self.queue_space({"out": body["out"], "bytes": res.get("total_bytes", res["est_bytes"]),
+                                                            "work": max(x.get("work_bytes", 0) for _r, x in passes)})
                               if g["dev"] == (drive_space(body["out"]) or {}).get("dev")]
                         if sp:
                             res["space"] = sp[0]
@@ -1844,6 +1912,11 @@ class App:
                          f"{res['batch_size']} (chunks of {res['chunk']}), models in {res['precision']}: pass "
                          f"{res['est_text']}, disk {res['disk_text']}, saved at {res.get('saved_size', '')}",
                          "estimate")
+                for k, x in enumerate(res.get("chain", [])[1:], 2):
+                    book.add(f"  then pass {k} ({x['name']}), on frames at {x['size']}: {x['est_text']}, disk {x['disk_text']}"
+                             + (f" (stopping at cycle {x['stops_at']})" if x.get("stops_at") else ""), "estimate")
+                if res.get("chain"):
+                    book.add(f"  the whole chain: {res['total_text']}, disk {res['total_disk_text']}", "estimate")
                 for n in res.get("notes", []):
                     book.add(n, "estimate")
                 for st in res.get("steps", []):
@@ -2118,7 +2191,8 @@ class App:
                         t["cycles"], t["stage"] = rr.iterations, i
                     res = run_pass(rr, here, tdir / f"out{i}" if i else tdir / "out", models=self.models,
                                    device=self.device, progress=t["progress"], controls=ctl, gpu_lock=self.gpu_lock,
-                                   contact=False, log=lambda line: book.add(line, "try"))
+                                   contact=False, log=lambda line: book.add(line, "try"),
+                                   lossless_at={rr.iterations} if i < len(runs) - 1 else ())
                     t["stages"][i]["folder"] = str(res.folder)
                     if not i:
                         t["folder"] = str(res.folder)
@@ -2335,7 +2409,9 @@ class App:
         self.settings.write(s)
         self.remember_out(out)
         stops = [c.get("at_cycle") if c.get("stop_prev") else None for c in chain] + [None]   # each pass's handoff
-        job = self.queue.add(body["recipe"], src, out, body.get("estimate"), stop_at=stops[0])
+        rs = [Recipe.from_dict(body["recipe"])] + [Recipe.from_dict(c["recipe"]) for c in chain]
+        hands = [c.get("at_cycle") or rs[k].iterations for k, c in enumerate(chain)] + [None]   # saved losslessly
+        job = self.queue.add(body["recipe"], src, out, body.get("estimate"), stop_at=stops[0], handoff=hands[0])
         try:
             info = self.source_info(src)
             job["work_bytes"] = work_bytes(Recipe.from_dict(body["recipe"]), Size(info["width"], info["height"]),
@@ -2345,8 +2421,9 @@ class App:
             pass
         prev = job
         for k, c in enumerate(chain, 1):
-            prev = self.queue.add(c["recipe"], "", out, None, after=prev["id"], at_cycle=c.get("at_cycle"),
-                                  stop_at=stops[k])
+            est = c.get("estimate") if isinstance(c.get("estimate"), dict) else None   # its share of the chain's estimate
+            prev = self.queue.add(c["recipe"], "", out, est, after=prev["id"], at_cycle=c.get("at_cycle"),
+                                  stop_at=stops[k], handoff=hands[k])
         return job
 
     def api_queue_action(self, body):
@@ -2447,6 +2524,70 @@ class App:
 
     def api_preset_delete(self, body):
         self.discard([self.presets_dir / (_safe_name(body["name"]) + ".json")])
+        return {"ok": True}
+
+    def api_recipe_from_folder(self, body):
+        """The recipe a finished pass was made with, from a folder picked
+        anywhere: the pass folder, one of its saved loops, or a loop exported
+        from it (its faceloop.json)."""
+        folder = Path(body["folder"]).expanduser().resolve()
+        if not folder.is_dir():
+            raise ValueError("not a folder")
+        for f, kind in ((folder / "recipe.json", "pass"), (folder.parent / "recipe.json", "saved loop"),
+                        (folder / "faceloop.json", "export")):
+            if f.is_file():
+                try:
+                    d = json.loads(f.read_text(encoding="utf-8"))
+                except (OSError, ValueError) as e:
+                    raise ValueError(f"couldn't read {f.name}: {e}") from None
+                rec = d.get("recipe") if kind == "export" else d
+                if not isinstance(rec, dict):
+                    continue
+                return {"recipe": _saved_recipe(rec), "kind": kind, "folder": str(f.parent)}
+        raise ValueError("no recipe here: pick a pass folder (it holds recipe.json), one of its saved loops, "
+                         "or a loop exported from faceloop")
+
+    # ---- saved chains: the passes after a pass, kept by name (presets/chains/<name>.json)
+    def _chains_dir(self) -> Path:
+        return self.presets_dir / "chains"
+
+    def api_chains(self, _q):
+        out = {}
+        d = self._chains_dir()
+        for p in sorted(d.glob("*.json")) if d.is_dir() else []:
+            try:
+                out[p.stem] = json.loads(p.read_text(encoding="utf-8")).get("links", [])
+            except (OSError, ValueError, AttributeError):
+                continue
+        return {"chains": out}
+
+    def api_chain_save(self, body):
+        name = _safe_name(body.get("name") or "")
+        if not name:
+            raise ValueError("give the chain a name")
+        links = body.get("links")
+        if not isinstance(links, list) or not links:
+            raise ValueError("there's no chain to save")
+        clean = []
+        for k, c in enumerate(links, 2):
+            if not isinstance(c, dict):
+                raise ValueError(f"pass {k} of the chain isn't one")
+            c = {x: c[x] for x in ("preset", "recipe", "at", "stop", "off") if x in c}
+            if c.get("recipe") is not None:
+                try:
+                    Recipe.from_dict(c["recipe"])
+                except Exception as e:  # noqa: BLE001
+                    raise ValueError(f"pass {k} of the chain: {e}") from None
+            clean.append(c)
+        p = self._chains_dir() / f"{name}.json"
+        if p.exists() and not body.get("replace"):
+            raise ValueError(f"there's already a chain called \"{name}\"")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"name": name, "links": clean}, indent=1), encoding="utf-8")
+        return {"name": name}
+
+    def api_chain_delete(self, body):
+        self.discard([self._chains_dir() / (_safe_name(body.get("name") or "") + ".json")])
         return {"ok": True}
 
     def api_recent(self, _q):
@@ -2689,7 +2830,7 @@ def _safe_name(s: str) -> str:
 
 # ----------------------------------------------------------------- http
 GET_ROUTES = {"/api/models": "api_models", "/api/settings": "api_settings", "/api/queue": "api_queue",
-              "/api/presets": "api_presets", "/api/results": "api_results",
+              "/api/presets": "api_presets", "/api/results": "api_results", "/api/chains": "api_chains",
               "/api/estimate/status": "api_estimate_status", "/api/recent": "api_recent",
               "/api/log": "api_log", "/api/frames": "api_frames", "/api/try/status": "api_try_status",
               "/api/models/engines": "api_model_engines", "/api/results/size": "api_results_size",
@@ -2707,6 +2848,8 @@ POST_ROUTES = {"/api/pick_folder": "api_pick_folder", "/api/source": "api_source
                "/api/queue/add": "api_queue_add", "/api/queue/action": "api_queue_action",
                "/api/presets/load": "api_preset_load", "/api/presets/save": "api_preset_save",
                "/api/presets/delete": "api_preset_delete", "/api/presets/rename": "api_preset_rename",
+               "/api/chains/save": "api_chain_save", "/api/chains/delete": "api_chain_delete",
+               "/api/recipe/from_folder": "api_recipe_from_folder",
                "/api/presets/compare": "api_preset_compare", "/api/log/clear": "api_log_clear",
                "/api/try/start": "api_try_start", "/api/try/cancel": "api_try_cancel",
                "/api/models/download": "api_model_download", "/api/models/delete": "api_model_delete",

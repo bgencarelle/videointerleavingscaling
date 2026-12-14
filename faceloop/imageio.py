@@ -269,6 +269,11 @@ def save_frame(path: Path, rgb: np.ndarray, icc: bytes | None, output: dict) -> 
     path = Path(path)
     fmt = output.get("format", "webp")
     tmp = path.with_name("." + path.name + ".tmp")
+    if fmt == "webp" and output.get("lossless"):   # every pixel as it is (a chain's handoff)
+        im = Image.fromarray(rgb, "RGBA" if rgb.shape[-1] == 4 else "RGB")
+        im.save(tmp, "WEBP", lossless=True, quality=50, method=3, exact=True, icc_profile=icc or None)
+        os.replace(tmp, path)
+        return
     if rgb.shape[-1] == 4:
         im = Image.fromarray(rgb, "RGBA")
         if fmt == "webp":

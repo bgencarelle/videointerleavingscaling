@@ -314,7 +314,8 @@ in front of the command turns that off, `=1` fuses everything fusable.
   after it (`<source>/<name>_…` and the saved loops `<source>_<name>_c0025`);
   saving, replacing or renaming a preset sets it. **Recent** lists finished passes
   (from `catalog.csv`, newest first), and Load puts that exact recipe back
-  in Build. "Estimate & queue…" times one batch on
+  in Build; **From a folder…** does the same for a finished pass anywhere:
+  pick its folder, one of its saved loops, or a loop exported from it. "Estimate & queue…" times one batch on
   the GPU, shows hours and disk space, and asks before adding the pass to
   the queue. nnedi3 and EEDI2 get slower as a loop adds detail (nnedi3
   best: 22 ms per frame in the first cycle, 81 by cycle 11), so with those
@@ -350,9 +351,12 @@ in front of the command turns that off, `=1` fuses everything fusable.
     over at; the last one tried runs the cycles set there (at most its own),
     and the box then says so ("cycles of the last one (grain)").
     It shows a row of frames per pass, and the viewer has every pass's saves.
-  - **Then, on its output** (a chain): more passes, each run on a saved
+  - **Chain: more passes after this one**: more passes, each run on a saved
     loop of the pass before it, added like steps (↑ ↓, on / off, ⧉, ✕):
-    a preset, or "the recipe above, again". Each takes the last save of the
+    a preset, "the recipe above, again", or a copy of the recipe on Build
+    as it is now (kept as it was when added, so you can go on changing
+    Build). Not the same as + cycle from a preset, which runs a preset
+    inside this pass. Each takes the last save of the
     pass before it, or a cycle you choose. Estimate & queue adds this pass
     and then each of them, linked: in the queue each one says whose output it
     runs on, waits until that pass is done, then takes its saved loop as its
@@ -368,6 +372,20 @@ in front of the command turns that off, `=1` fuses everything fusable.
       it has saved that cycle, and this one starts at once, instead of
       waiting for all its cycles. The queue says so on its row; Continue
       runs the rest of it later.
+    - **Save chain…** keeps the chain under a name (in `presets/chains/`);
+      Load puts a saved one in place of the chain on Build, after whatever
+      recipe is there (Undo puts the old one back), Delete… removes one.
+    - The saved loop each pass hands over at is written losslessly (WebP
+      lossless, whatever the recipe's format), so a link adds no
+      compression of its own; the other saves are as the recipe says. (If
+      the pass had saved that cycle before, as a run with its recipe
+      already there, that save is kept as it is.) Quick try down the chain
+      hands over losslessly too.
+    - Estimate & queue times every pass of the chain: each later one on the
+      source's frames scaled to the size the pass before it saves at (its
+      own frames don't exist yet), cut short where a pass stops at the
+      handoff, and shows each and the whole chain's time and disk. Each
+      queued pass keeps its own estimate.
   - **+ cycle from a preset** adds a cycle that runs a whole preset: its
     lead-in (from the frames as they come), as many of its cycles as you set
     (at least one round of its pattern; its own cycles total to start
@@ -393,6 +411,10 @@ in front of the command turns that off, `=1` fuses everything fusable.
   running pass shows its latest saved frame (View saves opens the viewer).
   The browser can notify you when a pass ends (it asks the first time you
   queue one), and the tab title shows the progress.
+  - A chain's passes are shown together, under a line naming them with
+    their states and estimates, with **Stop the chain** (stops the pass
+    running; the rest wait) and **Remove the chain** (every pass of it not
+    running; Undo puts them back).
   - "Spare for other apps" (none / 10% / 25%) keeps the Mac responsive while a
     pass runs, by idling the GPU in short gaps and using fewer CPU threads.
     The output doesn't change, only the speed.
@@ -487,9 +509,9 @@ in front of the command turns that off, `=1` fuses everything fusable.
     Its contact sheets use the same frames as the original source. (Chained
     passes from before this were named by codes, `BG_faceSource+8ba5c0200`;
     running them again starts under the new name.)
-  - Each link in a chain adds one more WebP q95 save. Measured on 810x1080
-    frames, that's about 53-57 dB per save for soft loop-like frames,
-    invisible next to what one loop cycle does.
+  - A chain hands each pass the saved loop of the one before, written
+    losslessly for it (see Chain, above), so the links add nothing of their
+    own; "Load as input" by hand takes a saved loop as it is.
 
 **Progression sheet:** every pass makes `contact/progress.webp`: a few
 sample frames spread evenly through the sequence (rows: 3 by default, 2-5
